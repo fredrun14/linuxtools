@@ -10,7 +10,8 @@ fabrique les ``Ecart``. Ajouter une règle = une fonction + une entrée de ``RUL
 import re
 import reprlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from linuxtools.devtools.policy import Policy
 from linuxtools.devtools.snapshot import (
@@ -61,11 +62,34 @@ _MAKE_VARIABLE_USE_RE = re.compile(r"\$[({]([A-Za-z_][A-Za-z0-9_.-]*)[)}]")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # ``VAR=valeur`` en tête
 _VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
 _MAX_COMMAND = 2000  # une ligne plus longue (avant ou après résolution) est abandonnée
+_BUDGET_GAP = "budget d'analyse dépassé"
+_BUDGET = 200_000  # caractères résolus au plus par projet, tous lancements confondus
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _NEEDS_PYPROJECT = ("pyproject",)
 
-_Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
+
+class _Launch(NamedTuple):
+    """Lancement stocké sous forme compacte (jamais la ligne ni ses jetons)."""
+
+    program: str  # programme reconnu, ``""`` sinon
+    ll: bool  # l'option ``-ll`` figure parmi les jetons
+    advisory: bool  # lancé sans effet bloquant sur le CI
+
+
+@dataclass
+class _Analysis:
+    """Lancements d'un projet, écarts d'analyse et budget restant (calculé une fois)."""
+
+    launches: list[_Launch] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)  # lignes abandonnées, budget
+    spent: int = 0  # caractères résolus jusqu'ici
+    expanded: set[tuple[str, bool, int]] = field(default_factory=set)
+
+    @property
+    def exhausted(self) -> bool:
+        """Le budget d'analyse du projet est-il épuisé ?"""
+        return self.spent > _BUDGET
 
 
 @dataclass(frozen=True)
@@ -310,61 +334,77 @@ def _expand(
     advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
     makefile: MakefileData,
     depth: int,
-    expanded: set[tuple[str, bool, int]],
-) -> list[_Launch]:
-    """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``.
+    analysis: _Analysis,
+) -> None:
+    """Range dans ``analysis`` les lancements d'une ligne, ``make`` suivi à ``depth``.
 
-    ``expanded`` mémorise les (cible, consultatif, profondeur restante) déjà
-    développés : une cible n'est développée qu'une fois, le coût reste linéaire
-    et les cycles s'arrêtent d'eux-mêmes.
+    ``analysis.expanded`` mémorise les (cible, consultatif, profondeur restante)
+    déjà développés : une cible n'est développée qu'une fois, le coût reste
+    linéaire et les cycles s'arrêtent d'eux-mêmes. Une ligne au-delà de
+    ``_MAX_COMMAND`` (brute ou résolue), ou le budget épuisé, devient un écart
+    d'analyse : jamais un silence (échec fermé).
     """
+    if analysis.exhausted:
+        if _BUDGET_GAP not in analysis.gaps:
+            analysis.gaps.append(_BUDGET_GAP)
+        return
     advisory = advisory or line.rstrip().endswith("|| true")
-    launches: list[_Launch] = []
     resolved = _resolve_variables(line, makefile.variables)  # puis on découpe
+    analysis.spent += len(resolved)
+    if len(resolved) > _MAX_COMMAND:
+        analysis.gaps.append(f"ligne de {len(resolved)} caractères non analysée")
+        return
     for command in _commands(resolved):
-        launches.append((command, advisory))
+        analysis.launches.append(_Launch(_program(command), "-ll" in command, advisory))
         if depth == 0:
             continue
         for target in _make_targets(command):
             key = (target, advisory, depth)
-            if key in expanded or target not in makefile.recipes:
+            if key in analysis.expanded or target not in makefile.recipes:
                 continue
-            expanded.add(key)
+            analysis.expanded.add(key)
             for recipe in makefile.recipes[target]:
-                launches += _expand(recipe, advisory, makefile, depth - 1, expanded)
-    return launches
+                _expand(recipe, advisory, makefile, depth - 1, analysis)
 
 
-def _launches(files: ProjectFiles) -> list[_Launch]:
-    """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
+def _analyse(files: ProjectFiles) -> _Analysis:
+    """Analyse les étapes du CI (``make`` suivi) : lancements et écarts d'analyse."""
     makefile = _makefile(files.makefile)
-    expanded: set[tuple[str, bool, int]] = set()
-    launches: list[_Launch] = []
+    analysis = _Analysis()
     for _name, job, step in _iter_steps(_loaded(files.ci)):
         flagged = any(
             owner.get("continue-on-error") in (True, "true") for owner in (job, step)
         )
         for line in _run_lines(step):
-            launches += _expand(line, flagged, makefile, _MAKE_DEPTH, expanded)
-    return launches
+            _expand(line, flagged, makefile, _MAKE_DEPTH, analysis)
+    return analysis
+
+
+# Les trois règles de lancement (R-12, R-13, R-20) lisent la même analyse : un seul
+# calcul par projet, retrouvé par identité (``files`` est immuable). Une seule entrée,
+# donc aucune mémoire retenue au-delà du projet en cours.
+_last_analysis: list[tuple[ProjectFiles, _Analysis]] = []
+
+
+def _launches(files: ProjectFiles) -> _Analysis:
+    """Analyse du projet, calculée une seule fois pour toutes les règles."""
+    if not _last_analysis or _last_analysis[0][0] is not files:
+        _last_analysis[:] = [(files, _analyse(files))]
+    return _last_analysis[0][1]
 
 
 def _resolve_variables(text: str, variables: Mapping[str, str]) -> str:
     """Remplace ``$(NOM)`` et ``${NOM}`` par leur valeur (``variables`` du Makefile).
 
     La résolution s'arrête à ``_VARIABLE_DEPTH`` niveaux ; une variable inconnue
-    reste telle quelle. La longueur est contrôlée avant, puis après chaque
-    substitution : au-delà de ``_MAX_COMMAND`` la ligne est abandonnée (``""``,
-    donc non reconnue). Aucune commande n'est exécutée.
+    reste telle quelle. Dès que le texte dépasse ``_MAX_COMMAND`` (avant ou après
+    une substitution), il est rendu tel quel sans autre substitution : l'appelant
+    abandonne la ligne. Aucune commande n'est exécutée.
     """
-    if len(text) > _MAX_COMMAND:
-        return ""
     for _level in range(_VARIABLE_DEPTH):
-        if "$" not in text:
+        if "$" not in text or len(text) > _MAX_COMMAND:
             break
         text = _MAKE_VARIABLE_USE_RE.sub(lambda m: variables.get(m[1], m[0]), text)
-        if len(text) > _MAX_COMMAND:
-            return ""
     return text
 
 
@@ -410,15 +450,18 @@ def _program(command: list[str]) -> str:
 
 
 def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
-    """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
+    """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``.
+
+    Les écarts d'analyse (ligne abandonnée, budget) passent en tête : une ligne
+    non analysée peut cacher le lancement qui comptait.
+    """
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
-        launches = [
-            launch for launch in _launches(files) if _program(launch[0]) == tool
-        ]
+        analysis = _launches(files)
+        launches = [item for item in analysis.launches if item.program == tool]
         if not launches:
-            return [f"aucune étape du CI ne lance {tool}"]
-        return [] if ok(launches) else [message]
+            return [*analysis.gaps, f"aucune étape du CI ne lance {tool}"]
+        return analysis.gaps if ok(launches) else [*analysis.gaps, message]
 
     return check
 
@@ -670,7 +713,7 @@ RULES: tuple[RuleSpec, ...] = (
         ("ci",),
         _launch_check(
             "pip-audit",
-            lambda launches: all(advisory for _cmd, advisory in launches),
+            lambda launches: all(item.advisory for item in launches),
             "pip-audit est bloquant, il doit être advisory",
         ),
     ),
@@ -681,7 +724,7 @@ RULES: tuple[RuleSpec, ...] = (
         ("ci", "makefile"),
         _launch_check(
             "mypy",
-            lambda launches: not all(advisory for _cmd, advisory in launches),
+            lambda launches: not all(item.advisory for item in launches),
             "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
         ),
     ),
@@ -742,7 +785,7 @@ RULES: tuple[RuleSpec, ...] = (
         ("ci", "makefile"),
         _launch_check(
             "bandit",
-            lambda launches: any("-ll" in cmd for cmd, _advisory in launches),
+            lambda launches: any(item.ll for item in launches),
             "bandit lancé sans le jeton -ll",
         ),
     ),

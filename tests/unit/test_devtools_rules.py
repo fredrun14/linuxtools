@@ -5,12 +5,14 @@ identifiant. Les projets sont construits en mémoire, sans système de fichiers.
 """
 
 import time
+import tracemalloc
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 
 import pytest
 
+from linuxtools.devtools import rules
 from linuxtools.devtools.policy import Policy
 from linuxtools.devtools.rules import _MAX_COMMAND, RULES, Ecart, RuleSpec, _launches
 from linuxtools.devtools.snapshot import (
@@ -1136,7 +1138,6 @@ def test_programme_lance_resout_variables_options_et_separateurs(
             "$(A) src",
             {"A": "$(B)", "B": "$(C)", "C": "$(D)", "D": "mypy"},
         ),  # trop profond
-        ("$(A) src", {"A": "$(B)" * 500, "B": "x" * 200}),  # explosion : coupée
     ],
 )
 def test_programme_lance_variable_inconnue_ou_trop_profonde_est_non_reconnue(
@@ -1233,8 +1234,8 @@ def test_regles_de_layout_non_evaluables_si_src_illisible(rule: str) -> None:
 
 
 def _plus_long_lancement(files: ProjectFiles) -> int:
-    """Longueur du plus long lancement stocké (jetons rejoints)."""
-    return max((len(" ".join(cmd)) for cmd, _advisory in _launches(files)), default=0)
+    """Longueur du plus long programme stocké (lancements compacts)."""
+    return max((len(item.program) for item in _launches(files).launches), default=0)
 
 
 @pytest.mark.parametrize(
@@ -1275,3 +1276,80 @@ def test_lancements_du_makefile_recursif_amplificateur_restent_bornes(
 
     assert plus_long <= _MAX_COMMAND
     assert time.perf_counter() - debut < 5
+
+
+def test_r12_ligne_bloquante_abandonnee_a_cote_d_un_advisory_court_est_un_ecart() -> (
+    None
+):
+    """``pip-audit`` bloquant de plus de 2000 caractères : jamais un faux conforme."""
+    longue = ("uv run pip-audit " + "--ignore-vuln X " * 400).strip()
+    files = _ci(
+        {"security": _job(_step(longue), _step("pip-audit || true"))},
+    )
+
+    assert _ecarts("R-12", files) == [
+        Ecart("R-12", f"ligne de {len(longue)} caractères non analysée")
+    ]
+
+
+@pytest.mark.parametrize("rule", ["R-12", "R-13", "R-20"])
+def test_regles_de_lancement_signalent_une_ligne_trop_longue_apres_resolution(
+    rule: str,
+) -> None:
+    """Ligne courte, trop longue seulement une fois ``$(A)`` résolu (2005 car.)."""
+    files = _ci({"job": _job(_step("$(A) mypy"))}, variables={"A": "x" * 2000})
+
+    assert Ecart(rule, "ligne de 2005 caractères non analysée") in _ecarts(rule, files)
+
+
+def test_regles_de_lancement_partagent_une_seule_analyse_par_projet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    appels: list[ProjectFiles] = []
+    reelle = rules._analyse
+
+    def espion(files: ProjectFiles) -> rules._Analysis:
+        appels.append(files)
+        return reelle(files)
+
+    monkeypatch.setattr(rules, "_analyse", espion)
+    files = _ci({"job": _job(_step("uv run bandit -ll\nmypy"))})
+
+    for rule in ("R-12", "R-13", "R-20"):
+        _ecarts(rule, files)
+
+    assert len(appels) == 1
+
+
+def _pic_et_duree(files: ProjectFiles) -> tuple[int, float]:
+    """Pic mémoire (octets, tracemalloc) et durée de R-12, R-13 et R-20."""
+    tracemalloc.start()
+    debut = time.perf_counter()
+    try:
+        for rule in ("R-12", "R-13", "R-20"):
+            _ecarts(rule, files)
+        duree = time.perf_counter() - debut
+        _courant, pic = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return pic, duree
+
+
+@pytest.mark.parametrize("forme", ["ci", "makefile"])
+def test_ci_et_makefile_de_1_mio_restent_bornes_en_memoire_et_en_temps(
+    forme: str,
+) -> None:
+    """~1 Mio de courtes commandes : budget épuisé, écart, ressources bornées."""
+    lignes = ["uv run mypy src"] * 70_000  # ~1 Mio
+    if forme == "ci":
+        files = _ci({"job": _job(_step("\n".join(lignes)))})
+    else:
+        files = _ci({"job": _job(_step("make t"))}, {"t": tuple(lignes)})
+    taille = sum(len(ligne) + 1 for ligne in lignes)
+    assert taille > 1_000_000
+
+    pic, duree = _pic_et_duree(files)
+
+    assert Ecart("R-13", "budget d'analyse dépassé") in _ecarts("R-13", files)
+    assert pic < 30_000_000
+    assert duree < 10
