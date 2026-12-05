@@ -1,5 +1,6 @@
 """Tests de ``linuxtools.devtools.policy`` (lecture de la politique)."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -215,8 +216,27 @@ def test_load_policy_refuse_un_fichier_absent(tmp_path: Path) -> None:
 def test_load_policy_refuse_un_fichier_trop_gros(tmp_path: Path) -> None:
     chemin = _ecrire(tmp_path, "#" * 1_048_577)
 
-    with pytest.raises(PolicyError, match="trop gros"):
+    with pytest.raises(PolicyError, match=r"illisible.*trop gros"):
         load_policy(chemin)
+
+
+def test_load_policy_refuse_un_fifo_sans_se_bloquer(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "fifo.toml")
+
+    with pytest.raises(PolicyError, match="illisible"):
+        load_policy(tmp_path / "fifo.toml")
+
+
+def test_load_policy_refuse_un_peripherique_infini() -> None:
+    with pytest.raises(PolicyError, match="illisible"):
+        load_policy(Path("/dev/zero"))
+
+
+def test_load_policy_refuse_un_lien_symbolique(tmp_path: Path) -> None:
+    (tmp_path / "lien.toml").symlink_to(_ecrire(tmp_path))
+
+    with pytest.raises(PolicyError, match="illisible"):
+        load_policy(tmp_path / "lien.toml")
 
 
 def test_load_policy_refuse_une_table_qui_n_est_pas_une_table(

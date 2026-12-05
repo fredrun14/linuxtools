@@ -10,7 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-_MAX_POLICY_BYTES = 1_048_576
+from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
+
 _PYTHON_MIN_RE = re.compile(r"^3\.\d+$")
 _TOOL_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -132,12 +133,12 @@ def _string_list(table: Mapping[str, object], key: str, where: str) -> tuple[str
 
 
 def _read_toml(path: Path) -> dict[str, object]:
-    """Lit le fichier TOML de la politique, avec plafond de taille."""
+    """Lit le fichier TOML de la politique avec le lecteur sûr."""
     try:
-        if path.stat().st_size > _MAX_POLICY_BYTES:
-            raise PolicyError(f"politique trop grosse : {path.name}")
-        return tomllib.loads(path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return tomllib.loads(read_regular_text(path, path.parent))
+    except UnsafeFileError as exc:
+        raise PolicyError(f"politique illisible : {path.name} ({exc.reason})") from exc
+    except (OSError, tomllib.TOMLDecodeError) as exc:
         raise PolicyError(f"politique illisible : {path.name}") from exc
 
 

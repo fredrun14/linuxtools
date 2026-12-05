@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-MAX_FILE_BYTES = 1_048_576  # 1 Mio : au-delà, le fichier est illisible
+from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
 
 _MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
 
@@ -75,53 +75,15 @@ class ProjectFiles:
     typed_packages: tuple[str, ...]
 
 
-def _check_file(file: Path) -> Absent | Unreadable | None:
-    """Gardes avant lecture : lien symbolique, absence, type, taille.
-
-    Returns:
-        ``Absent`` ou ``Unreadable`` si le fichier ne doit pas être lu,
-        ``None`` s'il peut l'être.
-    """
-    if file.is_symlink():
-        return Unreadable("lien symbolique refusé")
-    if not file.exists():
+def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileState:
+    """Lit ``file`` (sous ``root``) avec le lecteur sûr, puis l'analyse."""
+    try:
+        text = read_regular_text(file, root)
+    except FileNotFoundError:
         return Absent()
-    if not file.is_file():
-        return Unreadable("n'est pas un fichier")
-    try:
-        too_big = file.stat().st_size > MAX_FILE_BYTES
-    except OSError:
-        return Unreadable("lecture impossible")
-    return Unreadable("fichier trop gros") if too_big else None
-
-
-def _read_text(file: Path) -> str | Absent | Unreadable:
-    """Lit un fichier de projet avec les gardes communes.
-
-    Refuse les liens symboliques et les fichiers au-delà de ``MAX_FILE_BYTES``
-    (avant toute lecture).
-
-    Args:
-        file: Chemin du fichier à lire.
-
-    Returns:
-        Le texte UTF-8, ``Absent`` ou ``Unreadable`` (motif court).
-    """
-    refusal = _check_file(file)
-    if refusal is not None:
-        return refusal
-    try:
-        return file.read_bytes().decode("utf-8")
-    except OSError:
-        return Unreadable("lecture impossible")
-    except UnicodeDecodeError:
-        return Unreadable("UTF-8 invalide")
-
-
-def _load(file: Path, parse: Callable[[str], FileState]) -> FileState:
-    """Lit ``file`` avec les gardes communes puis l'analyse avec ``parse``."""
-    text = _read_text(file)
-    return parse(text) if isinstance(text, str) else text
+    except UnsafeFileError as exc:
+        return Unreadable(exc.reason)
+    return parse(text)
 
 
 def _parse_toml(text: str) -> FileState:
@@ -175,7 +137,7 @@ def _parse_makefile(text: str) -> FileState:
 def _src_packages(path: Path) -> tuple[str, ...]:
     """Liste triée des paquets ``src/<pkg>/`` contenant ``__init__.py``."""
     src = path / "src"
-    if not src.is_dir():
+    if path.is_symlink() or src.is_symlink() or not src.is_dir():
         return ()
     return tuple(
         sorted(
@@ -202,6 +164,7 @@ def read_project(path: Path) -> ProjectFiles:
         MissingExtraError: PyYAML absent (échec fermé, jamais un faux vert).
     """
     packages = _src_packages(path)
+    root = path.parent
     hook = path / ".githooks" / "pre-commit"
 
     def parse_hook(text: str) -> FileState:
@@ -212,10 +175,10 @@ def read_project(path: Path) -> ProjectFiles:
 
     return ProjectFiles(
         name=path.name,
-        pyproject=_load(path / "pyproject.toml", _parse_toml),
-        ci=_load(path / ".forgejo" / "workflows" / "ci.yml", _parse_yaml),
-        makefile=_load(path / "Makefile", _parse_makefile),
-        hook=_load(hook, parse_hook),
+        pyproject=_load(path / "pyproject.toml", root, _parse_toml),
+        ci=_load(path / ".forgejo" / "workflows" / "ci.yml", root, _parse_yaml),
+        makefile=_load(path / "Makefile", root, _parse_makefile),
+        hook=_load(hook, root, parse_hook),
         has_git=(path / ".git").exists(),
         src_packages=packages,
         typed_packages=tuple(

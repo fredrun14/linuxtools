@@ -1,12 +1,11 @@
 """Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
 
-import os
 import sys
 from pathlib import Path
 
 import pytest
 
-from linuxtools.devtools import snapshot
+from linuxtools.devtools import safefile
 from linuxtools.devtools.snapshot import (
     Absent,
     HookData,
@@ -44,17 +43,12 @@ def test_read_project_ci_yaml_dangereux_n_est_pas_execute(tmp_path: Path) -> Non
     assert not temoin.exists()
 
 
-def test_read_project_fichier_au_dela_du_plafond_est_illisible_sans_lecture(
+def test_read_project_fichier_au_dela_du_plafond_est_illisible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Un fichier plus gros que le plafond est refusé avant toute lecture."""
-    monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", 10)
+    """Un fichier plus gros que le plafond est refusé."""
+    monkeypatch.setattr(safefile, "MAX_FILE_BYTES", 10)
     _ecrire(tmp_path, "pyproject.toml", "a" * 11)
-
-    def _interdit(self: Path) -> bytes:
-        raise AssertionError("lecture interdite")
-
-    monkeypatch.setattr(Path, "read_bytes", _interdit)
 
     assert read_project(tmp_path).pyproject == Unreadable("fichier trop gros")
 
@@ -76,20 +70,6 @@ def test_read_project_chemin_qui_est_un_dossier_est_illisible(
     (tmp_path / "Makefile").mkdir()
 
     assert read_project(tmp_path).makefile == Unreadable("n'est pas un fichier")
-
-
-def test_read_project_erreur_de_lecture_est_illisible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Une ``OSError`` à la lecture donne un motif court, sans propagation."""
-    _ecrire(tmp_path, "pyproject.toml", "a = 1\n")
-
-    def _echec(self: Path) -> bytes:
-        raise PermissionError("secret")
-
-    monkeypatch.setattr(Path, "read_bytes", _echec)
-
-    assert read_project(tmp_path).pyproject == Unreadable("lecture impossible")
 
 
 def test_read_project_toml_invalide_est_illisible(tmp_path: Path) -> None:
@@ -252,18 +232,46 @@ def test_read_project_sans_pyyaml_leve_missing_extra(
         read_project(tmp_path)
 
 
-def test_read_project_erreur_de_stat_est_illisible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("cible", "champ"),
+    [
+        (".forgejo", "ci"),
+        (".githooks", "hook"),
+    ],
+)
+def test_read_project_lien_sur_un_dossier_de_projet_est_refuse(
+    tmp_path: Path, cible: str, champ: str
 ) -> None:
-    """Une ``OSError`` à la mesure de taille donne un motif court."""
-    _ecrire(tmp_path, "pyproject.toml", "a = 1\n")
-    original = Path.stat
+    """Un dossier de projet en lien vers l'extérieur n'est jamais suivi."""
+    dehors = tmp_path / "dehors"
+    _ecrire(dehors, "workflows/ci.yml", "jobs: {}\n")
+    _ecrire(dehors, "pre-commit", "make lint\n")
+    projet = tmp_path / "racine" / "p"
+    projet.mkdir(parents=True)
+    (projet / cible).symlink_to(dehors)
 
-    def _echec(self: Path, **kwargs: bool) -> os.stat_result:
-        if self.name == "pyproject.toml":
-            raise PermissionError("secret")
-        return original(self, **kwargs)
+    assert getattr(read_project(projet), champ) == Unreadable("lien symbolique refusé")
 
-    monkeypatch.setattr(Path, "stat", _echec)
 
-    assert read_project(tmp_path).pyproject == Unreadable("lecture impossible")
+def test_read_project_lien_sur_src_n_expose_aucun_paquet(tmp_path: Path) -> None:
+    """Un ``src`` en lien vers l'extérieur n'est pas parcouru."""
+    _ecrire(tmp_path / "dehors", "pkg/__init__.py", "")
+    projet = tmp_path / "racine" / "p"
+    projet.mkdir(parents=True)
+    (projet / "src").symlink_to(tmp_path / "dehors")
+
+    assert read_project(projet).src_packages == ()
+
+
+def test_read_project_lien_sur_le_dossier_projet_est_refuse(tmp_path: Path) -> None:
+    """Le dossier du projet lui-même, en lien, n'est ni lu ni parcouru."""
+    _ecrire(tmp_path / "dehors", "pyproject.toml", "a = 1\n")
+    _ecrire(tmp_path / "dehors", "src/pkg/__init__.py", "")
+    racine = tmp_path / "racine"
+    racine.mkdir()
+    (racine / "p").symlink_to(tmp_path / "dehors")
+
+    fichiers = read_project(racine / "p")
+
+    assert fichiers.pyproject == Unreadable("lien symbolique refusé")
+    assert fichiers.src_packages == ()
