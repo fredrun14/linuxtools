@@ -1,0 +1,311 @@
+"""Tests de ``linuxtools.devtools.rules`` (règles de conformité, socle et R-01…R-08).
+
+Le seam est la table publique ``RULES`` : chaque test retrouve la règle par son
+identifiant. Les projets sont construits en mémoire, sans système de fichiers.
+"""
+
+import pytest
+
+from linuxtools.devtools.policy import Policy
+from linuxtools.devtools.rules import RULES, Ecart
+from linuxtools.devtools.snapshot import (
+    Absent,
+    FileState,
+    Loaded,
+    ProjectFiles,
+    Unreadable,
+)
+
+
+def _policy() -> Policy:
+    """Politique de test, valeurs littérales."""
+    return Policy(
+        python_min="3.12",
+        tools={"ruff": "0.17.6", "mypy": "2.4.1", "uv": "0.12.24"},
+        build_backend="hatchling.build",
+        ruff_line_length=88,
+        ruff_select=("ALL",),
+        ruff_convention="google",
+        coverage_fail_under=100,
+        ci_jobs=("test", "lint", "security", "automerge", "promote"),
+        makefile_targets=("help", "install", "test", "lint"),
+        home_libs=("linuxtools", "webapitools"),
+        projects=(),
+    )
+
+
+def _project(
+    pyproject: FileState | None = None,
+    *,
+    src_packages: tuple[str, ...] = ("demo",),
+) -> ProjectFiles:
+    """Projet en mémoire ; ``pyproject`` absent par défaut."""
+    return ProjectFiles(
+        name="demo",
+        pyproject=Absent() if pyproject is None else pyproject,
+        ci=Absent(),
+        makefile=Absent(),
+        hook=Absent(),
+        has_git=True,
+        src_packages=src_packages,
+        typed_packages=src_packages,
+    )
+
+
+def _ecarts(rule_id: str, files: ProjectFiles) -> list[Ecart]:
+    """Évalue la règle ``rule_id`` de la table ``RULES``."""
+    spec = next(spec for spec in RULES if spec.id == rule_id)
+    return spec.check(files, _policy())
+
+
+def test_r01_ecart_si_requires_python_311() -> None:
+    files = _project(Loaded({"project": {"requires-python": ">=3.11"}}))
+
+    assert _ecarts("R-01", files) == [
+        Ecart("R-01", "requires-python = '>=3.11', attendu '>=3.12'")
+    ]
+
+
+def test_r01_conforme_si_requires_python_312() -> None:
+    files = _project(Loaded({"project": {"requires-python": " >=3.12 "}}))
+
+    assert _ecarts("R-01", files) == []
+
+
+def test_r01_ecart_si_requires_python_absent() -> None:
+    files = _project(Loaded({"project": {}}))
+
+    assert _ecarts("R-01", files) == [
+        Ecart("R-01", "requires-python absent, attendu '>=3.12'")
+    ]
+
+
+def test_r01_vide_si_pyproject_non_charge() -> None:
+    assert _ecarts("R-01", _project()) == []
+
+
+def test_r02_ecart_si_target_version_py311() -> None:
+    files = _project(Loaded({"tool": {"ruff": {"target-version": "py311"}}}))
+
+    assert _ecarts("R-02", files) == [
+        Ecart("R-02", "target-version = 'py311', attendu 'py312'")
+    ]
+
+
+def test_r02_conforme_si_target_version_py312() -> None:
+    files = _project(Loaded({"tool": {"ruff": {"target-version": "py312"}}}))
+
+    assert _ecarts("R-02", files) == []
+
+
+def test_r03_ecart_si_python_version_311() -> None:
+    files = _project(Loaded({"tool": {"mypy": {"python_version": "3.11"}}}))
+
+    assert _ecarts("R-03", files) == [
+        Ecart("R-03", "python_version = '3.11', attendu '3.12'")
+    ]
+
+
+def test_r03_conforme_si_python_version_312() -> None:
+    files = _project(Loaded({"tool": {"mypy": {"python_version": "3.12"}}}))
+
+    assert _ecarts("R-03", files) == []
+
+
+def test_r04_ecart_si_backend_setuptools() -> None:
+    files = _project(
+        Loaded({"build-system": {"build-backend": "setuptools.build_meta"}})
+    )
+
+    assert _ecarts("R-04", files) == [
+        Ecart(
+            "R-04",
+            "build-backend = 'setuptools.build_meta', attendu 'hatchling.build'",
+        )
+    ]
+
+
+def test_r04_conforme_hatchling() -> None:
+    files = _project(Loaded({"build-system": {"build-backend": "hatchling.build"}}))
+
+    assert _ecarts("R-04", files) == []
+
+
+def _wheel(*packages: str) -> dict[str, object]:
+    """``pyproject`` minimal portant ``tool.hatch.build.targets.wheel.packages``."""
+    wheel = {"packages": list(packages)}
+    return {"tool": {"hatch": {"build": {"targets": {"wheel": wheel}}}}}
+
+
+def test_r05_ecart_sans_src() -> None:
+    files = _project(Loaded(_wheel("src/demo")), src_packages=())
+
+    assert _ecarts("R-05", files) == [
+        Ecart("R-05", "0 paquet(s) sous src/ (aucun), attendu 1")
+    ]
+
+
+def test_r05_ecart_deux_paquets() -> None:
+    files = _project(Loaded(_wheel("src/a")), src_packages=("a", "b"))
+
+    assert _ecarts("R-05", files) == [
+        Ecart("R-05", "2 paquet(s) sous src/ (a, b), attendu 1")
+    ]
+
+
+def test_r05_ecart_packages_incorrect() -> None:
+    files = _project(Loaded(_wheel("demo")), src_packages=("demo",))
+
+    assert _ecarts("R-05", files) == [
+        Ecart("R-05", "packages = ['demo'], attendu ['src/demo']")
+    ]
+
+
+def test_r05_ecart_packages_absent() -> None:
+    files = _project(Loaded({}), src_packages=("demo",))
+
+    assert _ecarts("R-05", files) == [
+        Ecart("R-05", "packages absent, attendu ['src/demo']")
+    ]
+
+
+def test_r05_conforme() -> None:
+    files = _project(Loaded(_wheel("src/demo")), src_packages=("demo",))
+
+    assert _ecarts("R-05", files) == []
+
+
+def _deps(
+    extras: dict[str, list[str]] | None = None,
+    groups: dict[str, list[object]] | None = None,
+) -> Loaded:
+    """``pyproject`` minimal portant extras et groupes de dépendances."""
+    data: dict[str, object] = {}
+    if extras is not None:
+        data["project"] = {"optional-dependencies": extras}
+    if groups is not None:
+        data["dependency-groups"] = groups
+    return Loaded(data)
+
+
+def test_r06_ecart_si_extra_dev_contient_ruff() -> None:
+    files = _project(_deps({"dev": ["Ruff[x]>=0.15"]}, {"dev": ["ruff==0.17.6"]}))
+
+    assert _ecarts("R-06", files) == [
+        Ecart("R-06", "l'extra 'dev' contient l'outil de dev 'ruff'")
+    ]
+
+
+def test_r06_ecart_si_extra_contient_pytest() -> None:
+    files = _project(_deps({"test": ["pytest>=8"]}, {"dev": []}))
+
+    assert _ecarts("R-06", files) == [
+        Ecart("R-06", "l'extra 'test' contient l'outil de dev 'pytest'")
+    ]
+
+
+def test_r06_ecart_sans_groupe_dev() -> None:
+    files = _project(_deps({"network": ["httpx"]}, {"docs": []}))
+
+    assert _ecarts("R-06", files) == [Ecart("R-06", "dependency-groups.dev absent")]
+
+
+def test_r06_conforme() -> None:
+    files = _project(_deps({"network": ["httpx>=0.27"]}, {"dev": ["ruff==0.17.6"]}))
+
+    assert _ecarts("R-06", files) == []
+
+
+def test_r07_ecart_si_ruff_non_epingle() -> None:
+    files = _project(_deps(groups={"dev": ["ruff>=0.15", "pytest"]}))
+
+    assert _ecarts("R-07", files) == [
+        Ecart("R-07", "ruff : exigence lue 'ruff>=0.15', attendu 'ruff==0.17.6'")
+    ]
+
+
+def test_r07_ecart_si_mauvaise_version() -> None:
+    files = _project(_deps(groups={"dev": ["ruff==0.15.15"]}))
+
+    assert _ecarts("R-07", files) == [
+        Ecart("R-07", "ruff : exigence lue 'ruff==0.15.15', attendu 'ruff==0.17.6'")
+    ]
+
+
+def test_r07_ecart_si_ruff_absent_des_groupes() -> None:
+    files = _project(_deps(groups={"dev": [{"include-group": "test"}, "pytest"]}))
+
+    assert _ecarts("R-07", files) == [
+        Ecart("R-07", "ruff absent des dependency-groups, attendu 'ruff==0.17.6'")
+    ]
+
+
+def test_r07_conforme_dans_un_groupe_quelconque() -> None:
+    files = _project(_deps(groups={"lint": ["Ruff == 0.17.6"], "dev": []}))
+
+    assert _ecarts("R-07", files) == []
+
+
+def test_r08_ecart_si_mypy_borne_basse() -> None:
+    files = _project(_deps(groups={"dev": ["mypy>=1.9.0"]}))
+
+    assert _ecarts("R-08", files) == [
+        Ecart("R-08", "mypy : exigence lue 'mypy>=1.9.0', attendu 'mypy==2.4.1'")
+    ]
+
+
+def test_r08_ecart_si_mypy_absent_sans_groupes() -> None:
+    files = _project(Loaded({}))
+
+    assert _ecarts("R-08", files) == [
+        Ecart("R-08", "mypy absent des dependency-groups, attendu 'mypy==2.4.1'")
+    ]
+
+
+def test_r08_conforme() -> None:
+    files = _project(_deps(groups={"dev": ["mypy==2.4.1"]}))
+
+    assert _ecarts("R-08", files) == []
+
+
+def test_rules_ne_levent_pas_sur_un_pyproject_de_type_inattendu() -> None:
+    inattendus: list[dict[str, object]] = [
+        {"tool": [], "project": "x", "build-system": 3},
+        {"project": {"requires-python": 3, "optional-dependencies": [1]}},
+        {"dependency-groups": {"dev": "ruff", "x": [None, 3]}, "tool": {"hatch": 2}},
+    ]
+
+    for data in inattendus:
+        files = _project(Loaded(data), src_packages=("demo",))
+        for spec in RULES:
+            ecarts = spec.check(files, _policy())
+            assert all(isinstance(ecart, Ecart) for ecart in ecarts)
+
+
+def test_r01_ecart_si_requires_python_de_type_inattendu() -> None:
+    files = _project(Loaded({"project": {"requires-python": 3}}))
+
+    assert _ecarts("R-01", files) == [
+        Ecart("R-01", "requires-python = 3, attendu '>=3.12'")
+    ]
+
+
+@pytest.mark.parametrize(
+    "rule_id", ["R-01", "R-02", "R-03", "R-04", "R-05", "R-06", "R-07", "R-08"]
+)
+@pytest.mark.parametrize("state", [Absent(), Unreadable("TOML invalide")])
+def test_rules_pyproject_vide_si_fichier_non_charge(
+    rule_id: str, state: FileState
+) -> None:
+    assert _ecarts(rule_id, _project(state)) == []
+
+
+def test_r04_ecart_tronque_une_valeur_lue_trop_longue() -> None:
+    files = _project(Loaded({"build-system": {"build-backend": "x" * 100}}))
+
+    assert _ecarts("R-04", files) == [
+        Ecart(
+            "R-04",
+            f"build-backend = '{'x' * 58}…, attendu 'hatchling.build'",
+        )
+    ]
