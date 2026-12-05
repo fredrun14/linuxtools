@@ -253,6 +253,22 @@ class BumpConsumersCommand(CliCommand):
             raise _UsageError(f"le tag {tag} n'existe pas dans linuxtools")
 
 
+class _StderrLogger(Logger):
+    """Journal du contrôle : stderr, sans couleur (stdout reste le tableau seul)."""
+
+    def log_info(self, message: str) -> None:
+        """Écrit ``message`` sur stderr."""
+        print(message, file=sys.stderr)
+
+    def log_warning(self, message: str) -> None:
+        """Écrit un avertissement sur stderr."""
+        self.log_info(f"WARNING: {message}")
+
+    def log_error(self, message: str) -> None:
+        """Écrit une erreur sur stderr."""
+        self.log_info(f"ERROR: {message}")
+
+
 class CheckConformityCommand(CliCommand):
     """Sous-commande ``check-conformity`` : écarts des projets à la base commune."""
 
@@ -288,7 +304,7 @@ class CheckConformityCommand(CliCommand):
         except (_UsageError, PolicyError, MissingExtraError, ValueError) as exc:
             print(f"{APP_NAME} : {exc}", file=sys.stderr)
             sys.exit(2)
-        print(format_markdown(reports))
+        print(format_markdown(reports), end="")
         sys.exit(exit_code_for(reports))
 
     @staticmethod
@@ -301,7 +317,7 @@ class CheckConformityCommand(CliCommand):
             load_policy(args.policy or args.root / _DEFAULT_POLICY),
             only=args.only,
             exclude=args.exclude,
-            logger=ConsoleLogger(),
+            logger=_StderrLogger(),
         )
 
 

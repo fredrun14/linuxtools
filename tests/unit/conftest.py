@@ -122,3 +122,77 @@ def parent_ferme(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], None]:
         fermes.append(str(dossier))
 
     return fermer
+
+
+_PYPROJECT = """\
+[project]
+name = "{nom}"
+requires-python = ">=3.12"
+
+[build-system]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{nom}"]
+
+[dependency-groups]
+dev = ["ruff==0.17.6", "mypy==2.4.1", "pytest"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["ALL"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+fail_under = 100
+"""
+
+_CI = """\
+jobs:
+  test:
+    steps:
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.24"
+      - run: make test
+      - run: uv run mypy src
+      - run: uv run bandit -ll -r src
+      - run: uv run pip-audit || true
+"""
+
+
+@pytest.fixture
+def projet_conforme() -> Callable[[Path, str], Path]:
+    """Fabrique de projets conformes aux 23 règles (``_policy()``)."""
+
+    def creer(root: Path, nom: str) -> Path:
+        """Crée un projet satisfaisant les 23 règles avec ``_policy()``."""
+        base = root / nom
+        fichiers = {
+            "pyproject.toml": _PYPROJECT.format(nom=nom),
+            ".forgejo/workflows/ci.yml": _CI,
+            "Makefile": "lint:\n\truff check .\ntest:\n\tpytest\n",
+            ".githooks/pre-commit": "make lint\nmake test\n",
+            f"src/{nom}/__init__.py": "",
+            f"src/{nom}/py.typed": "",
+        }
+        for relatif, texte in fichiers.items():
+            (base / relatif).parent.mkdir(parents=True, exist_ok=True)
+            (base / relatif).write_text(texte, encoding="utf-8")
+        (base / ".githooks/pre-commit").chmod(0o755)
+        (base / ".git").mkdir()
+        return base
+
+    return creer

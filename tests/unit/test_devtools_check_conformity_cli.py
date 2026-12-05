@@ -1,12 +1,12 @@
 """Tests de la sous-commande ``check-conformity`` (T10)."""
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from linuxtools.devtools.cli import main
-from tests.unit.test_devtools_conformity import _projet_conforme
+from linuxtools.devtools.cli import _StderrLogger, main
 
 _POLITIQUE = """\
 schema = 1
@@ -55,9 +55,9 @@ def _lancer(monkeypatch: pytest.MonkeyPatch, root: Path, *args: str) -> int:
 
 
 @pytest.fixture
-def base(tmp_path: Path) -> Path:
+def base(tmp_path: Path, projet_conforme: Callable[[Path, str], Path]) -> Path:
     """Racine avec un projet conforme et la politique à son emplacement par défaut."""
-    _projet_conforme(tmp_path, "demo")
+    projet_conforme(tmp_path, "demo")
     (tmp_path / "python-base").mkdir()
     (tmp_path / "python-base" / "base-commune.toml").write_text(
         _POLITIQUE, encoding="utf-8"
@@ -90,7 +90,9 @@ def test_main_sort_en_2_si_pyyaml_absent(
     sortie = capsys.readouterr()
     assert code == 2
     assert sortie.out == ""
-    assert sortie.err != ""
+    assert sortie.err == (
+        "linuxtools-dev : PyYAML est requis : installer l'extra conformity\n"
+    )
 
 
 def test_main_sort_en_0_sans_ecart(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,3 +158,33 @@ def test_check_conformity_n_ecrit_aucun_journal(
     _lancer(monkeypatch, base)
 
     assert list(etat.iterdir()) == []
+
+
+def test_main_stdout_est_le_tableau_seul_et_le_journal_va_sur_stderr(
+    base: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _lancer(monkeypatch, base)
+
+    sortie = capsys.readouterr()
+    assert sortie.out == (
+        "| Projet | Règle | Écart |\n"
+        "|---|---|---|\n"
+        "| demo | - | OK |\n"
+        "\n"
+        "1 projet(s), 0 écart(s), 0 non évaluée(s), 0 dérogation(s)\n"
+    )
+    assert sortie.err == "demo : 0 écart(s)\n"
+
+
+def test_journal_stderr_ecrit_sans_couleur_sur_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    logger = _StderrLogger()
+
+    logger.log_info("a")
+    logger.log_warning("b")
+    logger.log_error("c")
+
+    sortie = capsys.readouterr()
+    assert sortie.out == ""
+    assert sortie.err == "a\nWARNING: b\nERROR: c\n"

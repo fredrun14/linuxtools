@@ -7,6 +7,7 @@ projets sont de vrais dossiers sous ``tmp_path``.
 import hashlib
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,8 @@ from linuxtools.devtools.policy import Derogation, Policy, PolicyError, ProjectE
 from linuxtools.devtools.rules import Ecart, RuleSpec
 from linuxtools.devtools.snapshot import ProjectFiles
 from linuxtools.logging.base import Logger
+
+_Fabrique = Callable[[Path, str], Path]
 
 _FILES = {
     "pyproject.toml": "[project]\nname = 'demo'\n",
@@ -252,74 +255,6 @@ def test_exit_code_for_zero_sans_ecart_un_avec_ecart() -> None:
     assert exit_code_for([waived_only, failing]) == 1
 
 
-_PYPROJECT = """\
-[project]
-name = "{nom}"
-requires-python = ">=3.12"
-
-[build-system]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["src/{nom}"]
-
-[dependency-groups]
-dev = ["ruff==0.17.6", "mypy==2.4.1", "pytest"]
-
-[tool.ruff]
-target-version = "py312"
-line-length = 88
-
-[tool.ruff.lint]
-select = ["ALL"]
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
-
-[tool.mypy]
-python_version = "3.12"
-strict = true
-
-[tool.coverage.run]
-branch = true
-
-[tool.coverage.report]
-fail_under = 100
-"""
-
-_CI = """\
-jobs:
-  test:
-    steps:
-      - uses: astral-sh/setup-uv@v5
-        with:
-          version: "0.12.24"
-      - run: make test
-      - run: uv run mypy src
-      - run: uv run bandit -ll -r src
-      - run: uv run pip-audit || true
-"""
-
-
-def _projet_conforme(root: Path, nom: str) -> Path:
-    """Crée un projet satisfaisant les 23 règles avec ``_policy()``."""
-    base = root / nom
-    fichiers = {
-        "pyproject.toml": _PYPROJECT.format(nom=nom),
-        ".forgejo/workflows/ci.yml": _CI,
-        "Makefile": "lint:\n\truff check .\ntest:\n\tpytest\n",
-        ".githooks/pre-commit": "make lint\nmake test\n",
-        f"src/{nom}/__init__.py": "",
-        f"src/{nom}/py.typed": "",
-    }
-    for relatif, texte in fichiers.items():
-        (base / relatif).parent.mkdir(parents=True, exist_ok=True)
-        (base / relatif).write_text(texte, encoding="utf-8")
-    (base / ".githooks/pre-commit").chmod(0o755)
-    (base / ".git").mkdir()
-    return base
-
-
 def _empreinte_arbre(racine: Path) -> str:
     """SHA-256 de (chemin relatif, octets, mode, mtime_ns) de tout l'arbre."""
     digest = hashlib.sha256()
@@ -339,8 +274,10 @@ def _empreinte_arbre(racine: Path) -> str:
     return digest.hexdigest()
 
 
-def test_projet_conforme_ne_donne_aucun_ecart(tmp_path: Path) -> None:
-    _projet_conforme(tmp_path, "demo")
+def test_projet_conforme_ne_donne_aucun_ecart(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    projet_conforme(tmp_path, "demo")
 
     reports = check_projects(
         tmp_path, _policy(ProjectEntry("demo")), logger=_MemoryLogger()
@@ -350,8 +287,10 @@ def test_projet_conforme_ne_donne_aucun_ecart(tmp_path: Path) -> None:
     assert exit_code_for(reports) == 0
 
 
-def test_projet_hors_norme_est_detecte_avec_chaque_motif(tmp_path: Path) -> None:
-    base = _projet_conforme(tmp_path, "demo")
+def test_projet_hors_norme_est_detecte_avec_chaque_motif(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    base = projet_conforme(tmp_path, "demo")
     pyproject = base / "pyproject.toml"
     texte = pyproject.read_text(encoding="utf-8")
     for ancien, nouveau in (
@@ -382,9 +321,11 @@ def test_projet_hors_norme_est_detecte_avec_chaque_motif(tmp_path: Path) -> None
     assert exit_code_for([report]) == 1
 
 
-def test_projet_malforme_n_interrompt_pas_les_autres(tmp_path: Path) -> None:
+def test_projet_malforme_n_interrompt_pas_les_autres(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
     for nom in ("a", "b", "c"):
-        _projet_conforme(tmp_path, nom)
+        projet_conforme(tmp_path, nom)
     (tmp_path / "b/pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
     policy = _policy(ProjectEntry("a"), ProjectEntry("b"), ProjectEntry("c"))
 
@@ -402,8 +343,10 @@ def test_projet_malforme_n_interrompt_pas_les_autres(tmp_path: Path) -> None:
     )  # fmt: skip
 
 
-def test_check_projects_ne_modifie_aucun_fichier(tmp_path: Path) -> None:
-    _projet_conforme(tmp_path, "demo")
+def test_check_projects_ne_modifie_aucun_fichier(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    projet_conforme(tmp_path, "demo")
     (tmp_path / "demo/Makefile").write_text("lint:\n", encoding="utf-8")  # des écarts
     avant = _empreinte_arbre(tmp_path)
 
@@ -413,7 +356,7 @@ def test_check_projects_ne_modifie_aucun_fichier(tmp_path: Path) -> None:
 
 
 def test_check_projects_n_execute_rien(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projet_conforme: _Fabrique
 ) -> None:
     def interdit(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("exécution interdite")
@@ -424,7 +367,7 @@ def test_check_projects_n_execute_rien(
     ):
         for nom in noms:
             monkeypatch.setattr(module, nom, interdit)
-    _projet_conforme(tmp_path, "demo")
+    projet_conforme(tmp_path, "demo")
 
     reports = check_projects(
         tmp_path, _policy(ProjectEntry("demo")), logger=_MemoryLogger()
@@ -433,9 +376,11 @@ def test_check_projects_n_execute_rien(
     assert exit_code_for(reports) == 0
 
 
-def test_check_projects_ignore_un_dossier_hors_politique(tmp_path: Path) -> None:
-    _projet_conforme(tmp_path, "demo")
-    _projet_conforme(tmp_path, "intrus")
+def test_check_projects_ignore_un_dossier_hors_politique(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    projet_conforme(tmp_path, "demo")
+    projet_conforme(tmp_path, "intrus")
     (tmp_path / "intrus/pyproject.toml").write_text("[project\n", encoding="utf-8")
     logger = _MemoryLogger()
 
