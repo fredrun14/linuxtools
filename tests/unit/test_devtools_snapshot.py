@@ -344,19 +344,24 @@ def test_read_project_lien_sur_un_paquet_de_src_n_est_pas_suivi(
     assert fichiers.typed_packages == ()
 
 
-def test_read_project_erreur_systeme_sur_git_est_non_evaluable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Une ``OSError`` de ``os.stat`` sur ``.git`` n'est pas « pas de dépôt »."""
-    _ecrire(tmp_path, "src/pkg/__init__.py", "")
-    reel = os.stat
+def _lstat_refuse(monkeypatch: pytest.MonkeyPatch, nom: str) -> None:
+    """``os.lstat`` lève ``PermissionError`` pour le chemin nommé ``nom``."""
+    reel = os.lstat
 
     def _refus(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if Path(path).name == ".git":
+        if Path(os.fsdecode(path)).name == nom:
             raise PermissionError("secret")
         return reel(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "stat", _refus)
+    monkeypatch.setattr(os, "lstat", _refus)
+
+
+def test_read_project_erreur_systeme_sur_git_est_non_evaluable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Une ``OSError`` de ``os.lstat`` sur ``.git`` n'est pas « pas de dépôt »."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    _lstat_refuse(monkeypatch, ".git")
 
     fichiers = read_project(tmp_path)
 
@@ -386,24 +391,60 @@ def test_read_project_git_n_est_pas_evalue_a_travers_un_lien(tmp_path: Path) -> 
     assert read_project(racine / "p").git == Unreadable("lien symbolique refusé")
 
 
-@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "is_dir", "is_file"])
+@pytest.mark.parametrize("nom", ["src", "pkg", "__init__.py", "py.typed"])
 def test_read_project_erreur_systeme_sur_src_est_non_evaluable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nom: str
 ) -> None:
-    """``src/`` illisible : état ``Unreadable``, jamais « 0 paquet »."""
+    """Un test de ``src/`` qui échoue (``OSError``) : ``Unreadable``, pas 0 paquet."""
     _ecrire(tmp_path, "src/pkg/__init__.py", "")
     _ecrire(tmp_path, "src/pkg/py.typed", "")
-
-    def _refus(self: Path) -> bool:
-        raise PermissionError("secret")
-
-    monkeypatch.setattr(Path, methode, _refus)
+    _lstat_refuse(monkeypatch, nom)
 
     fichiers = read_project(tmp_path)
 
     assert fichiers.src == Unreadable("illisible")
     assert fichiers.src_packages == ()
     assert fichiers.typed_packages == ()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
+def test_read_project_paquet_sans_droits_est_non_evaluable(tmp_path: Path) -> None:
+    """Vrai ``chmod 000`` sur ``src/pkg`` : ``Unreadable``, pas « pas un paquet »."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    paquet = tmp_path / "src" / "pkg"
+    paquet.chmod(0o000)
+    try:
+        fichiers = read_project(tmp_path)
+    finally:
+        paquet.chmod(0o755)
+
+    assert fichiers.src == Unreadable("illisible")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
+def test_read_project_src_sans_lecture_est_non_evaluable(tmp_path: Path) -> None:
+    """Vrai ``chmod 000`` sur ``src/`` : listage impossible, ``Unreadable``."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    (tmp_path / "src").chmod(0o000)
+    try:
+        fichiers = read_project(tmp_path)
+    finally:
+        (tmp_path / "src").chmod(0o755)
+
+    assert fichiers.src == Unreadable("illisible")
+
+
+def test_read_project_src_fichier_ou_projet_fichier_vaut_absent(
+    tmp_path: Path,
+) -> None:
+    """``NotADirectoryError`` et dossier manquant valent « absent », pas illisible."""
+    _ecrire(tmp_path / "a", "src", "pas un dossier")
+    fichier = _ecrire(tmp_path, "b", "pas un projet")
+
+    assert read_project(tmp_path / "a").src == Loaded(None)
+    assert read_project(tmp_path / "a").src_packages == ()
+    assert read_project(fichier).src == Loaded(None)
+    assert read_project(fichier).git == Loaded(False)
 
 
 def test_read_project_src_lien_ou_projet_en_lien_est_non_evaluable(

@@ -60,6 +60,7 @@ def _project(
         makefile=Absent() if makefile is None else makefile,
         hook=Absent() if hook is None else hook,
         git=Loaded(has_git) if git is None else git,
+        src=Loaded(None),
         src_packages=src_packages,
         typed_packages=src_packages if typed_packages is None else typed_packages,
     )

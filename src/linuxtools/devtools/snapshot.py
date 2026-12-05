@@ -14,10 +14,14 @@ import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
+
+if TYPE_CHECKING:
+    import yaml
 
 _MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
 # Affectation simple : ``NOM = v``, ``NOM := v`` ou ``NOM ?= v`` (pas ``+=``)
@@ -77,9 +81,9 @@ class ProjectFiles:
     makefile: FileState
     hook: FileState
     git: FileState  # ``Loaded(bool)`` : ``.git`` existe ? ``Unreadable`` : inconnu
+    src: FileState  # ``Loaded(None)`` : src/ lisible ; ``Unreadable`` : non évaluable
     src_packages: tuple[str, ...]
     typed_packages: tuple[str, ...]
-    src: FileState = field(default_factory=lambda: Loaded(None))  # src/ lisible ?
 
 
 def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileState:
@@ -110,6 +114,27 @@ def _parse_toml(text: str) -> FileState:
         return Unreadable("TOML invalide")
 
 
+@cache
+def _yaml_loader() -> "tuple[type[Exception], type[yaml.SafeLoader]]":
+    """Classes du chargeur YAML sûr, définies une seule fois (PyYAML importé ici)."""
+    import yaml  # noqa: PLC0415 — extra optionnel conformity
+    from yaml.nodes import Node  # noqa: PLC0415
+
+    class AliasRefused(yaml.YAMLError):
+        """Le document contient un alias."""
+
+    class NoAliasLoader(yaml.SafeLoader):
+        """``SafeLoader`` qui lève ``AliasRefused`` à la lecture d'un alias."""
+
+        def compose_node(self, parent: Node | None, index: int) -> Node | None:
+            """Refuse les alias, délègue le reste."""
+            if self.check_event(yaml.AliasEvent):
+                raise AliasRefused
+            return super().compose_node(parent, index)
+
+    return AliasRefused, NoAliasLoader
+
+
 def _parse_yaml(text: str) -> FileState:
     """Analyse un YAML avec un chargeur sûr qui refuse les alias (``*x``).
 
@@ -126,23 +151,11 @@ def _parse_yaml(text: str) -> FileState:
         raise MissingExtraError(
             "PyYAML est requis : installer l'extra conformity"
         ) from exc
-
-    class AliasRefused(yaml.YAMLError):
-        """Le document contient un alias."""
-
-    class NoAliasLoader(yaml.SafeLoader):
-        """``SafeLoader`` qui lève ``AliasRefused`` à la lecture d'un alias."""
-
-        def compose_node(self, parent: Any, index: Any) -> Any:  # noqa: ANN401
-            """Refuse les alias, délègue le reste."""
-            if self.check_event(yaml.AliasEvent):
-                raise AliasRefused
-            return super().compose_node(parent, index)
-
-    loader = NoAliasLoader(text)
+    alias_refused, loader_class = _yaml_loader()
+    loader = loader_class(text)
     try:
         data = loader.get_single_data()
-    except AliasRefused:
+    except alias_refused:
         return Unreadable("alias YAML refusé")
     except yaml.YAMLError:
         return Unreadable("YAML invalide")
@@ -182,17 +195,28 @@ def _parse_makefile(text: str) -> FileState:
     )
 
 
-def _is_link(path: Path) -> bool:
-    """``path`` est-il un lien symbolique ? Une erreur système vaut « non »."""
+def _mode(path: Path) -> int | None:
+    """Mode de ``path`` sans suivre de lien ; ``None`` si le chemin n'existe pas.
+
+    Raises:
+        OSError: autre erreur système (droits…) : l'appelant la rend non évaluable.
+    """
     try:
-        return stat.S_ISLNK(path.lstat().st_mode)
-    except OSError:
-        return False
+        return os.lstat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
-def _is_real_file(path: Path) -> bool:
-    """Fichier régulier, lien symbolique non suivi."""
-    return path.is_file() and not path.is_symlink()
+def _is_link(path: Path) -> bool:
+    """``path`` est-il un lien symbolique ?"""
+    mode = _mode(path)
+    return mode is not None and stat.S_ISLNK(mode)
+
+
+def _has_type(path: Path, check: Callable[[int], bool]) -> bool:
+    """``path`` existe-t-il avec ce type (lien non suivi : un lien n'a aucun type) ?"""
+    mode = _mode(path)
+    return mode is not None and check(mode)
 
 
 def _git_state(path: Path) -> FileState:
@@ -200,15 +224,12 @@ def _git_state(path: Path) -> FileState:
 
     Un dossier de projet en lien n'est pas traversé : ``.git`` n'y est pas évalué.
     """
-    if _is_link(path):
-        return Unreadable("lien symbolique refusé")
     try:
-        (path / ".git").stat(follow_symlinks=False)
-    except FileNotFoundError:
-        return Loaded(data=False)
+        if _is_link(path):
+            return Unreadable("lien symbolique refusé")
+        return Loaded(data=_mode(path / ".git") is not None)
     except OSError:
         return Unreadable("illisible")
-    return Loaded(data=True)
 
 
 def _scan_src(path: Path) -> tuple[FileState, tuple[str, ...], tuple[str, ...]]:
@@ -223,22 +244,21 @@ def _scan_src(path: Path) -> tuple[FileState, tuple[str, ...], tuple[str, ...]]:
         ``(état de src/, paquets triés, paquets typés)``.
     """
     src = path / "src"
-    if _is_link(path) or _is_link(src):
-        return Unreadable("lien symbolique refusé"), (), ()
     try:
-        if not src.is_dir():
+        if _is_link(path) or _is_link(src):
+            return Unreadable("lien symbolique refusé"), (), ()
+        if not _has_type(src, stat.S_ISDIR):
             return Loaded(None), (), ()
         packages = tuple(
-            sorted(
-                child.name
-                for child in src.iterdir()
-                if not child.is_symlink()
-                and child.is_dir()
-                and not child.name.endswith(".egg-info")
-                and (child / "__init__.py").is_file()
-            )
+            child.name
+            for child in sorted(src.iterdir())
+            if _has_type(child, stat.S_ISDIR)
+            and not child.name.endswith(".egg-info")
+            and _has_type(child / "__init__.py", stat.S_ISREG)
         )
-        typed = tuple(pkg for pkg in packages if _is_real_file(src / pkg / "py.typed"))
+        typed = tuple(
+            pkg for pkg in packages if _has_type(src / pkg / "py.typed", stat.S_ISREG)
+        )
     except OSError:
         return Unreadable("illisible"), (), ()
     return Loaded(None), packages, typed
