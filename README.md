@@ -3881,8 +3881,21 @@ non vide, sans doublon) : l'écart est alors écarté du verdict mais listé ave
 
 **Sortie** : le tableau Markdown `| Projet | Règle | Écart |` (suivi des règles non
 évaluées, des dérogations appliquées et d'une ligne de bilan) va sur stdout ; le
-journal va sur stderr. **Codes de sortie** : 0 aucun écart, 1 au moins un écart,
-2 usage, politique invalide ou extra absent (alors rien sur stdout).
+journal va sur stderr. **Codes de sortie de la commande** : 0 aucun écart, 1 au moins
+un écart, 2 usage, politique invalide ou extra absent (alors rien sur stdout). Via
+`make check-conformity`, make remplace tout échec de la recette par son propre code 2 :
+seuls 0 et 2 sont visibles (le code réel figure dans le message « Error 1 » ou
+« Error 2 » de make) ; pour distinguer « écarts » de « erreur », lancer la commande
+sans make.
+
+**Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
+trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non
+évaluables les règles qui en dépendent. Un `ci.yml` qui contient un **alias YAML**
+(`*x`) est refusé pour la même raison (l'alias permet d'amplifier un petit fichier) :
+il est illisible (R-00). Un `src/` illisible (droits, lien symbolique) rend R-05 et
+R-14 non évaluables ; un `.git` illisible rend R-23 non évaluable. Un défaut inattendu
+sur un projet donne un écart R-00 « contrôle interrompu : <type> » sans recopier son
+message ; les autres projets sont contrôlés normalement.
 
 **Extra `conformity`** : la lecture des `ci.yml` exige PyYAML, absent par défaut ; sans
 lui la commande sort en 2 plutôt que de rendre un faux vert.
