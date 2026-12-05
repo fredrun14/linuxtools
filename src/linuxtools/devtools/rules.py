@@ -1,0 +1,746 @@
+"""Règles de conformité : une fonction pure par exigence, rangées dans ``RULES``.
+
+Contrat de toute règle (``Rule``) : fonction **pure** (aucune E/S), qui ne
+lève **jamais** (clé absente ou de type inattendu = écart, jamais exception)
+et qui renvoie des **messages** (``str``). ``RuleSpec.evaluate`` ne l'appelle que
+si les fichiers de ``needs`` sont ``Loaded`` (le moteur signale les autres) et
+fabrique les ``Ecart``. Ajouter une règle = une fonction + une entrée de ``RULES``.
+"""
+
+import re
+import reprlib
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from itertools import dropwhile
+
+from linuxtools.devtools.policy import Policy
+from linuxtools.devtools.snapshot import (
+    HookData,
+    Loaded,
+    MakefileData,
+    ProjectFiles,
+)
+
+_MAX_MESSAGE = 200  # plafond d'un message d'écart
+_BOUNDED_REPR = reprlib.Repr()  # repr() complet d'une bombe d'alias = heures
+_BOUNDED_REPR.maxlevel = 2
+_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = 3
+_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = 240  # ``_cut`` fait le reste
+_MAX_SHOWN = 60  # plafond de lecture d'une valeur citée dans un message
+_DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
+_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
+_MAKE_WORDS = ("make", "$(MAKE)")
+# Préfixes qui lancent le programme suivant (``uv tool install`` n'en est pas un)
+_WRAPPERS = (["uv", "tool", "run"], ["uv", "run"], ["uvx"], ["exec"])
+# Options de uv qui prennent une valeur : la valeur n'est pas le programme lancé
+_UV_VALUE_OPTIONS = frozenset(
+    {
+        "--group",
+        "--with",
+        "--with-requirements",
+        "--extra",
+        "--python",
+        "--project",
+        "--from",
+        "-p",
+    }
+)
+_MAKE_VARIABLE_USE_RE = re.compile(r"\$[({]([A-Za-z_][A-Za-z0-9_.-]*)[)}]")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # ``VAR=valeur`` en tête
+_VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
+_MAX_COMMAND = 2000  # une commande plus longue après résolution n'est pas reconnue
+_AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
+_HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
+_PY = ("pyproject",)
+
+_Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
+
+
+@dataclass(frozen=True)
+class Ecart:
+    """Écart d'un projet à une règle ; le message est borné à 200 caractères."""
+
+    rule: str  # "R-04"
+    message: str  # français, sans contenu de fichier hors valeur lue de la clé
+
+    def __post_init__(self) -> None:
+        """Borne le message (seul endroit où l'on tronque)."""
+        short = self.message[: _MAX_MESSAGE - 1] + "…"
+        message = short if len(self.message) > _MAX_MESSAGE else self.message
+        object.__setattr__(self, "message", message)
+
+
+Rule = Callable[[ProjectFiles, Policy], list[str]]
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    """Entrée de la table des règles."""
+
+    id: str  # "R-01"
+    requirement: str  # identifiant d'exigence du CDC ("F-02")
+    description: str  # une phrase, pour le rapport
+    needs: tuple[str, ...]  # champs requis de ProjectFiles (doivent être Loaded)
+    check: Rule
+
+    def evaluate(self, files: ProjectFiles, policy: Policy) -> list[Ecart] | None:
+        """Applique la règle ; seul endroit où la garde ``needs`` est testée.
+
+        Returns:
+            ``None`` si un fichier requis n'est pas ``Loaded`` (règle non
+            évaluable), sinon les écarts (``[]`` si conforme).
+        """
+        if not all(isinstance(getattr(files, need), Loaded) for need in self.needs):
+            return None
+        return [Ecart(self.id, message) for message in self.check(files, policy)]
+
+
+def _dig(data: object, *keys: str) -> object | None:
+    """Descend dans des mappings imbriqués.
+
+    Args:
+        data: Valeur de départ (en général un dict TOML ou YAML).
+        *keys: Clés successives à suivre.
+
+    Returns:
+        La valeur atteinte, ou ``None`` si un niveau n'est pas un mapping ou
+        si une clé manque.
+    """
+    current: object | None = data
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return None
+        current = current[key]
+    return current
+
+
+def _loaded(state: object) -> object | None:
+    """Retourne ``data`` d'un ``Loaded``, sinon ``None``."""
+    return state.data if isinstance(state, Loaded) else None
+
+
+def _strings(value: object) -> list[str]:
+    """Éléments ``str`` d'une liste ; ``[]`` si ``value`` n'est pas une liste."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _cut(text: str) -> str:
+    """``text`` tronqué à ``_MAX_SHOWN`` caractères."""
+    return text if len(text) <= _MAX_SHOWN else text[: _MAX_SHOWN - 1] + "…"
+
+
+def _shown(value: object) -> str:
+    """Représentation bornée d'une valeur lue (jamais ``repr()`` complet)."""
+    return _cut(_BOUNDED_REPR.repr(value))
+
+
+def _expect(label: str, value: object | None, expected: object) -> list[str]:
+    """Écart si ``value`` diffère de ``expected`` (valeur lue et attendue citées).
+
+    Le type compte : un ``bool`` n'est pas un entier, ``1`` n'est pas ``True``.
+    """
+    if value == expected and type(value) is type(expected):
+        return []
+    shown = "absent" if value is None else f"= {_shown(value)}"
+    return [f"{label} {shown}, attendu {expected!r}"]
+
+
+def _missing(label: str, wanted: Iterable[str], present: Iterable[str]) -> list[str]:
+    """Message listant, triés, les ``wanted`` absents de ``present`` (sinon ``[]``)."""
+    missing = sorted(set(wanted) - set(present))
+    return [f"{label} : {', '.join(missing)}"] if missing else []
+
+
+def _strip(value: object | None) -> object | None:
+    """``value`` sans espaces de bord si c'est une chaîne."""
+    return value.strip() if isinstance(value, str) else value
+
+
+def _key_check(
+    keys: tuple[str, ...],
+    label: str,
+    want: Callable[[Policy], object],
+    clean: Callable[[object | None], object | None] = lambda value: value,
+) -> Rule:
+    """Règle « la clé ``keys`` de pyproject.toml vaut ``want(policy)`` »."""
+
+    def check(files: ProjectFiles, policy: Policy) -> list[str]:
+        value = clean(_dig(_loaded(files.pyproject), *keys))
+        return _expect(label, value, want(policy))
+
+    return check
+
+
+def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch.
+
+    Sans objet hors hatchling : R-04 signale déjà un autre backend.
+    """
+    backend = _dig(_loaded(files.pyproject), "build-system", "build-backend")
+    if backend != "hatchling.build":
+        return []
+    packages = files.src_packages
+    if len(packages) != 1:
+        found = _cut(", ".join(packages)) or "aucun"
+        return [f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1"]
+    keys = ("tool", "hatch", "build", "targets", "wheel", "packages")
+    value = _dig(_loaded(files.pyproject), *keys)
+    return _expect("packages", value, [f"src/{packages[0]}"])
+
+
+def _requirement_name(requirement: str) -> str | None:
+    """Nom de paquet d'une exigence PEP 508, en minuscules (extras ignorés)."""
+    match = _NAME_RE.match(requirement)
+    return match.group(1).lower() if match else None
+
+
+def _r06_dev_tools_in_groups(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-06 : ruff, mypy et pytest vivent dans ``dependency-groups.dev``."""
+    data = _loaded(files.pyproject)
+    extras = _dig(data, "project", "optional-dependencies")
+    findings = [
+        f"l'extra {_shown(name)} contient l'outil de dev {tool!r}"
+        for name, requirements in sorted(
+            extras.items() if isinstance(extras, Mapping) else ()
+        )
+        for tool in _DEV_TOOLS
+        if tool in {_requirement_name(req) for req in _strings(requirements)}
+    ]
+    if not isinstance(_dig(data, "dependency-groups", "dev"), list):
+        findings.append("dependency-groups.dev absent")
+    return findings
+
+
+def _pin_check(tool: str) -> Rule:
+    """Règle « aucun groupe n'épingle ``tool`` à la version de la politique »."""
+    pinned = re.compile(
+        rf"^\s*{re.escape(tool)}\s*==\s*([0-9][^\s;]*)\s*$", re.IGNORECASE
+    )
+
+    def check(files: ProjectFiles, policy: Policy) -> list[str]:
+        groups = _dig(_loaded(files.pyproject), "dependency-groups")
+        requirements = [
+            req
+            for group in (groups.values() if isinstance(groups, Mapping) else ())
+            for req in _strings(group)
+        ]
+        expected = policy.tools[tool]
+        for requirement in requirements:
+            match = pinned.match(requirement)
+            if match and match.group(1) == expected:
+                return []
+        read = [req for req in requirements if _requirement_name(req) == tool]
+        wanted = f"attendu '{tool}=={expected}'"
+        if not read:
+            return [f"{tool} absent des dependency-groups, {wanted}"]
+        return [f"{tool} : exigence lue {_cut(', '.join(map(repr, read)))}, {wanted}"]
+
+    return check
+
+
+def _iter_steps(
+    ci: object,
+) -> Iterator[tuple[str, Mapping[str, object], Mapping[str, object]]]:
+    """Parcourt les étapes de ``ci.yml`` (jamais la clé ``on:``).
+
+    Yields:
+        ``(nom du job, job, étape)`` ; une étape qui n'est pas un mapping est
+        ignorée.
+    """
+    jobs = _dig(ci, "jobs")
+    for name, job in jobs.items() if isinstance(jobs, Mapping) else ():
+        steps = _dig(job, "steps")
+        for step in steps if isinstance(steps, list) else ():
+            if isinstance(step, Mapping):
+                yield str(name), job, step
+
+
+def _run_lines(step: Mapping[str, object]) -> list[str]:
+    """Lignes de ``run`` d'une étape, continuations jointes, sans commentaires."""
+    run = step.get("run")
+    if not isinstance(run, str):
+        return []
+    lines = (line.strip() for line in run.replace("\\\n", " ").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def _commands(line: str) -> list[list[str]]:
+    """Découpe une ligne en commandes (``&&``, ``||``, ``|``, ``;``) puis en jetons.
+
+    Aucune interprétation shell : ``str.split`` seulement. Le préfixe ``@``,
+    ``-`` ou ``+`` d'une ligne de recette Makefile est toléré en tête.
+    """
+    parts = re.split(r"&&|\|\||\||;", line)
+    commands = []
+    for part in parts:
+        tokens = part.split()
+        if tokens:
+            tokens[0] = tokens[0].lstrip("@-+")
+            commands.append([token for token in tokens if token])
+    return [command for command in commands if command]
+
+
+def _make_targets(command: list[str]) -> list[str]:
+    """Cibles d'une commande ``make …`` (options et affectations ignorées)."""
+    if not command or command[0] not in _MAKE_WORDS:
+        return []
+    return [tok for tok in command[1:] if not tok.startswith("-") and "=" not in tok]
+
+
+def _makefile(state: object) -> MakefileData:
+    """Données du Makefile chargé, un Makefile vide sinon."""
+    data = _loaded(state)
+    return data if isinstance(data, MakefileData) else MakefileData({})
+
+
+def _expand(
+    line: str,
+    advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
+    recipes: Mapping[str, tuple[str, ...]],
+    depth: int,
+    expanded: set[tuple[str, bool, int]],
+) -> list[_Launch]:
+    """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``.
+
+    ``expanded`` mémorise les (cible, consultatif, profondeur restante) déjà
+    développés : une cible n'est développée qu'une fois, le coût reste linéaire
+    et les cycles s'arrêtent d'eux-mêmes.
+    """
+    advisory = advisory or line.rstrip().endswith("|| true")
+    launches: list[_Launch] = []
+    for command in _commands(line):
+        launches.append((command, advisory))
+        if depth == 0:
+            continue
+        for target in _make_targets(command):
+            key = (target, advisory, depth)
+            if key in expanded or target not in recipes:
+                continue
+            expanded.add(key)
+            for recipe in recipes[target]:
+                launches += _expand(recipe, advisory, recipes, depth - 1, expanded)
+    return launches
+
+
+def _launches(files: ProjectFiles) -> list[_Launch]:
+    """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
+    recipes = _makefile(files.makefile).recipes
+    expanded: set[tuple[str, bool, int]] = set()
+    launches: list[_Launch] = []
+    for _name, job, step in _iter_steps(_loaded(files.ci)):
+        flagged = any(
+            owner.get("continue-on-error") in (True, "true") for owner in (job, step)
+        )
+        for line in _run_lines(step):
+            launches += _expand(line, flagged, recipes, _MAKE_DEPTH, expanded)
+    return launches
+
+
+def _resolve_variables(text: str, variables: Mapping[str, str]) -> str:
+    """Remplace ``$(NOM)`` et ``${NOM}`` par leur valeur (``variables`` du Makefile).
+
+    La résolution s'arrête à ``_VARIABLE_DEPTH`` niveaux ; une variable inconnue
+    reste telle quelle. Un texte devenu trop long est abandonné (``""``).
+    Aucune commande n'est exécutée.
+    """
+    for _level in range(_VARIABLE_DEPTH):
+        if "$" not in text:
+            break
+        if len(text) > _MAX_COMMAND:
+            return ""
+        text = _MAKE_VARIABLE_USE_RE.sub(lambda m: variables.get(m[1], m[0]), text)
+    return text
+
+
+def _skip_options(words: list[str]) -> list[str]:
+    """``words`` sans les options de tête, valeur comprise pour celles de uv."""
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in _UV_VALUE_OPTIONS else 1
+    return words[index:]
+
+
+def _launched(words: list[str]) -> str:
+    """Programme lancé par ces mots, sans chemin ni ``@version``."""
+    words = list(dropwhile(_ASSIGNMENT_RE.match, words))
+    for prefix in _WRAPPERS:
+        if words[: len(prefix)] == prefix:
+            return _launched(_skip_options(words[len(prefix) :]))
+    if words[:2] in (["python", "-m"], ["python3", "-m"]):
+        words = words[2:]
+    return words[0].rsplit("/", 1)[-1].split("@")[0] if words else ""
+
+
+def _program(command: list[str], variables: Mapping[str, str]) -> str:
+    """Programme lancé par une commande (``""`` si non reconnu).
+
+    Les variables de make sont résolues, les ``VAR=valeur`` de tête ignorés, les
+    préfixes de ``_WRAPPERS`` et leurs options sautés ; ``python -m outil``
+    désigne ``outil``.
+    """
+    return _launched(_resolve_variables(" ".join(command), variables).split())
+
+
+def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
+    """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
+
+    def check(files: ProjectFiles, _policy: Policy) -> list[str]:
+        variables = _makefile(files.makefile).variables
+        launches = [
+            launch
+            for launch in _launches(files)
+            if _program(launch[0], variables) == tool
+        ]
+        if not launches:
+            return [f"aucune étape du CI ne lance {tool}"]
+        return [] if ok(launches) else [message]
+
+    return check
+
+
+def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-09 : chaque étape ``setup-uv`` fixe la version d'uv de la politique."""
+    steps = [
+        (job, step)
+        for job, _job_data, step in _iter_steps(_loaded(files.ci))
+        if isinstance(uses := step.get("uses"), str) and "setup-uv" in uses
+    ]
+    if not steps:
+        return ["aucune étape setup-uv dans le CI"]
+    return [
+        message
+        for job, step in steps
+        for message in _expect(
+            f"{_cut(job)} : setup-uv version",
+            _dig(step, "with", "version"),
+            policy.tools["uv"],
+        )
+    ]
+
+
+def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-10 : aucun ``ruff@``/``mypy@`` dans le CI, le Makefile ni le hook."""
+    hook = _loaded(files.hook)
+    sources = {
+        "ci.yml": [
+            line
+            for _n, _j, step in _iter_steps(_loaded(files.ci))
+            for line in _run_lines(step)
+        ],
+        "Makefile": [
+            line
+            for lines in _makefile(files.makefile).recipes.values()
+            for line in lines
+        ],
+        "pre-commit": list(hook.lines) if isinstance(hook, HookData) else [],
+    }
+    findings = []
+    for name, lines in sources.items():
+        match = _AT_VERSION_RE.search("\n".join(lines))
+        if match:
+            findings.append(
+                f"{_shown(match.group(0))} lu dans {name} : "
+                "outil à épingler dans dependency-groups"
+            )
+    return findings
+
+
+def _r11_ci_jobs(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-11 : les jobs de la politique existent dans ``ci.yml`` (jobs en plus admis)."""
+    jobs = _dig(_loaded(files.ci), "jobs")
+    if not isinstance(jobs, Mapping):
+        return ["aucun job lu (jobs absent ou de type inattendu)"]
+    return _missing("jobs manquants", policy.ci_jobs, map(str, jobs))
+
+
+def _r16_line_length(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-16 : longueur de ligne de la politique, ``E501`` jamais ignorée."""
+    ruff = _dig(_loaded(files.pyproject), "tool", "ruff")
+    value = _dig(ruff, "line-length")
+    findings = _expect("line-length", value, policy.ruff_line_length)
+    if "E501" in _strings(_dig(ruff, "lint", "ignore")):
+        findings.append("lint.ignore contient 'E501' (longueur de ligne non contrôlée)")
+    return findings
+
+
+def _modules(override: object) -> list[str]:
+    """Noms de modules (``str``) d'un override mypy, ``module`` str ou liste."""
+    module = _dig(override, "module")
+    return [module] if isinstance(module, str) else _strings(module)
+
+
+def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-18 : mypy strict, aucun contournement sur une lib maison."""
+    mypy = _dig(_loaded(files.pyproject), "tool", "mypy")
+    overrides = _dig(mypy, "overrides")
+    findings = _expect("mypy.strict", _dig(mypy, "strict"), True)  # noqa: FBT003
+    findings += [
+        f"override ignore_missing_imports sur la lib maison {_shown(module)}"
+        for override in (overrides if isinstance(overrides, list) else ())
+        if _dig(override, "ignore_missing_imports") is True
+        for module in _modules(override)
+        if any(
+            module == lib or module.startswith(f"{lib}.") for lib in policy.home_libs
+        )
+    ]
+    if _dig(mypy, "disallow_subclassing_any") is False:
+        findings.append("mypy.disallow_subclassing_any = False interdit")
+    return findings
+
+
+def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-19 : couverture de branches et seuil de la politique."""
+    cov = _dig(_loaded(files.pyproject), "tool", "coverage")
+    return _expect(
+        "coverage.run.branch",
+        _dig(cov, "run", "branch"),
+        True,  # noqa: FBT003
+    ) + _expect(
+        "coverage.report.fail_under",
+        _dig(cov, "report", "fail_under"),
+        policy.coverage_fail_under,
+    )
+
+
+def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-14 : chaque paquet de ``src/`` livre ``py.typed`` (PEP 561)."""
+    return [
+        f"py.typed absent du paquet {_shown(package)}"
+        for package in files.src_packages
+        if package not in files.typed_packages
+    ]
+
+
+def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-21 : le Makefile définit toutes les cibles de la politique."""
+    return _missing(
+        "cibles Makefile manquantes",
+        policy.makefile_targets,
+        _makefile(files.makefile).recipes,
+    )
+
+
+def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-23 : le dossier du projet est un dépôt git."""
+    return [] if files.has_git else ["le dossier du projet n'est pas un dépôt git"]
+
+
+def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-22 : hook exécutable qui lance ``make lint`` et ``make test``."""
+    data = _loaded(files.hook)
+    hook = data if isinstance(data, HookData) else HookData(False, ())  # noqa: FBT003
+    launched = {
+        target
+        for line in hook.lines
+        for command in _commands(line)
+        for target in _make_targets(command[1:] if command[0] == "exec" else command)
+    }
+    findings = [] if hook.executable else ["le hook pre-commit n'est pas exécutable"]
+    return findings + [
+        f"le hook ne lance pas 'make {target}'"
+        for target in _HOOK_TARGETS
+        if target not in launched
+    ]
+
+
+RULES: tuple[RuleSpec, ...] = (
+    RuleSpec(
+        "R-01",
+        "F-02",
+        "requires-python aligné sur la base commune",
+        _PY,
+        _key_check(
+            ("project", "requires-python"),
+            "requires-python",
+            lambda p: p.requires_python,
+            _strip,
+        ),
+    ),
+    RuleSpec(
+        "R-02",
+        "F-02",
+        "target-version de ruff aligné sur la base commune",
+        _PY,
+        _key_check(
+            ("tool", "ruff", "target-version"),
+            "target-version",
+            lambda p: p.ruff_target,
+        ),
+    ),
+    RuleSpec(
+        "R-03",
+        "F-02",
+        "python_version de mypy aligné sur la base commune",
+        _PY,
+        _key_check(
+            ("tool", "mypy", "python_version"), "python_version", lambda p: p.python_min
+        ),
+    ),
+    RuleSpec(
+        "R-04",
+        "F-03",
+        "backend de build de la base commune",
+        _PY,
+        _key_check(
+            ("build-system", "build-backend"),
+            "build-backend",
+            lambda p: p.build_backend,
+        ),
+    ),
+    RuleSpec(
+        "R-05",
+        "F-03",
+        "un seul paquet sous src/, déclaré dans la wheel hatch",
+        _PY,
+        _r05_src_layout,
+    ),
+    RuleSpec(
+        "R-06",
+        "F-03",
+        "outils de dev dans dependency-groups.dev, jamais dans un extra",
+        _PY,
+        _r06_dev_tools_in_groups,
+    ),
+    RuleSpec(
+        "R-07",
+        "F-03",
+        "ruff épinglé == à la version de la base commune",
+        _PY,
+        _pin_check("ruff"),
+    ),
+    RuleSpec(
+        "R-08",
+        "F-04",
+        "mypy épinglé == à la version de la base commune",
+        _PY,
+        _pin_check("mypy"),
+    ),
+    RuleSpec(
+        "R-09",
+        "F-04",
+        "version d'uv de setup-uv alignée sur la base commune",
+        ("ci",),
+        _r09_uv_version,
+    ),
+    RuleSpec(
+        "R-10",
+        "F-04",
+        "aucun ruff@/mypy@ dans le CI, le Makefile ni le hook",
+        ("ci", "makefile", "hook"),
+        _r10_no_inline_version,
+    ),
+    RuleSpec(
+        "R-11",
+        "F-05",
+        "jobs de la base commune présents dans ci.yml",
+        ("ci",),
+        _r11_ci_jobs,
+    ),
+    RuleSpec(
+        "R-12",
+        "F-05",
+        "pip-audit lancé par le CI, en mode advisory",
+        ("ci",),
+        _launch_check(
+            "pip-audit",
+            lambda launches: all(advisory for _cmd, advisory in launches),
+            "pip-audit est bloquant, il doit être advisory",
+        ),
+    ),
+    RuleSpec(
+        "R-13",
+        "F-05",
+        "mypy lancé par le CI, sans mode advisory",
+        ("ci", "makefile"),
+        _launch_check(
+            "mypy",
+            lambda launches: not all(advisory for _cmd, advisory in launches),
+            "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
+        ),
+    ),
+    RuleSpec(
+        "R-14",
+        "F-06",
+        "py.typed livré par chaque paquet de src/",
+        (),
+        _r14_py_typed,
+    ),
+    RuleSpec(
+        "R-15",
+        "F-08",
+        "sélection ruff de la base commune",
+        _PY,
+        _key_check(
+            ("tool", "ruff", "lint", "select"),
+            "lint.select",
+            lambda p: list(p.ruff_select),
+        ),
+    ),
+    RuleSpec(
+        "R-16",
+        "F-08",
+        "longueur de ligne ruff, E501 jamais ignorée",
+        _PY,
+        _r16_line_length,
+    ),
+    RuleSpec(
+        "R-17",
+        "F-08",
+        "convention pydocstyle de la base commune",
+        _PY,
+        _key_check(
+            ("tool", "ruff", "lint", "pydocstyle", "convention"),
+            "lint.pydocstyle.convention",
+            lambda p: p.ruff_convention,
+        ),
+    ),
+    RuleSpec(
+        "R-18",
+        "F-08",
+        "mypy strict, sans contournement sur une lib maison",
+        _PY,
+        _r18_mypy_strict,
+    ),
+    RuleSpec(
+        "R-19",
+        "F-08",
+        "couverture de branches et seuil de la base commune",
+        _PY,
+        _r19_coverage,
+    ),
+    RuleSpec(
+        "R-20",
+        "F-08",
+        "bandit lancé par le CI avec -ll",
+        ("ci", "makefile"),
+        _launch_check(
+            "bandit",
+            lambda launches: any("-ll" in cmd for cmd, _advisory in launches),
+            "bandit lancé sans le jeton -ll",
+        ),
+    ),
+    RuleSpec(
+        "R-21",
+        "F-08",
+        "cibles Makefile de la base commune",
+        ("makefile",),
+        _r21_makefile_targets,
+    ),
+    RuleSpec(
+        "R-22",
+        "F-08",
+        "hook pre-commit exécutable, lançant make lint et make test",
+        ("hook",),
+        _r22_hook,
+    ),
+    RuleSpec(
+        "R-23",
+        "F-13",
+        "dossier du projet = dépôt git",
+        (),
+        _r23_git_repository,
+    ),
+)

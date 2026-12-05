@@ -2,7 +2,7 @@
 
 # stdlib
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +35,21 @@ def _as_consumer(directory: Path) -> Consumer | None:
     return Consumer(name=str(name), path=directory)
 
 
+def validate_selection(
+    known: Collection[str], only: Sequence[str], exclude: Sequence[str]
+) -> None:
+    """Valide ``--only`` / ``--exclude`` (commune à discovery et conformity).
+
+    Raises:
+        ValueError: ``only`` et ``exclude`` ensemble, ou nom absent de ``known``.
+    """
+    if only and exclude:
+        raise ValueError("--only et --exclude sont mutuellement exclusifs")
+    unknown = sorted((set(only) | set(exclude)) - set(known))
+    if unknown:
+        raise ValueError(f"projet inconnu : {', '.join(unknown)}")
+
+
 def discover_consumers(
     root: Path,
     only: Sequence[str] = (),
@@ -60,17 +75,13 @@ def discover_consumers(
         ValueError: ``only`` et ``exclude`` donnés ensemble, ou nom
             inconnu.
     """
-    if only and exclude:
-        raise ValueError("--only et --exclude sont mutuellement exclusifs")
     found = [
         (child, consumer)
         for child in sorted(root.iterdir(), key=lambda p: p.name)
         if child.is_dir() and (consumer := _as_consumer(child))
     ]
     known = {c.name for _, c in found} | {d.name for d, _ in found}
-    unknown = sorted((set(only) | set(exclude)) - known)
-    if unknown:
-        raise ValueError(f"projet inconnu : {', '.join(unknown)}")
+    validate_selection(known, only, exclude)
 
     def selected(directory: Path, consumer: Consumer) -> bool:
         names = {directory.name, consumer.name}

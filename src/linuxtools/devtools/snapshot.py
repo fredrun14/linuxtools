@@ -1,0 +1,215 @@
+"""Instantané immuable d'un projet : seul module qui lit les fichiers d'un projet.
+
+``read_project`` ne lève jamais d'exception pour un fichier de projet : chaque
+fichier vaut ``Loaded``, ``Absent`` ou ``Unreadable`` (motif court, sans contenu).
+Rien n'est écrit, exécuté ni importé depuis le projet lu.
+
+PyYAML (extra ``conformity``) n'est importé qu'à l'analyse d'un ``ci.yml`` :
+le module s'importe sans cet extra.
+"""
+
+import os
+import re
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
+
+_MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
+# Affectation simple : ``NOM = v``, ``NOM := v`` ou ``NOM ?= v`` (pas ``+=``)
+_MAKE_VARIABLE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*(\?=|:=|=)\s*([^#]*)")
+_MAX_VARIABLE = 200  # au-delà, la valeur est ignorée (borne l'expansion des règles)
+
+
+class MissingExtraError(Exception):
+    """PyYAML (extra ``conformity``) n'est pas installé."""
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """Fichier lu et analysé."""
+
+    data: object  # dict TOML / YAML, MakefileData ou HookData
+
+
+@dataclass(frozen=True)
+class Absent:
+    """Fichier inexistant."""
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """Fichier présent mais inutilisable (motif court, sans contenu)."""
+
+    reason: str
+
+
+FileState = Loaded | Absent | Unreadable
+
+
+@dataclass(frozen=True)
+class MakefileData:
+    """Cibles d'un Makefile, leurs recettes (commentaires retirés) et ses variables."""
+
+    recipes: dict[str, tuple[str, ...]]
+    variables: dict[str, str] = field(default_factory=dict)  # NOM = valeur
+
+
+@dataclass(frozen=True)
+class HookData:
+    """Hook pre-commit : exécutable ? lignes de commande (hors commentaires)."""
+
+    executable: bool
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProjectFiles:
+    """Instantané immuable d'un projet."""
+
+    name: str
+    pyproject: FileState
+    ci: FileState
+    makefile: FileState
+    hook: FileState
+    has_git: bool
+    src_packages: tuple[str, ...]
+    typed_packages: tuple[str, ...]
+
+
+def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileState:
+    """Lit ``file`` (sous ``root``) avec le lecteur sûr, puis l'analyse."""
+    try:
+        text = read_regular_text(file, root)
+    except FileNotFoundError:
+        return Absent()
+    except UnsafeFileError as exc:
+        return Unreadable(exc.reason)
+    try:
+        return parse(text)
+    except RecursionError:
+        return Unreadable("imbrication trop profonde")
+
+
+def _parse_toml(text: str) -> FileState:
+    """Analyse un fichier TOML."""
+    try:
+        return Loaded(tomllib.loads(text))
+    except tomllib.TOMLDecodeError:
+        return Unreadable("TOML invalide")
+
+
+def _parse_yaml(text: str) -> FileState:
+    """Analyse un YAML avec ``yaml.safe_load`` uniquement.
+
+    Raises:
+        MissingExtraError: PyYAML n'est pas installé.
+    """
+    try:
+        import yaml  # noqa: PLC0415 — extra optionnel conformity
+    except ImportError as exc:
+        raise MissingExtraError(
+            "PyYAML est requis : installer l'extra conformity"
+        ) from exc
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return Unreadable("YAML invalide")
+    if not isinstance(data, dict):
+        return Unreadable("racine YAML inattendue")
+    return Loaded(data)
+
+
+def _parse_makefile(text: str) -> FileState:
+    """Extrait cibles, recettes (sans commentaires) et variables d'un Makefile."""
+    recipes: dict[str, list[str]] = {}
+    variables: dict[str, str] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        if line.startswith("\t"):
+            stripped = line.strip()
+            if current and stripped and not stripped.startswith(("#", "@#")):
+                recipes[current].append(stripped)
+            continue
+        if not line.strip():
+            continue
+        match = _MAKE_TARGET_RE.match(line)
+        current = match.group(1) if match else None
+        if current is not None:
+            recipes.setdefault(current, [])
+        elif assignment := _MAKE_VARIABLE_RE.match(line):
+            name, operator, value = assignment.groups()
+            value = value.strip()
+            if len(value) <= _MAX_VARIABLE and (
+                operator != "?=" or name not in variables
+            ):
+                variables[name] = value
+    return Loaded(
+        MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}, variables)
+    )
+
+
+def _scan_project_tree(path: Path) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+    """Observe l'arbre du projet : ``.git``, paquets de ``src/``, ``py.typed``.
+
+    Un dossier illisible (``OSError``) ou en lien symbolique donne un résultat
+    vide : jamais d'exception, jamais de parcours hors du projet.
+
+    Returns:
+        ``(has_git, paquets triés, paquets typés)``.
+    """
+    src = path / "src"
+    try:
+        has_git = (path / ".git").exists()
+        if path.is_symlink() or src.is_symlink() or not src.is_dir():
+            return has_git, (), ()
+        packages = tuple(
+            sorted(
+                child.name
+                for child in src.iterdir()
+                if child.is_dir()
+                and not child.name.endswith(".egg-info")
+                and (child / "__init__.py").is_file()
+            )
+        )
+        typed = tuple(pkg for pkg in packages if (src / pkg / "py.typed").is_file())
+    except OSError:
+        return False, (), ()
+    return has_git, packages, typed
+
+
+def read_project(path: Path) -> ProjectFiles:
+    """Lit un projet sans jamais lever d'exception pour un de ses fichiers.
+
+    Args:
+        path: Racine du dépôt du projet.
+
+    Returns:
+        L'instantané ; chaque fichier vaut ``Loaded``, ``Absent`` ou
+        ``Unreadable``.
+
+    Raises:
+        MissingExtraError: PyYAML absent (échec fermé, jamais un faux vert).
+    """
+    has_git, packages, typed_packages = _scan_project_tree(path)
+    root = path.parent
+    hook = path / ".githooks" / "pre-commit"
+
+    def parse_hook(text: str) -> FileState:
+        """Hook : exécutable ? lignes de commande hors commentaires."""
+        stripped = (line.strip() for line in text.splitlines())
+        lines = tuple(line for line in stripped if line and not line.startswith("#"))
+        return Loaded(HookData(executable=os.access(hook, os.X_OK), lines=lines))
+
+    return ProjectFiles(
+        name=path.name,
+        pyproject=_load(path / "pyproject.toml", root, _parse_toml),
+        ci=_load(path / ".forgejo" / "workflows" / "ci.yml", root, _parse_yaml),
+        makefile=_load(path / "Makefile", root, _parse_makefile),
+        hook=_load(hook, root, parse_hook),
+        has_git=has_git,
+        src_packages=packages,
+        typed_packages=typed_packages,
+    )

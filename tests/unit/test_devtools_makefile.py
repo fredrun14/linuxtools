@@ -16,9 +16,9 @@ pytestmark = pytest.mark.skipif(_MAKE is None, reason="make absent")
 
 
 def _lancer(
-    tmp_path: Path, *variables: str
+    tmp_path: Path, *variables: str, cible: str = "bump-consumers"
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Lance ``make bump-consumers`` avec un faux ``uv`` qui note son argv."""
+    """Lance ``make <cible>`` avec un faux ``uv`` qui note son argv."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     journal = tmp_path / "argv.txt"
@@ -34,7 +34,7 @@ def _lancer(
     assert _MAKE is not None
     # args fixes, sans entrée externe
     result = subprocess.run(  # noqa: S603
-        [_MAKE, "-C", str(_RACINE), "bump-consumers", *variables],
+        [_MAKE, "-C", str(_RACINE), cible, *variables],
         env=env,
         cwd=tmp_path,
         capture_output=True,
@@ -101,6 +101,48 @@ def test_sans_tag_affiche_l_usage_et_sort_en_2(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "Usage" in result.stdout + result.stderr
     assert argv == []
+
+
+def test_check_conformity_args_passes_par_l_environnement(
+    tmp_path: Path,
+) -> None:
+    piege = tmp_path / "pwned"
+
+    _, argv = _lancer(
+        tmp_path, f"ARGS=--only x; touch {piege}", cible="check-conformity"
+    )
+
+    assert not piege.exists()
+    assert argv == [
+        "run",
+        "python",
+        "-m",
+        "linuxtools.devtools",
+        "check-conformity",
+        "--only",
+        "x;",
+        "touch",
+        str(piege),
+    ]
+
+
+@pytest.mark.parametrize("cible", ["bump-consumers", "check-conformity"])
+def test_args_n_est_jamais_developpe_par_make(tmp_path: Path, cible: str) -> None:
+    piege = tmp_path / "pwned"
+
+    _, argv = _lancer(tmp_path, "TAG=v1", f"ARGS=$(shell touch {piege}) x", cible=cible)
+
+    assert not piege.exists()
+    assert argv[-4:] == ["$(shell", "touch", f"{piege})", "x"]
+
+
+def test_tag_n_est_jamais_developpe_par_make(tmp_path: Path) -> None:
+    piege = tmp_path / "pwned"
+
+    _, argv = _lancer(tmp_path, f"TAG=$(shell touch {piege})")
+
+    assert not piege.exists()
+    assert argv[-1] == f"$(shell touch {piege})"
 
 
 def _make_n(cible: str) -> str:

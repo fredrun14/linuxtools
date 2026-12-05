@@ -1,4 +1,4 @@
-"""CLI ``linuxtools-dev`` : sous-commande ``bump-consumers``.
+"""CLI ``linuxtools-dev`` : sous-commandes ``bump-consumers``, ``check-conformity``.
 
 Racine de composition : construit l'exécuteur et le logger, vérifie
 l'environnement, boucle sur les consommateurs et rend le rapport.
@@ -28,9 +28,17 @@ from linuxtools.devtools.bumper import (
     TAG_RE,
     ConsumerBumper,
 )
+from linuxtools.devtools.conformity import (
+    ProjectReport,
+    check_projects,
+    exit_code_for,
+    format_markdown,
+)
 from linuxtools.devtools.discovery import discover_consumers
 from linuxtools.devtools.manifest import LINUXTOOLS_URL
+from linuxtools.devtools.policy import PolicyError, load_policy
 from linuxtools.devtools.report import BumpOutcome, exit_code, format_report
+from linuxtools.devtools.snapshot import MissingExtraError
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 from linuxtools.logging.file_logger import FileLogger
@@ -49,6 +57,8 @@ FORBIDDEN_ENV = (
     "UV_PROJECT",
     "UV_PROJECT_ENVIRONMENT",
 )
+# HYPOTHÈSE À VALIDER : nom du dépôt qui porte la politique de la base commune
+_DEFAULT_POLICY = "python-base/base-commune.toml"  # relatif à --root
 _MIN_GIT = (2, 32)
 _GIT_VERSION_RE = re.compile(r"git version (\d+)\.(\d+)")
 
@@ -62,6 +72,31 @@ class ExecutorFactory(Protocol):
 
 class _UsageError(Exception):
     """Usage ou environnement invalide (code de sortie 2)."""
+
+
+def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
+    """Ajoute ``--root`` et le groupe exclusif ``--only``/``--exclude``."""
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path("~/PycharmProjects").expanduser(),
+        help="Dossier contenant les dépôts (défaut : %(default)s).",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="NOM",
+        help="Ne traiter que ce projet (répétable).",
+    )
+    group.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="NOM",
+        help="Ignorer ce projet (répétable).",
+    )
 
 
 class BumpConsumersCommand(CliCommand):
@@ -94,27 +129,7 @@ class BumpConsumersCommand(CliCommand):
             help="Monter le pin linuxtools des projets consommateurs.",
         )
         parser.add_argument("tag", help="Tag cible, au format vX.Y.Z.")
-        parser.add_argument(
-            "--root",
-            type=Path,
-            default=Path("~/PycharmProjects").expanduser(),
-            help="Dossier contenant les dépôts (défaut : %(default)s).",
-        )
-        group = parser.add_mutually_exclusive_group()
-        group.add_argument(
-            "--only",
-            action="append",
-            default=[],
-            metavar="NOM",
-            help="Ne traiter que ce projet (répétable).",
-        )
-        group.add_argument(
-            "--exclude",
-            action="append",
-            default=[],
-            metavar="NOM",
-            help="Ignorer ce projet (répétable).",
-        )
+        _add_selection_arguments(parser)
         add_dry_run_argument(parser)
         parser.add_argument(
             "--no-push",
@@ -238,10 +253,78 @@ class BumpConsumersCommand(CliCommand):
             raise _UsageError(f"le tag {tag} n'existe pas dans linuxtools")
 
 
+class _StderrLogger(Logger):
+    """Journal du contrôle : stderr, sans couleur (stdout reste le tableau seul)."""
+
+    def log_info(self, message: str) -> None:
+        """Écrit ``message`` sur stderr."""
+        print(message, file=sys.stderr)
+
+    def log_warning(self, message: str) -> None:
+        """Écrit un avertissement sur stderr."""
+        self.log_info(f"WARNING: {message}")
+
+    def log_error(self, message: str) -> None:
+        """Écrit une erreur sur stderr."""
+        self.log_info(f"ERROR: {message}")
+
+
+class CheckConformityCommand(CliCommand):
+    """Sous-commande ``check-conformity`` : écarts des projets à la base commune."""
+
+    @property
+    def name(self) -> str:
+        """Retourne le nom de la sous-commande."""
+        return "check-conformity"
+
+    # Any : voir CliCommand.register (type privé de la stdlib).
+    def register(self, subparsers: Any) -> None:  # noqa: ANN401
+        """Enregistre ``--root``, ``--policy``, ``--only``/``--exclude``."""
+        parser = subparsers.add_parser(
+            self.name,
+            help="Contrôler la conformité des projets à la base commune.",
+        )
+        _add_selection_arguments(parser)
+        parser.add_argument(
+            "--policy",
+            type=Path,
+            default=None,
+            help=f"Politique (défaut : <root>/{_DEFAULT_POLICY}).",
+        )
+
+    def execute(self, args: argparse.Namespace) -> None:
+        """Contrôle les projets et rend le tableau.
+
+        Sortie : 0 (aucun écart), 1 (au moins un écart), 2 (usage, politique
+        invalide ou extra ``conformity`` absent). Échec fermé : sur erreur,
+        aucun rapport n'est écrit sur stdout.
+        """
+        try:
+            reports = self._run(args)
+        except (_UsageError, PolicyError, MissingExtraError, ValueError) as exc:
+            print(f"{APP_NAME} : {exc}", file=sys.stderr)
+            sys.exit(2)
+        print(format_markdown(reports), end="")
+        sys.exit(exit_code_for(reports))
+
+    @staticmethod
+    def _run(args: argparse.Namespace) -> list[ProjectReport]:
+        """Charge la politique puis contrôle les projets (erreurs : sortie 2)."""
+        if not args.root.is_dir():
+            raise _UsageError(f"dossier --root introuvable : {args.root}")
+        return check_projects(
+            args.root,
+            load_policy(args.policy or args.root / _DEFAULT_POLICY),
+            only=args.only,
+            exclude=args.exclude,
+            logger=_StderrLogger(),
+        )
+
+
 def main() -> None:
     """Point d'entrée de ``python -m linuxtools.devtools``."""
     CliApplication(
         prog=APP_NAME,
         description="Outillage de mainteneur de linuxtools.",
-        commands=[BumpConsumersCommand()],
+        commands=[BumpConsumersCommand(), CheckConformityCommand()],
     ).run()

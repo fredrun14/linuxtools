@@ -1,6 +1,6 @@
 # Makefile pour linuxtools
 
-.PHONY: format-check help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers
+.PHONY: format-check help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity
 
 # Cible par défaut
 help:
@@ -20,6 +20,7 @@ help:
 	@echo "  make hooks          Activer les hooks Git versionnés (.githooks) et l'ignore-revs de blame"
 	@echo "  make all            Lint + tests + build"
 	@echo "  make bump-consumers TAG=vX.Y.Z [ARGS=...]  Monter le pin des consommateurs"
+	@echo "  make check-conformity [ARGS=...]  Contrôler la conformité des projets à la base commune"
 
 # Installation
 # `--all-extras` est obligatoire : uv sync est « exact » et désinstallerait
@@ -87,17 +88,28 @@ clean:
 build: clean
 	uv build
 
+# TAG et ARGS viennent de l'utilisateur : make ne doit jamais les développer
+# (`ARGS='$(shell …)'` exécuterait la commande, même sans `$(ARGS)` dans la
+# recette, car make développe toute variable qu'il exporte). On les retire
+# donc de l'environnement et on exporte leur texte brut (`$(value …)`) sous
+# TAG_BRUT / ARGS_BRUT, que seul le shell lit (`$$TAG_BRUT`).
+unexport TAG ARGS
+export TAG_BRUT := $(value TAG)
+export ARGS_BRUT := $(value ARGS)
+
 # Répercute un tag linuxtools sur les projets consommateurs (outil de
 # mainteneur, sans point d'entrée). Exemple :
 #   make bump-consumers TAG=v2.11.1 ARGS="--dry-run --only claudetools"
-# TAG et ARGS passent par l'environnement (`$$TAG`) : le shell n'interprète
-# jamais leur contenu comme du code. ARGS est découpé en mots (set -f :
-# pas de glob) ; la validation du tag est faite côté Python.
-bump-consumers: export TAG := $(TAG)
-bump-consumers: export ARGS := $(ARGS)
+# ARGS est découpé en mots (set -f : pas de glob) ; la validation du tag est
+# faite côté Python.
 bump-consumers:
-	@test -n "$$TAG" || { echo "Usage: make bump-consumers TAG=vX.Y.Z [ARGS=...]"; exit 2; }
-	@set -f; uv run python -m linuxtools.devtools bump-consumers "$$TAG" $$ARGS
+	@test -n "$$TAG_BRUT" || { echo "Usage: make bump-consumers TAG=vX.Y.Z [ARGS=...]"; exit 2; }
+	@set -f; uv run python -m linuxtools.devtools bump-consumers "$$TAG_BRUT" $$ARGS_BRUT
+
+# Contrôle la conformité des projets à la base commune. Exemple :
+#   make check-conformity ARGS="--only claudetools"
+check-conformity:
+	@set -f; uv run python -m linuxtools.devtools check-conformity $$ARGS_BRUT
 
 # Tout lancer
 all: lint test build
