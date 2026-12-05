@@ -490,3 +490,32 @@ def test_read_project_yaml_ancre_sans_alias_reste_permise(tmp_path: Path) -> Non
     assert read_project(tmp_path).ci == Loaded(
         {"jobs": {"j": {"steps": [{"run": "x"}]}}}
     )
+
+
+_ENORME = "9" * 4301  # au-delà de la limite d'``int()`` : ``ValueError``
+
+
+def test_read_project_toml_entier_enorme_est_illisible(tmp_path: Path) -> None:
+    """Un entier de 4301 chiffres lève ``ValueError`` dans le parseur : barrière."""
+    _ecrire(tmp_path, "pyproject.toml", f"x = {_ENORME}\n")
+
+    assert read_project(tmp_path).pyproject == Unreadable("valeur invalide")
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [
+        f"x: {_ENORME}\n",
+        "x: 2001-13-45\n",
+        "x: !!int abc\n",
+        "x: !!timestamp 2001-02-30\n",
+    ],
+    ids=["entier-enorme", "date-hors-calendrier", "int-invalide", "timestamp-invalide"],
+)
+def test_read_project_yaml_valeur_invalide_est_illisible(
+    tmp_path: Path, contenu: str
+) -> None:
+    """Une valeur que le constructeur YAML refuse (``ValueError``) : ``Unreadable``."""
+    _ecrire(tmp_path, _CI, contenu)
+
+    assert read_project(tmp_path).ci == Unreadable("valeur invalide")

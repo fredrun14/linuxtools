@@ -353,6 +353,31 @@ def test_projet_malforme_n_interrompt_pas_les_autres(
     )  # fmt: skip
 
 
+def test_check_projects_regle_qui_leve_n_interrompt_pas_les_autres(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    """Une règle qui lève sur un projet : R-00 sans le message, les autres suivent."""
+    for nom in ("a", "b"):
+        projet_conforme(tmp_path, nom)
+
+    def piegee(files: ProjectFiles, _policy: Policy) -> list[str]:
+        if files.name == "a":
+            raise ValueError("contenu secret du projet")
+        return []
+
+    regle = RuleSpec("R-91", "F-12", "règle piégée", ("pyproject",), piegee)
+
+    reports = check_projects(
+        tmp_path,
+        _policy(ProjectEntry("a"), ProjectEntry("b")),
+        rules=[regle],
+        logger=_MemoryLogger(),
+    )
+
+    assert reports[0].ecarts == (Ecart("R-00", "contrôle interrompu : ValueError"),)
+    assert reports[1] == ProjectReport("b", (), (), ())
+
+
 def test_check_projects_ne_modifie_aucun_fichier(
     tmp_path: Path, projet_conforme: _Fabrique
 ) -> None:

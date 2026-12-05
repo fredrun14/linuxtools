@@ -13,6 +13,7 @@ from linuxtools.devtools.policy import Derogation, Policy, PolicyError
 from linuxtools.devtools.rules import RULES, Ecart, RuleSpec
 from linuxtools.devtools.snapshot import (
     Absent,
+    MissingExtraError,
     ProjectFiles,
     Unreadable,
     read_project,
@@ -90,6 +91,28 @@ def _check_one(
     return ProjectReport(files.name, kept, tuple(not_evaluated), waived)
 
 
+def _guarded_check(
+    path: Path,
+    policy: Policy,
+    rules: Sequence[RuleSpec],
+    derogations: Sequence[Derogation],
+) -> ProjectReport:
+    """Contrôle un projet ; un défaut inattendu devient un écart R-00.
+
+    Le message de l'exception n'est jamais repris : il peut citer le contenu
+    d'un fichier de projet (A-06).
+    """
+    try:
+        return _check_one(read_project(path), policy, rules, derogations)
+    except MissingExtraError:
+        raise  # échec fermé : jamais un faux vert
+    # Frontière d'entrées non fiables : un projet malformé ne doit pas faire
+    # perdre le rapport des autres.
+    except Exception as exc:  # noqa: BLE001
+        message = f"contrôle interrompu : {type(exc).__name__}"
+        return ProjectReport(path.name, (Ecart("R-00", message),), (), ())
+
+
 def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sélection)
     root: Path,
     policy: Policy,
@@ -122,9 +145,7 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
     for entry in policy.projects:
         if (only and entry.name not in only) or entry.name in exclude:
             continue
-        report = _check_one(
-            read_project(root / entry.name), policy, rules, entry.derogations
-        )
+        report = _guarded_check(root / entry.name, policy, rules, entry.derogations)
         logger.log_info(f"{entry.name} : {len(report.ecarts)} écart(s)")
         if report.not_evaluated:
             logger.log_warning(

@@ -94,6 +94,12 @@ def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileStat
         return parse(text)
     except RecursionError:
         return Unreadable("imbrication trop profonde")
+    except MissingExtraError:
+        raise  # échec fermé : jamais un faux vert
+    # Frontière d'entrées non fiables : un parseur peut lever n'importe quoi
+    # (ValueError d'un entier énorme, d'une date invalide…) sur un fichier de projet.
+    except Exception:  # noqa: BLE001
+        return Unreadable("valeur invalide")
 
 
 def _parse_toml(text: str) -> FileState:

@@ -139,7 +139,7 @@ def _read_toml(path: Path) -> dict[str, object]:
         return tomllib.loads(read_regular_text(path, path.parent))
     except UnsafeFileError as exc:
         raise PolicyError(f"politique illisible : {path.name} ({exc.reason})") from exc
-    except (OSError, RecursionError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, RecursionError, ValueError, tomllib.TOMLDecodeError) as exc:
         raise PolicyError(f"politique illisible : {path.name}") from exc
 
 
