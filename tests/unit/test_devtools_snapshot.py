@@ -1,0 +1,269 @@
+"""Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from linuxtools.devtools import snapshot
+from linuxtools.devtools.snapshot import (
+    Absent,
+    HookData,
+    Loaded,
+    MakefileData,
+    MissingExtraError,
+    Unreadable,
+    read_project,
+)
+
+_CI = ".forgejo/workflows/ci.yml"
+
+
+def _ecrire(projet: Path, relatif: str, contenu: str) -> Path:
+    """Écrit un fichier de projet sous ``projet`` et le retourne."""
+    fichier = projet / relatif
+    fichier.parent.mkdir(parents=True, exist_ok=True)
+    fichier.write_text(contenu, encoding="utf-8")
+    return fichier
+
+
+def test_read_project_ci_yaml_dangereux_n_est_pas_execute(tmp_path: Path) -> None:
+    """Un tag YAML d'exécution est rejeté par ``safe_load``, rien n'est lancé."""
+    projet = tmp_path / "p"
+    temoin = tmp_path / "pwned"
+    _ecrire(
+        projet,
+        ".forgejo/workflows/ci.yml",
+        f'x: !!python/object/apply:os.system ["touch {temoin}"]\n',
+    )
+
+    fichiers = read_project(projet)
+
+    assert fichiers.ci == Unreadable("YAML invalide")
+    assert not temoin.exists()
+
+
+def test_read_project_fichier_au_dela_du_plafond_est_illisible_sans_lecture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un fichier plus gros que le plafond est refusé avant toute lecture."""
+    monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", 10)
+    _ecrire(tmp_path, "pyproject.toml", "a" * 11)
+
+    def _interdit(self: Path) -> bytes:
+        raise AssertionError("lecture interdite")
+
+    monkeypatch.setattr(Path, "read_bytes", _interdit)
+
+    assert read_project(tmp_path).pyproject == Unreadable("fichier trop gros")
+
+
+def test_read_project_lien_symbolique_est_refuse(tmp_path: Path) -> None:
+    """Un fichier de projet qui est un lien symbolique n'est jamais suivi."""
+    dehors = _ecrire(tmp_path / "dehors", "secret.toml", "a = 1\n")
+    projet = tmp_path / "p"
+    projet.mkdir()
+    (projet / "pyproject.toml").symlink_to(dehors)
+
+    assert read_project(projet).pyproject == Unreadable("lien symbolique refusé")
+
+
+def test_read_project_chemin_qui_est_un_dossier_est_illisible(
+    tmp_path: Path,
+) -> None:
+    """Un dossier à la place d'un fichier n'est pas lu."""
+    (tmp_path / "Makefile").mkdir()
+
+    assert read_project(tmp_path).makefile == Unreadable("n'est pas un fichier")
+
+
+def test_read_project_erreur_de_lecture_est_illisible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Une ``OSError`` à la lecture donne un motif court, sans propagation."""
+    _ecrire(tmp_path, "pyproject.toml", "a = 1\n")
+
+    def _echec(self: Path) -> bytes:
+        raise PermissionError("secret")
+
+    monkeypatch.setattr(Path, "read_bytes", _echec)
+
+    assert read_project(tmp_path).pyproject == Unreadable("lecture impossible")
+
+
+def test_read_project_toml_invalide_est_illisible(tmp_path: Path) -> None:
+    """Un TOML tronqué est signalé sans recopier son contenu (A-06)."""
+    _ecrire(tmp_path, "pyproject.toml", "[project\nname = ")
+
+    assert read_project(tmp_path).pyproject == Unreadable("TOML invalide")
+
+
+def test_read_project_utf8_invalide_est_illisible(tmp_path: Path) -> None:
+    """Des octets non UTF-8 donnent ``Unreadable``."""
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe")
+
+    assert read_project(tmp_path).pyproject == Unreadable("UTF-8 invalide")
+
+
+def test_read_project_yaml_syntaxe_invalide_est_illisible(tmp_path: Path) -> None:
+    """Un YAML mal formé donne ``Unreadable('YAML invalide')``."""
+    _ecrire(tmp_path, _CI, "a: [1, 2\n")
+
+    assert read_project(tmp_path).ci == Unreadable("YAML invalide")
+
+
+@pytest.mark.parametrize("contenu", ["- a\n", "texte\n", ""])
+def test_read_project_yaml_racine_non_mapping_est_illisible(
+    tmp_path: Path, contenu: str
+) -> None:
+    """Une racine YAML liste, scalaire ou vide est refusée."""
+    _ecrire(tmp_path, _CI, contenu)
+
+    assert read_project(tmp_path).ci == Unreadable("racine YAML inattendue")
+
+
+def test_read_project_fichiers_absents(tmp_path: Path) -> None:
+    """Un dossier vide donne quatre ``Absent`` et aucun fait système."""
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.pyproject == Absent()
+    assert fichiers.ci == Absent()
+    assert fichiers.makefile == Absent()
+    assert fichiers.hook == Absent()
+    assert fichiers.has_git is False
+    assert fichiers.src_packages == ()
+    assert fichiers.typed_packages == ()
+
+
+def test_read_project_dossier_inexistant_donne_tout_absent(tmp_path: Path) -> None:
+    """Un projet inexistant ne lève pas : tout est ``Absent``."""
+    fichiers = read_project(tmp_path / "nulle-part")
+
+    assert fichiers.name == "nulle-part"
+    assert fichiers.pyproject == Absent()
+    assert fichiers.has_git is False
+
+
+def test_read_project_lit_pyproject_et_ci(tmp_path: Path) -> None:
+    """Cas nominal ; la clé ``on:`` devient ``True`` (YAML 1.1, documenté)."""
+    _ecrire(tmp_path, "pyproject.toml", '[project]\nname = "x"\n')
+    _ecrire(tmp_path, _CI, "on: push\njobs:\n  test:\n    steps: []\n")
+    (tmp_path / ".git").mkdir()
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.name == tmp_path.name
+    assert fichiers.pyproject == Loaded({"project": {"name": "x"}})
+    assert fichiers.ci == Loaded({True: "push", "jobs": {"test": {"steps": []}}})
+    assert fichiers.has_git is True
+
+
+def test_read_project_makefile_cibles_et_recettes(tmp_path: Path) -> None:
+    """Recettes sans commentaires ; ``.PHONY`` et affectations exclus."""
+    _ecrire(
+        tmp_path,
+        "Makefile",
+        ".PHONY: lint test\n"
+        "VAR := x\n"
+        "# commentaire\n"
+        "lint: format-check\n"
+        "\t@# note\n"
+        "\t# autre note\n"
+        "\n"
+        "\truff check\n"
+        "\t@mypy src\n"
+        "a b:\n"
+        "\tignoré\n"
+        "test:\n"
+        "\tpytest\n"
+        "test:\n"
+        "\tcoverage\n",
+    )
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.makefile == Loaded(
+        MakefileData(
+            {
+                "lint": ("ruff check", "@mypy src"),
+                "test": ("pytest", "coverage"),
+            }
+        )
+    )
+
+
+def test_read_project_makefile_recette_sans_cible_est_ignoree(
+    tmp_path: Path,
+) -> None:
+    """Une ligne de recette avant toute cible n'appartient à aucune cible."""
+    _ecrire(tmp_path, "Makefile", "\torphelin\nhelp:\n\techo\n")
+
+    assert read_project(tmp_path).makefile == Loaded(MakefileData({"help": ("echo",)}))
+
+
+def test_read_project_hook_executable_et_lignes(tmp_path: Path) -> None:
+    """Hook ``chmod 755`` : commentaires et lignes vides retirés."""
+    hook = _ecrire(
+        tmp_path,
+        ".githooks/pre-commit",
+        "#!/bin/sh\n# commentaire\n\n  make lint  \nmake test\n",
+    )
+    hook.chmod(0o755)
+
+    assert read_project(tmp_path).hook == Loaded(
+        HookData(executable=True, lines=("make lint", "make test"))
+    )
+
+
+def test_read_project_hook_non_executable(tmp_path: Path) -> None:
+    """Un hook en ``644`` n'est pas exécutable."""
+    hook = _ecrire(tmp_path, ".githooks/pre-commit", "make lint\n")
+    hook.chmod(0o644)
+
+    assert read_project(tmp_path).hook == Loaded(
+        HookData(executable=False, lines=("make lint",))
+    )
+
+
+def test_read_project_paquets_src_et_py_typed(tmp_path: Path) -> None:
+    """Paquets triés, ``py.typed`` repéré, ``.egg-info`` et non-paquets ignorés."""
+    _ecrire(tmp_path, "src/b/__init__.py", "")
+    _ecrire(tmp_path, "src/a/__init__.py", "")
+    _ecrire(tmp_path, "src/a/py.typed", "")
+    _ecrire(tmp_path, "src/x.egg-info/__init__.py", "")
+    _ecrire(tmp_path, "src/sans_init/mod.py", "")
+    _ecrire(tmp_path, "src/module.py", "")
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.src_packages == ("a", "b")
+    assert fichiers.typed_packages == ("a",)
+
+
+def test_read_project_sans_pyyaml_leve_missing_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sans PyYAML, la lecture d'un ``ci.yml`` échoue fermé."""
+    _ecrire(tmp_path, _CI, "jobs: {}\n")
+    monkeypatch.setitem(sys.modules, "yaml", None)
+
+    with pytest.raises(MissingExtraError, match="conformity"):
+        read_project(tmp_path)
+
+
+def test_read_project_erreur_de_stat_est_illisible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Une ``OSError`` à la mesure de taille donne un motif court."""
+    _ecrire(tmp_path, "pyproject.toml", "a = 1\n")
+    original = Path.stat
+
+    def _echec(self: Path, **kwargs: bool) -> os.stat_result:
+        if self.name == "pyproject.toml":
+            raise PermissionError("secret")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _echec)
+
+    assert read_project(tmp_path).pyproject == Unreadable("lecture impossible")
