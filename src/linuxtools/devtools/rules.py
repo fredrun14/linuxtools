@@ -150,7 +150,7 @@ def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     if data is None:
         return []
     if len(packages) != 1:
-        found = ", ".join(packages) or "aucun"
+        found = _clip(", ".join(packages) or "aucun")
         return [
             Ecart("R-05", f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1")
         ]
@@ -176,7 +176,7 @@ def _extras_with_dev_tools(extras: object) -> list[Ecart]:
     if not isinstance(extras, Mapping):
         return []
     return [
-        Ecart("R-06", f"l'extra {name!r} contient l'outil de dev {tool!r}")
+        Ecart("R-06", f"l'extra {_clip(repr(name))} contient l'outil de dev {tool!r}")
         for name, requirements in sorted(extras.items())
         for tool in _DEV_TOOLS
         if tool in {_requirement_name(req) for req in _strings(requirements)}
@@ -227,7 +227,7 @@ def _check_pin(
     wanted = f"attendu '{tool}=={expected}'"
     if not read:
         return [Ecart(rule, f"{tool} absent des dependency-groups, {wanted}")]
-    lines = ", ".join(repr(req) for req in read)
+    lines = _clip(", ".join(repr(req) for req in read), 120)
     return [Ecart(rule, f"{tool} : exigence lue {lines}, {wanted}")]
 
 
@@ -444,7 +444,7 @@ def _r12_pip_audit_advisory(files: ProjectFiles, _policy: Policy) -> list[Ecart]
 
 def _r20_bandit_ll(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     """R-20 : une étape lance bandit avec le jeton ``-ll``."""
-    if _loaded(files.ci) is None:
+    if _loaded(files.ci) is None or _loaded(files.makefile) is None:
         return []
     commands = [cmd for cmd, _adv in _launches(files) if _runs(cmd, "bandit")]
     if not commands:
@@ -456,7 +456,7 @@ def _r20_bandit_ll(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
 
 def _r13_mypy_blocking(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     """R-13 : une étape lance mypy sans mode advisory."""
-    if _loaded(files.ci) is None:
+    if _loaded(files.ci) is None or _loaded(files.makefile) is None:
         return []
     flags = _flags(files, "mypy")
     if not flags:
@@ -573,7 +573,7 @@ def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[Ecart]:
 def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     """R-14 : chaque paquet de ``src/`` livre ``py.typed`` (PEP 561)."""
     return [
-        Ecart("R-14", f"py.typed absent du paquet {package!r}")
+        Ecart("R-14", f"py.typed absent du paquet {_clip(repr(package))}")
         for package in files.src_packages
         if package not in files.typed_packages
     ]

@@ -5,11 +5,13 @@ identifiant. Les projets sont construits en mémoire, sans système de fichiers.
 """
 
 from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
 from linuxtools.devtools.policy import Policy
-from linuxtools.devtools.rules import RULES, Ecart
+from linuxtools.devtools.rules import RULES, Ecart, RuleSpec
 from linuxtools.devtools.snapshot import (
     Absent,
     FileState,
@@ -339,10 +341,10 @@ def _job(*steps: object, **extra: object) -> dict[str, object]:
 def _ci(
     jobs: object, makefile: Mapping[str, tuple[str, ...]] | None = None
 ) -> ProjectFiles:
-    """Projet dont le ``ci.yml`` est chargé ; Makefile chargé si fourni."""
+    """Projet dont le ``ci.yml`` et le Makefile (vide par défaut) sont chargés."""
     return _project(
         ci=Loaded({"jobs": jobs}),
-        makefile=None if makefile is None else Loaded(MakefileData(dict(makefile))),
+        makefile=Loaded(MakefileData(dict(makefile or {}))),
     )
 
 
@@ -908,3 +910,184 @@ def test_r19_ecart_si_coverage_absente() -> None:
 @pytest.mark.parametrize("rule", ["R-15", "R-16", "R-17", "R-18", "R-19"])
 def test_regles_pyproject_vides_si_pyproject_non_charge(rule: str) -> None:
     assert _ecarts(rule, _project()) == []
+
+
+# --- T7 : contrat de la table RULES (F-12) ---------------------------------
+
+_CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook")
+_LONG = "x" * 500
+_MAX_MESSAGE = 200
+
+
+def _avec(files: ProjectFiles, champs: Mapping[str, FileState]) -> ProjectFiles:
+    """Copie de ``files`` dont certains fichiers prennent un autre état."""
+    return replace(
+        files,
+        pyproject=champs.get("pyproject", files.pyproject),
+        ci=champs.get("ci", files.ci),
+        makefile=champs.get("makefile", files.makefile),
+        hook=champs.get("hook", files.hook),
+    )
+
+
+def _etats_degeneres(champ: str) -> list[FileState]:
+    """Entrées dégénérées d'un fichier, y compris ses données réelles vides."""
+    etats: list[FileState] = [
+        Loaded({}),
+        Loaded(["a", 1, None]),
+        Loaded({"project": "x", "tool": 3, "jobs": 5}),
+        Absent(),
+        Unreadable("x"),
+    ]
+    if champ == "makefile":
+        etats.append(Loaded(MakefileData({})))
+        etats.append(Loaded(MakefileData({"lint": (), "test": ()})))
+    if champ == "hook":
+        etats.append(Loaded(HookData(executable=False, lines=())))
+        etats.append(Loaded(HookData(executable=True, lines=())))
+    return etats
+
+
+def _projets_degeneres() -> list[ProjectFiles]:
+    """Un champ dégénéré à la fois, puis tous les champs dans le même état."""
+    projets: list[ProjectFiles] = []
+    projets.extend(
+        _avec(_project(), {champ: etat})
+        for champ in _CHAMPS_FICHIERS
+        for etat in _etats_degeneres(champ)
+    )
+    projets.extend(
+        _avec(_project(), dict.fromkeys(_CHAMPS_FICHIERS, etat))
+        for etat in (Loaded({}), Loaded([]), Absent(), Unreadable("x"))
+    )
+    projets.append(_project(src_packages=(), typed_packages=(), has_git=False))
+    return projets
+
+
+def _projets_a_valeurs_longues() -> list[ProjectFiles]:
+    """Valeurs lues démesurées : les messages ne doivent pas les recopier."""
+    pyproject = Loaded(
+        {
+            "project": {
+                "requires-python": _LONG,
+                "optional-dependencies": {_LONG: ["ruff", "mypy", "pytest"]},
+            },
+            "build-system": {"build-backend": _LONG},
+            "dependency-groups": {"dev": [f"ruff=={_LONG}", f"mypy>={_LONG}"]},
+            "tool": {
+                "ruff": {"line-length": _LONG, "lint": {"ignore": ["E501"]}},
+                "mypy": {
+                    "strict": _LONG,
+                    "overrides": [
+                        {
+                            "module": [_LONG, "linuxtools"],
+                            "ignore_missing_imports": True,
+                        }
+                    ],
+                },
+                "coverage": {"run": {"branch": _LONG}},
+            },
+        }
+    )
+    ci = Loaded(
+        {
+            "jobs": {
+                _LONG: {
+                    "steps": [
+                        {"uses": f"setup-uv-{_LONG}", "with": {"version": _LONG}},
+                        {"run": f"ruff@{_LONG}"},
+                    ]
+                }
+            }
+        }
+    )
+    makefile = Loaded(MakefileData({"lint": (f"uvx mypy@{_LONG}",)}))
+    hook = Loaded(HookData(executable=False, lines=(f"ruff@{_LONG}",)))
+    return [
+        _project(
+            pyproject,
+            ci=ci,
+            makefile=makefile,
+            hook=hook,
+            src_packages=(_LONG, "b"),
+            typed_packages=(),
+        )
+    ]
+
+
+def test_rules_ids_uniques_et_continus_de_r01_a_r23() -> None:
+    ids = [spec.id for spec in RULES]
+
+    assert len(ids) == len(set(ids))
+    assert set(ids) == {f"R-{n:02d}" for n in range(1, 24)}
+
+
+def test_rules_chaque_exigence_est_un_id_du_cdc() -> None:
+    exigences = {"F-02", "F-03", "F-04", "F-05", "F-06", "F-08", "F-13"}
+
+    assert {spec.requirement for spec in RULES} <= exigences
+
+
+def test_rules_needs_sont_des_champs_de_project_files() -> None:
+    champs = {"pyproject", "ci", "makefile", "hook"}
+
+    for spec in RULES:
+        assert set(spec.needs) <= champs, spec.id
+
+
+@pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)
+def test_rules_contrat_pur_et_sans_exception(spec: RuleSpec) -> None:
+    for files in _projets_degeneres() + _projets_a_valeurs_longues():
+        avant = deepcopy(files)
+
+        ecarts = spec.check(files, _policy())
+
+        assert isinstance(ecarts, list)
+        assert all(isinstance(ecart, Ecart) for ecart in ecarts)
+        assert files == avant
+
+
+@pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)
+def test_rules_aucun_ecart_ne_cite_de_contenu_de_fichier_hors_valeur_lue(
+    spec: RuleSpec,
+) -> None:
+    for files in _projets_degeneres() + _projets_a_valeurs_longues():
+        for ecart in spec.check(files, _policy()):
+            assert ecart.rule == spec.id
+            assert 0 < len(ecart.message) <= _MAX_MESSAGE, ecart
+
+
+@pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)
+def test_rules_renvoient_vide_si_un_fichier_requis_n_est_pas_charge(
+    spec: RuleSpec,
+) -> None:
+    for champ in spec.needs:
+        for etat in (Absent(), Unreadable("x")):
+            autres = dict.fromkeys(spec.needs, Loaded({}))
+            files = _avec(_project(), {**autres, champ: etat})
+
+            assert spec.check(files, _policy()) == []
+
+
+def test_r05_message_borne_avec_des_noms_de_paquets_demesures() -> None:
+    files = _project(Loaded({}), src_packages=(_LONG, "b"))
+
+    assert len(_ecarts("R-05", files)[0].message) <= _MAX_MESSAGE
+
+
+def test_r06_message_borne_avec_un_nom_d_extra_demesure() -> None:
+    files = _project(Loaded({"project": {"optional-dependencies": {_LONG: ["ruff"]}}}))
+
+    assert all(len(e.message) <= _MAX_MESSAGE for e in _ecarts("R-06", files))
+
+
+def test_r07_message_borne_avec_une_exigence_demesuree() -> None:
+    files = _project(Loaded({"dependency-groups": {"dev": [f"ruff=={_LONG}x y"]}}))
+
+    assert len(_ecarts("R-07", files)[0].message) <= _MAX_MESSAGE
+
+
+def test_r14_message_borne_avec_un_nom_de_paquet_demesure() -> None:
+    files = _project(src_packages=(_LONG,), typed_packages=())
+
+    assert len(_ecarts("R-14", files)[0].message) <= _MAX_MESSAGE
