@@ -124,6 +124,36 @@ def parent_ferme(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], None]:
     return fermer
 
 
+@pytest.fixture
+def dossier_en_traversee_seule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[Path], None]]:
+    """Retire la lecture d'un dossier (``0311`` : traversée sans lecture).
+
+    Le propriétaire garde la lecture en ``0711``, d'où ``0311`` ; root ignore
+    les droits, donc l'ouverture en lecture est aussi refusée par simulation :
+    seule l'ouverture ``O_PATH`` (traversée) réussit, quel que soit le compte.
+    """
+    fermes: dict[str, Path] = {}
+    reel = os.open
+
+    def ouvrir(chemin: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nom = Path(os.fsdecode(chemin)).name
+        if nom in fermes and not flags & os.O_PATH:
+            raise PermissionError(13, "Permission denied", nom)
+        return reel(chemin, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", ouvrir)
+
+    def fermer(dossier: Path) -> None:
+        dossier.chmod(0o311)
+        fermes[dossier.name] = dossier
+
+    yield fermer
+    for dossier in fermes.values():
+        dossier.chmod(0o755)  # pour que le nettoyage de tmp_path puisse lister
+
+
 _PYPROJECT = """\
 [project]
 name = "{nom}"

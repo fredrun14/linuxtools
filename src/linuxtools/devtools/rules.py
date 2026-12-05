@@ -525,7 +525,9 @@ def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[str]:
 
 def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-23 : le dossier du projet est un dépôt git."""
-    return [] if files.has_git else ["le dossier du projet n'est pas un dépôt git"]
+    if _loaded(files.git) is True:
+        return []
+    return ["le dossier du projet n'est pas un dépôt git"]
 
 
 def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
@@ -740,7 +742,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-23",
         "F-13",
         "dossier du projet = dépôt git",
-        (),
+        ("git",),
         _r23_git_repository,
     ),
 )

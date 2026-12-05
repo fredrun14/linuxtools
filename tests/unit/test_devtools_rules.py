@@ -50,6 +50,7 @@ def _project(
     hook: FileState | None = None,
     typed_packages: tuple[str, ...] | None = None,
     has_git: bool = True,
+    git: FileState | None = None,
 ) -> ProjectFiles:
     """Projet en mémoire ; fichiers absents par défaut."""
     return ProjectFiles(
@@ -58,7 +59,7 @@ def _project(
         ci=Absent() if ci is None else ci,
         makefile=Absent() if makefile is None else makefile,
         hook=Absent() if hook is None else hook,
-        has_git=has_git,
+        git=Loaded(has_git) if git is None else git,
         src_packages=src_packages,
         typed_packages=src_packages if typed_packages is None else typed_packages,
     )
@@ -690,6 +691,12 @@ def test_r23_ecart_sans_depot_git() -> None:
     ]
 
 
+def test_r23_non_evaluee_si_la_presence_de_git_est_illisible() -> None:
+    spec = next(spec for spec in RULES if spec.id == "R-23")
+
+    assert spec.evaluate(_project(git=Unreadable("illisible")), _policy()) is None
+
+
 def test_r23_conforme() -> None:
     assert _ecarts("R-23", _project()) == []
 
@@ -841,7 +848,7 @@ def test_r19_ecart_si_coverage_absente() -> None:
 
 # --- T7 : contrat de la table RULES (F-12) ---------------------------------
 
-_CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook")
+_CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook", "git")
 _LONG = "x" * 500
 _MAX_MESSAGE = 200
 _MAX_SHOWN_TEST = 61  # plafond de citation d'une valeur lue (60) + 1
@@ -855,6 +862,7 @@ def _avec(files: ProjectFiles, champs: Mapping[str, FileState]) -> ProjectFiles:
         ci=champs.get("ci", files.ci),
         makefile=champs.get("makefile", files.makefile),
         hook=champs.get("hook", files.hook),
+        git=champs.get("git", files.git),
     )
 
 
@@ -957,7 +965,7 @@ def test_rules_chaque_exigence_est_un_id_du_cdc() -> None:
 
 
 def test_rules_needs_sont_des_champs_de_project_files() -> None:
-    champs = {"pyproject", "ci", "makefile", "hook"}
+    champs = {"pyproject", "ci", "makefile", "hook", "git"}
 
     for spec in RULES:
         assert set(spec.needs) <= champs, spec.id

@@ -1,6 +1,7 @@
 """Tests de ``linuxtools.devtools.safefile`` (lecteur sûr unique)."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +29,20 @@ def test_read_regular_text_composant_fichier_est_absent(tmp_path: Path) -> None:
         read_regular_text(tmp_path / "p" / "f", tmp_path)
 
 
+def test_read_regular_text_composant_disparu_pendant_le_test_du_lien_est_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "p").write_text("x", encoding="utf-8")
+
+    def _echec(*args: object, **kwargs: object) -> os.stat_result:
+        raise FileNotFoundError("disparu")
+
+    monkeypatch.setattr(os, "stat", _echec)
+
+    with pytest.raises(FileNotFoundError):
+        read_regular_text(tmp_path / "p" / "f", tmp_path)
+
+
 def test_read_regular_text_refuse_un_lien_sur_un_composant_intermediaire(
     tmp_path: Path,
 ) -> None:
@@ -50,6 +65,18 @@ def test_read_regular_text_refuse_un_lien_sur_le_dernier_composant(
 
     with pytest.raises(UnsafeFileError, match="lien symbolique"):
         read_regular_text(tmp_path / "lien", tmp_path)
+
+
+def test_read_regular_text_traverse_des_dossiers_sans_droit_de_lecture(
+    tmp_path: Path, dossier_en_traversee_seule: Callable[[Path], None]
+) -> None:
+    """La racine et un dossier intermédiaire en traversée seule restent lisibles."""
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "f.txt").write_text("ok", encoding="utf-8")
+    dossier_en_traversee_seule(tmp_path / "p")
+    dossier_en_traversee_seule(tmp_path)
+
+    assert read_regular_text(tmp_path / "p" / "f.txt", tmp_path) == "ok"
 
 
 def test_read_regular_text_refuse_un_dossier(tmp_path: Path) -> None:

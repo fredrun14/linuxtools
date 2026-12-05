@@ -1,6 +1,7 @@
 """Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,7 @@ def test_read_project_fichiers_absents(tmp_path: Path) -> None:
     assert fichiers.ci == Absent()
     assert fichiers.makefile == Absent()
     assert fichiers.hook == Absent()
-    assert fichiers.has_git is False
+    assert fichiers.git == Loaded(False)
     assert fichiers.src_packages == ()
     assert fichiers.typed_packages == ()
 
@@ -122,7 +123,7 @@ def test_read_project_dossier_inexistant_donne_tout_absent(tmp_path: Path) -> No
 
     assert fichiers.name == "nulle-part"
     assert fichiers.pyproject == Absent()
-    assert fichiers.has_git is False
+    assert fichiers.git == Loaded(False)
 
 
 def test_read_project_lit_pyproject_et_ci(tmp_path: Path) -> None:
@@ -136,7 +137,7 @@ def test_read_project_lit_pyproject_et_ci(tmp_path: Path) -> None:
     assert fichiers.name == tmp_path.name
     assert fichiers.pyproject == Loaded({"project": {"name": "x"}})
     assert fichiers.ci == Loaded({True: "push", "jobs": {"test": {"steps": []}}})
-    assert fichiers.has_git is True
+    assert fichiers.git == Loaded(True)
 
 
 def test_read_project_makefile_cibles_et_recettes(tmp_path: Path) -> None:
@@ -306,6 +307,60 @@ def test_read_project_lien_sur_le_dossier_projet_est_refuse(tmp_path: Path) -> N
     assert fichiers.src_packages == ()
 
 
+def test_read_project_dossiers_en_traversee_seule_restent_lisibles(
+    tmp_path: Path, dossier_en_traversee_seule: Callable[[Path], None]
+) -> None:
+    """``--root`` et dossier de projet sans lecture : ni R-00 ni R-23 faux."""
+    projet = tmp_path / "racine" / "p"
+    _ecrire(projet, "pyproject.toml", "a = 1\n")
+    (projet / ".git").mkdir()
+    dossier_en_traversee_seule(tmp_path / "racine")
+    dossier_en_traversee_seule(projet)
+
+    fichiers = read_project(projet)
+
+    assert fichiers.pyproject == Loaded({"a": 1})
+    assert fichiers.makefile == Absent()
+    assert fichiers.git == Loaded(True)
+
+
+def test_read_project_lien_sur_un_paquet_de_src_n_est_pas_suivi(
+    tmp_path: Path,
+) -> None:
+    """Un paquet ou un ``py.typed`` en lien symbolique n'est ni compté ni typé."""
+    _ecrire(tmp_path / "dehors", "__init__.py", "")
+    _ecrire(tmp_path / "dehors", "py.typed", "")
+    projet = tmp_path / "racine" / "p"
+    _ecrire(projet, "src/vrai/__init__.py", "")
+    (projet / "src" / "lien").symlink_to(tmp_path / "dehors")
+    (projet / "src" / "vrai" / "py.typed").symlink_to(tmp_path / "dehors" / "py.typed")
+
+    fichiers = read_project(projet)
+
+    assert fichiers.src_packages == ("vrai",)
+    assert fichiers.typed_packages == ()
+
+
+def test_read_project_erreur_systeme_sur_git_est_non_evaluable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Une ``OSError`` sur ``.git`` n'est pas « pas de dépôt » : état illisible."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    reel = Path.exists
+
+    def _refus(self: Path) -> bool:
+        if self.name == ".git":
+            raise PermissionError("secret")
+        return reel(self)
+
+    monkeypatch.setattr(Path, "exists", _refus)
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.git == Unreadable("illisible")
+    assert fichiers.src_packages == ("pkg",)
+
+
 def test_read_project_toml_imbrique_trop_profond_est_illisible(
     tmp_path: Path,
 ) -> None:
@@ -324,7 +379,7 @@ def test_read_project_yaml_imbrique_trop_profond_est_illisible(
     assert read_project(tmp_path).ci == Unreadable("imbrication trop profonde")
 
 
-@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "exists", "is_file"])
+@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "is_file"])
 def test_read_project_erreur_systeme_sur_l_arbre_ne_sort_pas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
 ) -> None:
