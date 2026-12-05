@@ -55,6 +55,11 @@ deploy = []
 network = [
     "webapitools @ git+https://git.ricfasohel.fr/fred/webapitools.git@v0.13.0",
 ]
+# Contrôle de conformité des projets (linuxtools.devtools, `check-conformity`) :
+# lit les `ci.yml`. Importé à l'exécution, jamais à l'import du package.
+conformity = [
+    "pyyaml>=6.0",
+]
 
 # =============================================================================
 # OUTILLAGE DE DÉVELOPPEMENT — PEP 735 (jamais publié dans le wheel)
@@ -76,6 +81,7 @@ dev = [
     "ruff==0.15.15",
     "bandit[toml]==1.9.4",
     "pip-audit==2.10.1",
+    "types-PyYAML==6.0.12.20261122",
 ]
 
 # =============================================================================
