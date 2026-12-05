@@ -473,8 +473,34 @@ def test_src_en_lien_vers_un_src_sans_py_typed_n_est_pas_conforme(
     )
 
     assert reports[0].not_evaluated == ("R-05", "R-14")
-    assert "OK" not in format_markdown(reports)
+    assert "| demo | - | non évalué : R-05, R-14 (src illisible) |" in (
+        format_markdown(reports)
+    )
     assert exit_code_for(reports) == 1
+
+
+def test_format_markdown_indique_le_motif_de_chaque_fichier_illisible() -> None:
+    rapport = ProjectReport(
+        "a", (), ("R-05", "R-14", "R-23"), (), ("src illisible", ".git illisible")
+    )
+
+    sortie = format_markdown([rapport])
+
+    expected = "R-05, R-14, R-23 (src illisible, .git illisible)"
+    assert f"| a | - | non évalué : {expected} |" in sortie
+    assert f"- a : {expected}" in sortie
+
+
+def test_check_projects_sans_aucun_projet_a_controler_est_refuse(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="aucun projet à contrôler"):
+        check_projects(
+            tmp_path,
+            _policy(ProjectEntry("demo")),
+            exclude=["demo"],
+            logger=_MemoryLogger(),
+        )
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")

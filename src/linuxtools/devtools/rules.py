@@ -455,7 +455,7 @@ def _analyse(files: ProjectFiles) -> _Analysis:
 _last_analysis: list[tuple[ProjectFiles, _Analysis]] = []
 
 
-def _launches(files: ProjectFiles) -> _Analysis:
+def _analyse_cached(files: ProjectFiles) -> _Analysis:
     """Analyse du projet, calculée une seule fois pour toutes les règles."""
     if not _last_analysis or _last_analysis[0][0] is not files:
         _last_analysis[:] = [(files, _analyse(files))]
@@ -533,7 +533,7 @@ def _launch_check(
     """
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
-        analysis = _launches(files)
+        analysis = _analyse_cached(files)
         gaps = analysis.gaps if report_gaps else []
         launches = [item for item in analysis.launches if item.program == tool]
         if not launches:

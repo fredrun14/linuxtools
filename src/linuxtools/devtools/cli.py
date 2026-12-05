@@ -296,9 +296,9 @@ class CheckConformityCommand(CliCommand):
         """Contrôle les projets et rend le tableau.
 
         Sortie : 0 (aucun écart et toutes les règles évaluées), 1 (au moins un
-        écart ou une règle non évaluée), 2 (usage, politique
-        invalide ou extra ``conformity`` absent). Échec fermé : sur erreur,
-        aucun rapport n'est écrit sur stdout.
+        écart ou une règle non évaluée), 2 (usage, politique invalide, extra
+        ``conformity`` absent ou aucun projet à contrôler). Échec fermé : sur
+        erreur, aucun rapport n'est écrit sur stdout.
         """
         try:
             reports = self._run(args)

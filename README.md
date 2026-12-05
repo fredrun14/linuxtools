@@ -3884,15 +3884,28 @@ dérogation qui le vise rend la politique invalide (sortie 2).
 **Sortie** : le tableau Markdown `| Projet | Règle | Écart |` (suivi des règles non
 évaluées, des dérogations appliquées et d'une ligne de bilan) va sur stdout ; le
 journal va sur stderr. Un projet n'est « OK » que sans écart **et** sans règle non
-évaluée (sinon la ligne dit `non évalué : R-xx…`). **Codes de sortie de la commande** :
+évaluée (sinon la ligne dit `non évalué : R-xx…`, suivie du motif d'un `src` ou d'un
+`.git` illisible : `(src illisible)`). **Codes de sortie de la commande** :
 0 aucun écart ET toutes les règles évaluées, 1 au moins un écart ou une règle non
 évaluée (ce que le contrôle n'a pas pu prouver n'est jamais « conforme »), 2 usage,
-politique invalide ou extra absent (alors rien sur stdout). Via `make
+politique invalide, extra absent ou aucun projet à contrôler (`--exclude` de tous ; alors
+rien sur stdout). Via `make
 check-conformity`, make remplace tout échec de la recette par son propre code 2 : seuls
 0 et 2 sont visibles (le code réel figure dans le message « Error 1 » ou « Error 2 » de
 make, et le code 1 ajoute une ligne lisible sur stderr). **La CI et les scripts
 appellent donc directement** `uv run python -m linuxtools.devtools check-conformity`
 pour distinguer « écarts » (1) de « erreur » (2).
+
+**Sens des verdicts R-12, R-13 et R-22** : on énumère les formes reconnues, tout le reste
+est douteux et donne un écart (jamais un faux « conforme »). R-13 et R-22 exigent un
+lancement **bloquant** de forme reconnue : une commande ou une chaîne de `&&`, sans `|`,
+`||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`, `continue-on-error`
+ni `set +e`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni `MAKEFLAGS` équivalent, et
+(hook) sans `exit` avant le lancement ; les lignes continuées d'une recette sont jointes.
+R-12 exige l'inverse (pip-audit **advisory**) et ne reconnaît que `continue-on-error:
+true` ou `${{ true }}`, ou une fin `|| true` / `|| :` sans autre séparateur ; toute autre
+expression `${{ … }}` n'est pas reconnue. Un lancement abandonné (ligne trop longue,
+budget d'analyse) est signalé une fois par projet, par R-12.
 
 **Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
 trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non

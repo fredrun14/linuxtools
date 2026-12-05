@@ -14,7 +14,13 @@ import pytest
 
 from linuxtools.devtools import rules
 from linuxtools.devtools.policy import Policy
-from linuxtools.devtools.rules import _MAX_COMMAND, RULES, Ecart, RuleSpec, _launches
+from linuxtools.devtools.rules import (
+    _MAX_COMMAND,
+    RULES,
+    Ecart,
+    RuleSpec,
+    _analyse_cached,
+)
 from linuxtools.devtools.snapshot import (
     Absent,
     FileState,
@@ -1244,7 +1250,9 @@ def test_regles_de_layout_non_evaluables_si_src_illisible(rule: str) -> None:
 
 def _plus_long_lancement(files: ProjectFiles) -> int:
     """Longueur du plus long programme stocké (lancements compacts)."""
-    return max((len(item.program) for item in _launches(files).launches), default=0)
+    return max(
+        (len(item.program) for item in _analyse_cached(files).launches), default=0
+    )
 
 
 @pytest.mark.parametrize(

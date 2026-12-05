@@ -29,6 +29,15 @@ class ProjectReport:
     ecarts: tuple[Ecart, ...]  # y compris R-00 ; hors dérogations
     not_evaluated: tuple[str, ...]  # ids de règles dont un fichier requis manque
     waived: tuple[tuple[str, str], ...]  # (id de règle, motif) appliqués
+    causes: tuple[
+        str, ...
+    ] = ()  # motifs des non évaluées sans R-00 : « src illisible »
+
+    @property
+    def not_evaluated_text(self) -> str:
+        """Règles non évaluées et motif : ``R-05, R-14 (src illisible)``."""
+        text = ", ".join(self.not_evaluated)
+        return f"{text} ({', '.join(self.causes)})" if self.causes else text
 
 
 def _validate_selection_and_waivers(
@@ -92,7 +101,12 @@ def _check_one(
     fired = {ecart.rule for ecart in ecarts}
     kept = tuple(ecart for ecart in ecarts if ecart.rule not in reasons)
     waived = tuple(sorted(item for item in reasons.items() if item[0] in fired))
-    return ProjectReport(files.name, kept, tuple(not_evaluated), waived)
+    causes = tuple(
+        f"{label} illisible"
+        for state, label in ((files.src, "src"), (files.git, ".git"))
+        if isinstance(state, Unreadable)
+    )
+    return ProjectReport(files.name, kept, tuple(not_evaluated), waived, causes)
 
 
 def _guarded_check(
@@ -143,7 +157,8 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
         Un rapport par projet, dans l'ordre de la politique.
 
     Raises:
-        ValueError: ``only`` et ``exclude`` donnés ensemble, ou nom inconnu.
+        ValueError: ``only`` et ``exclude`` donnés ensemble, nom inconnu, ou aucun
+            projet à contrôler (rien ne serait prouvé).
         PolicyError: dérogation à R-00 (non dérogeable) ou à une règle inconnue
             de ``rules``.
         MissingExtraError: PyYAML absent (remontée de ``read_project``).
@@ -159,10 +174,11 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
         logger.log_info(f"{entry.name} : {len(report.ecarts)} écart(s)")
         if report.not_evaluated:
             logger.log_warning(
-                f"{entry.name} : règles non évaluées : "
-                + ", ".join(report.not_evaluated)
+                f"{entry.name} : règles non évaluées : {report.not_evaluated_text}"
             )
         reports.append(report)
+    if not reports:
+        raise ValueError("aucun projet à contrôler")
     return reports
 
 
@@ -171,10 +187,10 @@ def _cell(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
 
 
-def _verdict(not_evaluated: Sequence[str]) -> str:
+def _verdict(report: ProjectReport) -> str:
     """« OK » seulement si aucune règle n'est restée non évaluée."""
-    if not_evaluated:
-        return f"non évalué : {', '.join(not_evaluated)}"
+    if report.not_evaluated:
+        return f"non évalué : {report.not_evaluated_text}"
     return "OK"
 
 
@@ -192,12 +208,12 @@ def format_markdown(reports: Sequence[ProjectReport]) -> str:
     """
     rows = sorted(
         [(r.project, e.rule, e.message) for r in reports for e in r.ecarts]
-        + [(r.project, "-", _verdict(r.not_evaluated)) for r in reports if not r.ecarts]
+        + [(r.project, "-", _verdict(r)) for r in reports if not r.ecarts]
     )
     lines = ["| Projet | Règle | Écart |", "|---|---|---|"]
     lines += [f"| {' | '.join(map(_cell, row))} |" for row in rows]
     skipped = [
-        f"- {_cell(r.project)} : {', '.join(r.not_evaluated)}"
+        f"- {_cell(r.project)} : {r.not_evaluated_text}"
         for r in reports
         if r.not_evaluated
     ]

@@ -25,9 +25,18 @@
   T22, T25, T29). Une ligne de commande abandonnée (au-delà de 2000 caractères, brute
   ou après résolution) ou un budget d'analyse dépassé (200 000 caractères résolus par
   projet) donne un écart, jamais un silence ; les lancements sont calculés une fois par
-  projet, sous forme compacte. Sont advisory : un `continue-on-error` autre que faux
-  (toute expression `${{ }}` comprise), une recette make préfixée `-`, une commande
-  finissant par `|| true`, `||true`, `|| :`, `|| exit 0` ou `; true` (T33, T34).
+  projet, sous forme compacte, l'écart d'analyse n'étant émis qu'une fois, par R-12
+  (T33, T37). Un lancement n'est **bloquant** (R-13 : mypy, R-22 : `make lint` et
+  `make test` du hook) que sous une forme reconnue : une commande ou une chaîne de
+  `&&`, sans `|`, `||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`,
+  `continue-on-error` ni `set +e`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
+  `MAKEFLAGS` équivalent, sans `exit` qui précède le lancement ; les lignes continuées
+  d'une recette sont jointes. Tout autre cas est douteux : écart, jamais un faux
+  « conforme ». R-12 attend l'inverse (pip-audit advisory) et ne reconnaît que
+  `continue-on-error: true` ou `${{ true }}`, ou une commande finissant par `|| true` /
+  `|| :` sans autre séparateur (T36). La ligne « non évalué » indique le motif d'un
+  `src` ou d'un `.git` illisible ; aucun projet à contrôler (tous exclus) sort en 2
+  (T37).
 - feat(devtools): lecture des fichiers durcie, entrées non fiables comprises : lecteur
   sûr unique (liens symboliques jamais suivis, plafond de taille), `read_project` ne
   lève jamais pour un fichier de projet, un défaut de parseur rend le fichier

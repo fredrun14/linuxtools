@@ -124,6 +124,17 @@ def test_main_only_et_exclude_exclusifs_sortie_2(
     assert _lancer(monkeypatch, base, "--only", "demo", "--exclude", "x") == 2
 
 
+def test_main_aucun_projet_a_controler_sortie_2_sans_rapport(
+    base: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = _lancer(monkeypatch, base, "--exclude", "demo")
+
+    sortie = capsys.readouterr()
+    assert code == 2
+    assert sortie.out == ""
+    assert "aucun projet à contrôler" in sortie.err
+
+
 def test_main_projet_inconnu_sortie_2(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,4 +227,4 @@ def test_main_un_projet_piege_n_empeche_pas_le_rapport_de_l_autre(
     sortie = capsys.readouterr().out
     assert code == 1
     assert "| demo | - | OK |" in sortie
-    assert "| piege | - | non évalué : R-05, R-14 |" in sortie
+    assert "| piege | - | non évalué : R-05, R-14 (src illisible) |" in sortie
