@@ -1353,3 +1353,57 @@ def test_ci_et_makefile_de_1_mio_restent_bornes_en_memoire_et_en_temps(
     assert Ecart("R-13", "budget d'analyse dépassé") in _ecarts("R-13", files)
     assert pic < 30_000_000
     assert duree < 10
+
+
+def _cas_advisory(forme: str, programme: str) -> ProjectFiles:
+    """CI qui lance ``programme`` sous la forme advisory ``forme``."""
+    cmd = f"uv run {programme} src"
+    coe = "continue-on-error"
+    if forme == "recette-moins":
+        return _ci({"j": _job(_step("make c"))}, {"c": (f"-{cmd}",)})
+    if forme == "recette-arobase-moins":
+        return _ci({"j": _job(_step("make c"))}, {"c": (f"@-{cmd}",)})
+    if forme == "expression-sur-l-etape":
+        return _ci({"j": _job(_step(cmd, **{coe: "${{ matrix.experimental }}"}))})
+    if forme == "expression-sur-le-job":
+        return _ci({"j": _job(_step(cmd), **{coe: "${{ always() }}"})})
+    suffixes = {
+        "or-true-colle": "||true",
+        "or-deux-points": "|| :",
+        "or-exit-0": "|| exit 0",
+        "point-virgule-true": "; true",
+    }
+    return _ci({"j": _job(_step(f"{cmd} {suffixes[forme]}"))})
+
+
+_FORMES_ADVISORY = [
+    "recette-moins",
+    "recette-arobase-moins",
+    "expression-sur-l-etape",
+    "expression-sur-le-job",
+    "or-true-colle",
+    "or-deux-points",
+    "or-exit-0",
+    "point-virgule-true",
+]
+
+
+@pytest.mark.parametrize("forme", _FORMES_ADVISORY)
+def test_r13_mypy_advisory_sous_chaque_forme_est_un_ecart(forme: str) -> None:
+    files = _cas_advisory(forme, "mypy")
+
+    assert [e.message for e in _ecarts("R-13", files)] == [
+        "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)"
+    ]
+
+
+@pytest.mark.parametrize("forme", _FORMES_ADVISORY)
+def test_r12_pip_audit_advisory_sous_chaque_forme_est_conforme(forme: str) -> None:
+    assert _ecarts("R-12", _cas_advisory(forme, "pip-audit")) == []
+
+
+@pytest.mark.parametrize("valeur", [False, "false"])
+def test_r13_continue_on_error_faux_litteral_reste_bloquant(valeur: object) -> None:
+    files = _ci({"j": _job(_step("mypy src", **{"continue-on-error": valeur}))})
+
+    assert _ecarts("R-13", files) == []

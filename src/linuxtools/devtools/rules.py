@@ -64,6 +64,9 @@ _VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
 _MAX_COMMAND = 2000  # une ligne plus longue (avant ou après résolution) est abandonnée
 _BUDGET_GAP = "budget d'analyse dépassé"
 _BUDGET = 200_000  # caractères résolus au plus par projet, tous lancements confondus
+# Fin de ligne qui masque l'échec : ``|| true``, ``||true``, ``|| :``, ``|| exit 0``,
+# ``; true``
+_IGNORED_FAILURE_RE = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)|;\s*true)\s*$")
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _NEEDS_PYPROJECT = ("pyproject",)
@@ -329,6 +332,24 @@ def _makefile(state: object) -> MakefileData:
     return data if isinstance(data, MakefileData) else MakefileData({})
 
 
+def _is_advisory_line(line: str) -> bool:
+    """La ligne masque-t-elle l'échec (préfixe ``-`` de make, fin ``|| true``…) ?"""
+    prefix = line[: len(line) - len(line.lstrip("@-+"))]
+    return "-" in prefix or _IGNORED_FAILURE_RE.search(line) is not None
+
+
+def _is_advisory_owner(owner: Mapping[str, object]) -> bool:
+    """``continue-on-error`` d'un job ou d'une étape : advisory sauf faux littéral.
+
+    Toute expression ``${{ }}`` (ou valeur inattendue) compte comme advisory : en
+    cas de doute, R-13 émet un écart plutôt qu'un faux conforme.
+    """
+    if "continue-on-error" not in owner:
+        return False
+    value = owner["continue-on-error"]
+    return value is not False and value != "false"
+
+
 def _expand(
     line: str,
     advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
@@ -348,7 +369,7 @@ def _expand(
         if _BUDGET_GAP not in analysis.gaps:
             analysis.gaps.append(_BUDGET_GAP)
         return
-    advisory = advisory or line.rstrip().endswith("|| true")
+    advisory = advisory or _is_advisory_line(line)
     resolved = _resolve_variables(line, makefile.variables)  # puis on découpe
     analysis.spent += len(resolved)
     if len(resolved) > _MAX_COMMAND:
@@ -372,9 +393,7 @@ def _analyse(files: ProjectFiles) -> _Analysis:
     makefile = _makefile(files.makefile)
     analysis = _Analysis()
     for _name, job, step in _iter_steps(_loaded(files.ci)):
-        flagged = any(
-            owner.get("continue-on-error") in (True, "true") for owner in (job, step)
-        )
+        flagged = _is_advisory_owner(job) or _is_advisory_owner(step)
         for line in _run_lines(step):
             _expand(line, flagged, makefile, _MAKE_DEPTH, analysis)
     return analysis
