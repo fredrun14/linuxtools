@@ -424,7 +424,7 @@ def test_r13_conforme_si_une_seule_etape_mypy_est_bloquante() -> None:
     files = _ci(
         {
             "a": _job(_step("mypy src || true")),
-            "b": _job(_step("mypy src && echo ok")),
+            "b": _job(_step("echo ok && mypy src")),
         }
     )
 
@@ -695,7 +695,7 @@ def test_r22_ecart_si_hook_non_executable() -> None:
 
 
 def test_r22_conforme_avec_exec_make() -> None:
-    files = _hook_project("make lint && make test")
+    files = _hook_project("make lint && make test || exit 1")
     assert _ecarts("R-22", files) == []
     assert _ecarts("R-22", _hook_project("set -e", "make lint", "exec make test")) == []
 
@@ -1438,7 +1438,7 @@ def test_r13_continue_on_error_faux_litteral_reste_bloquant(valeur: object) -> N
 
 def test_hook_a_5000_prefixes_n_est_pas_decoupe_par_recursion() -> None:
     """5000 préfixes sur une ligne de hook : R-22 sans ``RecursionError``."""
-    ligne = "exec " * 5000 + "make lint && make test"
+    ligne = "exec " * 5000 + "make lint && make test || exit 1"
     files = _hook_project(ligne)
 
     assert _ecarts("R-22", files) == []
@@ -1571,7 +1571,7 @@ def test_r13_chaine_de_et_logiques_reste_bloquante() -> None:
         ("set -eu", "make lint", "make test"),
         ("set -euo pipefail", "make lint", "make test"),
         ("set -o errexit", "make lint", "make test"),
-        ("make lint && make test",),
+        ("make lint && make test || exit 1",),
         ("make lint || exit 1", "make test || exit 1"),
         ("make lint || exit 2", "make test || exit 2"),
         # garde de sortie non nulle : ne coupe pas l'analyse (hook réel type)
@@ -1607,3 +1607,46 @@ def test_r13_set_plus_o_errexit_annule_la_forme_bloquante() -> None:
     files = _ci({"j": _job(_step("set +o errexit\nuv run mypy src"))})
 
     assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
+
+
+# --- Révision 8 : une chaîne de && ne garde que sa dernière commande (F57) ----------
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        ("make lint && make test", "echo fini"),
+        ("make lint && make test", "exit 0"),
+        ("set -e", "make lint && echo ok", "make test"),
+        ("set -e", "make lint && make test", "echo fini"),
+    ],
+)
+def test_r22_chaine_de_et_ne_garde_que_sa_derniere_commande(
+    lignes: tuple[str, ...],
+) -> None:
+    ecarts = [e.message for e in _ecarts("R-22", _hook_project(*lignes))]
+
+    assert "le hook ne lance pas 'make lint' de façon bloquante" in ecarts
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        ("set -e", "make lint", "make test"),
+        ("set -e", "echo ok && make lint", "make test"),
+        ("set -e", "a && make lint", "make test"),
+        ("make lint && make test || exit 1",),
+        ("command -v uv || exit 1", "set -e", "make lint", "make test"),
+    ],
+)
+def test_r22_temoins_conformes_de_la_chaine_de_et(lignes: tuple[str, ...]) -> None:
+    assert _ecarts("R-22", _hook_project(*lignes)) == []
+
+
+def test_r13_commande_non_finale_d_une_chaine_n_est_pas_bloquante() -> None:
+    files = _ci({"j": _job(_step("uv run mypy src && echo ok\necho fini"))})
+
+    assert [e.message for e in _ecarts("R-13", files)] == [
+        "aucun lancement de mypy n'est de forme bloquante reconnue "
+        "(advisory ou forme douteuse)"
+    ]

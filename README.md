@@ -3903,8 +3903,10 @@ lancement **bloquant** de forme reconnue : une commande ou une chaîne de `&&`, 
 ni `set +e` / `set +o errexit`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
 `MAKEFLAGS` équivalent (y compris `export` / `override`) ; les lignes continuées d'une
 recette sont jointes. Pour R-22, l'échec doit **arrêter le hook** : `set -e`, `set -eu`
-ou `-o errexit` avant le lancement (annulé par `set +e`), OU une chaîne de `&&`, OU
-`|| exit N` (N non nul) sur la ligne. Un `exit` non nul littéral (garde `command -v uv
+ou `-o errexit` avant le lancement (annulé par `set +e`), OU `|| exit N` (N non nul)
+sur la ligne. Dans une chaîne de `&&`, `&&` n'est pas une garde : seule la **dernière**
+commande compte bloquante (toute la chaîne avec `|| exit N`), pour R-13 comme R-22 ;
+`make lint && make test` seul donne donc un écart pour `lint`. Un `exit` non nul littéral (garde `command -v uv
 || exit 1`, `if …; then exit 1; fi`) ne coupe pas l'analyse ; `exit 0`, `exit $VAR` ou
 `exit` seul la coupent.
 R-12 exige l'inverse (pip-audit **advisory**) et ne reconnaît que `continue-on-error:
@@ -3916,7 +3918,7 @@ budget d'analyse) est signalé une fois par projet, par R-12.
 `false && mypy`, `.ONESHELL`, un shell sans `-e` configuré par `defaults.run.shell` ou
 `shell:`, `env: MAKEFLAGS`, `exec make` suivi d'autre chose, `make -C sous-dossier`
 (analysé avec le Makefile racine), un `on:` sans `push`, `bandit -ll || true`,
-`if: false`.
+`if: false`, `if true; then exit 0; fi` (sortie inconditionnelle déguisée).
 
 **Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
 trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non

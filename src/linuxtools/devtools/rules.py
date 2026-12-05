@@ -390,6 +390,22 @@ def _line_mode(line: str, outer: _Mode) -> _Mode:
     )
 
 
+def _chain_modes(
+    commands: list[list[str]], mode: _Mode, *, whole: bool = False
+) -> list[tuple[list[str], _Mode]]:
+    """Mode de chaque commande d'une chaîne de ``&&`` : seule la dernière décide.
+
+    L'échec d'une commande non finale n'arrête rien (exception POSIX de ``set -e``) :
+    elle ne compte pas bloquante, sauf si ``whole`` (chaîne suivie de ``|| exit N``).
+    Règle partagée par R-13 et R-22.
+    """
+    last = len(commands) - 1
+    return [
+        (command, mode if whole or index == last else mode._replace(blocking=False))
+        for index, command in enumerate(commands)
+    ]
+
+
 def _ignores_errors(command: list[str], makefile: MakefileData) -> bool:
     """Un ``make`` lancé ainsi ignore-t-il l'échec (``-i``, ``-k``, ``.IGNORE``…) ?"""
     return (
@@ -423,12 +439,14 @@ def _expand(
         analysis.gaps.append(f"ligne de {len(resolved)} caractères non analysée")
         return
     mode = _line_mode(resolved, mode)
-    for command in _commands(resolved):
-        analysis.launches.append(_Launch(_program(command), "-ll" in command, *mode))
+    for command, cmd_mode in _chain_modes(_commands(resolved), mode):
+        analysis.launches.append(
+            _Launch(_program(command), "-ll" in command, *cmd_mode)
+        )
         if depth == 0:
             continue
-        inner = mode._replace(
-            blocking=mode.blocking and not _ignores_errors(command, makefile)
+        inner = cmd_mode._replace(
+            blocking=cmd_mode.blocking and not _ignores_errors(command, makefile)
         )
         for target in _make_targets(command):
             key = (target, inner, depth)
@@ -684,8 +702,9 @@ def _hook_targets(hook: HookData, makefile: MakefileData) -> set[str]:
     """Cibles ``make`` lancées de façon bloquante par le hook.
 
     Un échec arrête le hook si ``set -e`` est actif (``set +e`` l'annule), si la ligne
-    est une chaîne de ``&&`` ou se termine par ``|| exit N`` (N non nul). Un ``exit``
-    non nul littéral (garde) ne coupe pas l'analyse ; les autres, oui.
+    se termine par ``|| exit N`` (N non nul) ; dans une chaîne de ``&&``, seule la
+    dernière commande compte (toute la chaîne avec ``|| exit N``). Un ``exit`` non
+    nul littéral (garde) ne coupe pas l'analyse ; les autres, oui.
     """
     errexit = False
     launched: set[str] = set()
@@ -694,14 +713,14 @@ def _hook_targets(hook: HookData, makefile: MakefileData) -> set[str]:
             _SET_PLUS_E_RE.search(line) is None
         )
         body = _EXIT_GUARD_RE.sub("", line)
-        guarded = errexit or body != line or "&&" in body
-        if _line_mode(body, _Mode(blocking=guarded, advisory=False)).blocking:
-            launched |= {
-                target
-                for command in _commands(body)
-                if not _ignores_errors(command, makefile)
-                for target in _make_targets(command)
-            }
+        guarded = body != line  # ``|| exit N`` : toute la chaîne compte
+        mode = _line_mode(body, _Mode(blocking=errexit or guarded, advisory=False))
+        launched |= {
+            target
+            for command, cmd_mode in _chain_modes(_commands(body), mode, whole=guarded)
+            if cmd_mode.blocking and not _ignores_errors(command, makefile)
+            for target in _make_targets(command)
+        }
         if any(_stops_hook(command) for command in _commands(line)):
             break
     return launched

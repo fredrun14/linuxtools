@@ -36,10 +36,12 @@
   `|| :` sans autre séparateur (T36). La ligne « non évalué » indique le motif d'un
   `src` ou d'un `.git` illisible ; aucun projet à contrôler (tous exclus) sort en 2
   (T37). Sémantique du hook (R-22) : l'échec doit arrêter le hook (`set -e`,
-  `set -eu`, `-o errexit`, chaîne de `&&` ou `|| exit N`), `set +e` / `set +o errexit`
+  `set -eu`, `-o errexit` ou `|| exit N`), `set +e` / `set +o errexit`
   l'annule, un `exit` non nul littéral (garde) ne coupe plus l'analyse ; `MAKEFLAGS`
   avec `export` / `override` reconnu ; jonction des lignes continuées linéaire ; motif
-  « illisible » donné règle par règle ; README : limites connues (T38).
+  « illisible » donné règle par règle ; README : limites connues (T38). Une chaîne de
+  `&&` ne garde que sa dernière commande (R-13 et R-22, règle partagée ; toute la chaîne
+  avec `|| exit N`) ; limite connue `if true; then exit 0; fi` (T39).
 - feat(devtools): lecture des fichiers durcie, entrées non fiables comprises : lecteur
   sûr unique (liens symboliques jamais suivis, plafond de taille), `read_project` ne
   lève jamais pour un fichier de projet, un défaut de parseur rend le fichier
