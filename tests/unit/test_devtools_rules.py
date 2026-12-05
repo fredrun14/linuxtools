@@ -125,6 +125,13 @@ def test_r01_ecart_si_requires_python_absent() -> None:
             "lint.select = ['E', 'F'], attendu ['ALL']",
         ),
         (
+            "R-15",
+            ("tool", "ruff", "lint", "select"),
+            ["ALL"],
+            ["E", "F", "I", "W", "UP", "B"],
+            "lint.select = ['E', 'F', 'I', 'W', 'UP', 'B'], attendu ['ALL']",
+        ),
+        (
             "R-17",
             ("tool", "ruff", "lint", "pydocstyle", "convention"),
             "google",
@@ -160,7 +167,7 @@ def test_r05_ecart_sans_src() -> None:
     files = _project(Loaded(_wheel("src/demo")), src_packages=())
 
     assert _ecarts("R-05", files) == [
-        Ecart("R-05", "0 paquet(s) sous src/ (aucun), attendu 1")
+        Ecart("R-05", "0 paquet(s) sous src/ [], attendu 1")
     ]
 
 
@@ -168,7 +175,7 @@ def test_r05_ecart_deux_paquets() -> None:
     files = _project(Loaded(_wheel("src/a")), src_packages=("a", "b"))
 
     assert _ecarts("R-05", files) == [
-        Ecart("R-05", "2 paquet(s) sous src/ (a, b), attendu 1")
+        Ecart("R-05", "2 paquet(s) sous src/ ['a', 'b'], attendu 1")
     ]
 
 
@@ -189,9 +196,18 @@ def test_r05_ecart_packages_absent() -> None:
     ]
 
 
-def test_r05_ne_s_evalue_pas_hors_hatchling() -> None:
+def test_r05_verifie_le_layout_quel_que_soit_le_backend() -> None:
     pyproject = {"build-system": {"build-backend": "setuptools.build_meta"}}
     files = _project(Loaded(pyproject), src_packages=("a", "b"))
+
+    assert _ecarts("R-05", files) == [
+        Ecart("R-05", "2 paquet(s) sous src/ ['a', 'b'], attendu 1")
+    ]
+
+
+def test_r05_n_exige_pas_la_cle_hatch_hors_hatchling() -> None:
+    pyproject = {"build-system": {"build-backend": "setuptools.build_meta"}}
+    files = _project(Loaded(pyproject), src_packages=("demo",))
 
     assert _ecarts("R-05", files) == []
 
@@ -247,7 +263,7 @@ def test_r07_ecart_si_ruff_non_epingle() -> None:
     files = _project(_deps(groups={"dev": ["ruff>=0.15", "pytest"]}))
 
     assert _ecarts("R-07", files) == [
-        Ecart("R-07", "ruff : exigence lue 'ruff>=0.15', attendu 'ruff==0.17.6'")
+        Ecart("R-07", "ruff : exigence lue ['ruff>=0.15'], attendu 'ruff==0.17.6'")
     ]
 
 
@@ -255,7 +271,7 @@ def test_r07_ecart_si_mauvaise_version() -> None:
     files = _project(_deps(groups={"dev": ["ruff==0.15.15"]}))
 
     assert _ecarts("R-07", files) == [
-        Ecart("R-07", "ruff : exigence lue 'ruff==0.15.15', attendu 'ruff==0.17.6'")
+        Ecart("R-07", "ruff : exigence lue ['ruff==0.15.15'], attendu 'ruff==0.17.6'")
     ]
 
 
@@ -277,7 +293,7 @@ def test_r08_ecart_si_mypy_borne_basse() -> None:
     files = _project(_deps(groups={"dev": ["mypy>=1.9.0"]}))
 
     assert _ecarts("R-08", files) == [
-        Ecart("R-08", "mypy : exigence lue 'mypy>=1.9.0', attendu 'mypy==2.4.1'")
+        Ecart("R-08", "mypy : exigence lue ['mypy>=1.9.0'], attendu 'mypy==2.4.1'")
     ]
 
 
@@ -323,7 +339,7 @@ def test_r04_ecart_tronque_une_valeur_lue_trop_longue() -> None:
     assert _ecarts("R-04", files) == [
         Ecart(
             "R-04",
-            f"build-backend = '{'x' * 58}…, attendu 'hatchling.build'",
+            f"build-backend = '{'x' * 27}...{'x' * 28}', attendu 'hatchling.build'",
         )
     ]
 
@@ -424,6 +440,15 @@ def test_r13_suivi_de_make_ignore_les_cycles_et_les_cibles_inconnues() -> None:
     assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
 
 
+def test_r13_suit_make_lance_par_exec() -> None:
+    files = _ci(
+        {"lint": _job(_step("exec make lint"))},
+        {"lint": ("uv run mypy src",)},
+    )
+
+    assert _ecarts("R-13", files) == []
+
+
 def test_r13_continuation_de_ligne_jointe() -> None:
     files = _ci({"lint": _job(_step("uv run \\\n  mypy src"))})
 
@@ -502,7 +527,7 @@ def test_r09_ecart_version_uv_differente() -> None:
     files = _ci({"test": _job(_setup_uv("0.12.0"))})
 
     assert _ecarts("R-09", files) == [
-        Ecart("R-09", "test : setup-uv version = '0.12.0', attendu '0.12.24'")
+        Ecart("R-09", "job 'test' : setup-uv version = '0.12.0', attendu '0.12.24'")
     ]
 
 
@@ -510,7 +535,7 @@ def test_r09_ecart_deux_etapes_dont_une_fausse() -> None:
     files = _ci({"test": _job(_setup_uv("0.12.24")), "lint": _job(_setup_uv("0.11.0"))})
 
     assert _ecarts("R-09", files) == [
-        Ecart("R-09", "lint : setup-uv version = '0.11.0', attendu '0.12.24'")
+        Ecart("R-09", "job 'lint' : setup-uv version = '0.11.0', attendu '0.12.24'")
     ]
 
 
@@ -518,7 +543,7 @@ def test_r09_ecart_si_version_absente() -> None:
     files = _ci({"test": _job({"uses": "astral-sh/setup-uv@v5"})})
 
     assert _ecarts("R-09", files) == [
-        Ecart("R-09", "test : setup-uv version absent, attendu '0.12.24'")
+        Ecart("R-09", "job 'test' : setup-uv version absent, attendu '0.12.24'")
     ]
 
 

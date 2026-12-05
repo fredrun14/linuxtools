@@ -6,7 +6,8 @@ est fermé : toute clé inconnue, manquante ou de mauvais type est une erreur.
 
 import re
 import tomllib
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -166,6 +167,13 @@ def _derogation(raw: object) -> Derogation:
     return Derogation(rule=rule, reason=reason.strip())
 
 
+def _duplicate(items: Sequence[str]) -> str | None:
+    """Plus petit élément présent plusieurs fois, ``None`` s'il n'y en a pas."""
+    return min(
+        (item for item, count in Counter(items).items() if count > 1), default=None
+    )
+
+
 def _project(raw: object) -> ProjectEntry:
     """Valide un ``[[projet]]`` : nom sûr et dérogations."""
     if not isinstance(raw, dict):
@@ -179,10 +187,8 @@ def _project(raw: object) -> ProjectEntry:
     if not isinstance(derogations, list):
         raise PolicyError("[[projet.derogation]] doit être une liste de tables")
     waivers = tuple(_derogation(item) for item in derogations)
-    rules = [waiver.rule for waiver in waivers]
-    for rule in rules:
-        if rules.count(rule) > 1:
-            raise PolicyError(f"dérogation en double : {rule} ({name})")
+    if (rule := _duplicate([waiver.rule for waiver in waivers])) is not None:
+        raise PolicyError(f"dérogation en double : {rule} ({name})")
     return ProjectEntry(name, waivers)
 
 
@@ -192,10 +198,8 @@ def _projects(data: Mapping[str, object]) -> tuple[ProjectEntry, ...]:
     if not isinstance(raw, list) or not raw:
         raise PolicyError("[[projet]] doit être une liste non vide de tables")
     projects = tuple(_project(item) for item in raw)
-    names = [project.name for project in projects]
-    if len(set(names)) < len(names):
-        duplicate = min(name for name in names if names.count(name) > 1)
-        raise PolicyError(f"projet en double : {duplicate}")
+    if (name := _duplicate([project.name for project in projects])) is not None:
+        raise PolicyError(f"projet en double : {name}")
     return projects
 
 

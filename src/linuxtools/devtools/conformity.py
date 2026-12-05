@@ -30,7 +30,7 @@ class ProjectReport:
     waived: tuple[tuple[str, str], ...]  # (id de règle, motif) appliqués
 
 
-def _validate_selection(
+def _validate_selection_and_waivers(
     policy: Policy,
     rules: Sequence[RuleSpec],
     only: Sequence[str],
@@ -117,7 +117,7 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
         PolicyError: dérogation visant une règle inconnue de ``rules``.
         MissingExtraError: PyYAML absent (remontée de ``read_project``).
     """
-    _validate_selection(policy, rules, only, exclude)
+    _validate_selection_and_waivers(policy, rules, only, exclude)
     reports: list[ProjectReport] = []
     for entry in policy.projects:
         if (only and entry.name not in only) or entry.name in exclude:

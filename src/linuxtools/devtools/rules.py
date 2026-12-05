@@ -22,11 +22,13 @@ from linuxtools.devtools.snapshot import (
 )
 
 _MAX_MESSAGE = 200  # plafond d'un message d'écart
-_BOUNDED_REPR = reprlib.Repr()  # repr() complet d'une bombe d'alias = heures
+_MAX_SHOWN = 60  # budget de caractères (et d'éléments) d'une valeur citée
+# repr() complet d'une bombe d'alias YAML = heures : ``reprlib`` borne la profondeur
+# et chaque élément au budget, et ne coupe rien d'autre
+_BOUNDED_REPR = reprlib.Repr()
 _BOUNDED_REPR.maxlevel = 2
-_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = 3
-_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = 240  # ``_cut`` fait le reste
-_MAX_SHOWN = 60  # plafond de lecture d'une valeur citée dans un message
+_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = _MAX_SHOWN
+_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = _MAX_SHOWN
 _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
@@ -52,7 +54,7 @@ _VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
 _MAX_COMMAND = 2000  # une commande plus longue après résolution n'est pas reconnue
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
-_PY = ("pyproject",)
+_NEEDS_PYPROJECT = ("pyproject",)
 
 _Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
 
@@ -65,7 +67,7 @@ class Ecart:
     message: str  # français, sans contenu de fichier hors valeur lue de la clé
 
     def __post_init__(self) -> None:
-        """Borne le message (seul endroit où l'on tronque)."""
+        """Borne le message à 200 caractères (les valeurs citées le sont déjà)."""
         short = self.message[: _MAX_MESSAGE - 1] + "…"
         message = short if len(self.message) > _MAX_MESSAGE else self.message
         object.__setattr__(self, "message", message)
@@ -127,14 +129,9 @@ def _strings(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
-def _cut(text: str) -> str:
-    """``text`` tronqué à ``_MAX_SHOWN`` caractères."""
-    return text if len(text) <= _MAX_SHOWN else text[: _MAX_SHOWN - 1] + "…"
-
-
 def _shown(value: object) -> str:
     """Représentation bornée d'une valeur lue (jamais ``repr()`` complet)."""
-    return _cut(_BOUNDED_REPR.repr(value))
+    return _BOUNDED_REPR.repr(value)
 
 
 def _expect(label: str, value: object | None, expected: object) -> list[str]:
@@ -175,17 +172,19 @@ def _key_check(
 
 
 def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[str]:
-    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch.
+    """R-05 : un seul paquet sous ``src/`` ; sous hatchling, déclaré dans la wheel.
 
-    Sans objet hors hatchling : R-04 signale déjà un autre backend.
+    Le layout se vérifie quel que soit le backend ; la clé hatch n'a de sens que
+    sous hatchling (R-04 signale déjà un autre backend).
     """
     backend = _dig(_loaded(files.pyproject), "build-system", "build-backend")
-    if backend != "hatchling.build":
-        return []
     packages = files.src_packages
     if len(packages) != 1:
-        found = _cut(", ".join(packages)) or "aucun"
-        return [f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1"]
+        return [
+            f"{len(packages)} paquet(s) sous src/ {_shown(list(packages))}, attendu 1"
+        ]
+    if backend != "hatchling.build":
+        return []
     keys = ("tool", "hatch", "build", "targets", "wheel", "packages")
     value = _dig(_loaded(files.pyproject), *keys)
     return _expect("packages", value, [f"src/{packages[0]}"])
@@ -236,7 +235,7 @@ def _pin_check(tool: str) -> Rule:
         wanted = f"attendu '{tool}=={expected}'"
         if not read:
             return [f"{tool} absent des dependency-groups, {wanted}"]
-        return [f"{tool} : exigence lue {_cut(', '.join(map(repr, read)))}, {wanted}"]
+        return [f"{tool} : exigence lue {_shown(read)}, {wanted}"]
 
     return check
 
@@ -285,9 +284,10 @@ def _commands(line: str) -> list[list[str]]:
 
 def _make_targets(command: list[str]) -> list[str]:
     """Cibles d'une commande ``make …`` (options et affectations ignorées)."""
-    if not command or command[0] not in _MAKE_WORDS:
+    program = _from_program(command)
+    if not program or program[0] not in _MAKE_WORDS:
         return []
-    return [tok for tok in command[1:] if not tok.startswith("-") and "=" not in tok]
+    return [tok for tok in program[1:] if not tok.startswith("-") and "=" not in tok]
 
 
 def _makefile(state: object) -> MakefileData:
@@ -363,15 +363,21 @@ def _skip_options(words: list[str]) -> list[str]:
     return words[index:]
 
 
-def _launched(words: list[str]) -> str:
-    """Programme lancé par ces mots, sans chemin ni ``@version``."""
+def _from_program(words: list[str]) -> list[str]:
+    """``words`` à partir du programme lancé (``VAR=x``, préfixes et options sautés)."""
     words = list(dropwhile(_ASSIGNMENT_RE.match, words))
     for prefix in _WRAPPERS:
         if words[: len(prefix)] == prefix:
-            return _launched(_skip_options(words[len(prefix) :]))
+            return _from_program(_skip_options(words[len(prefix) :]))
     if words[:2] in (["python", "-m"], ["python3", "-m"]):
         words = words[2:]
-    return words[0].rsplit("/", 1)[-1].split("@")[0] if words else ""
+    return words
+
+
+def _launched(words: list[str]) -> str:
+    """Programme lancé par ces mots, sans chemin ni ``@version``."""
+    program = _from_program(words)
+    return program[0].rsplit("/", 1)[-1].split("@")[0] if program else ""
 
 
 def _program(command: list[str], variables: Mapping[str, str]) -> str:
@@ -414,7 +420,7 @@ def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[str]:
         message
         for job, step in steps
         for message in _expect(
-            f"{_cut(job)} : setup-uv version",
+            f"job {_shown(job)} : setup-uv version",
             _dig(step, "with", "version"),
             policy.tools["uv"],
         )
@@ -538,7 +544,7 @@ def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
         target
         for line in hook.lines
         for command in _commands(line)
-        for target in _make_targets(command[1:] if command[0] == "exec" else command)
+        for target in _make_targets(command)
     }
     findings = [] if hook.executable else ["le hook pre-commit n'est pas exécutable"]
     return findings + [
@@ -553,7 +559,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-01",
         "F-02",
         "requires-python aligné sur la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("project", "requires-python"),
             "requires-python",
@@ -565,7 +571,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-02",
         "F-02",
         "target-version de ruff aligné sur la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("tool", "ruff", "target-version"),
             "target-version",
@@ -576,7 +582,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-03",
         "F-02",
         "python_version de mypy aligné sur la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("tool", "mypy", "python_version"), "python_version", lambda p: p.python_min
         ),
@@ -585,7 +591,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-04",
         "F-03",
         "backend de build de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("build-system", "build-backend"),
             "build-backend",
@@ -595,29 +601,29 @@ RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
         "R-05",
         "F-03",
-        "un seul paquet sous src/, déclaré dans la wheel hatch",
-        _PY,
+        "un seul paquet sous src/, déclaré dans la wheel sous hatchling",
+        _NEEDS_PYPROJECT,
         _r05_src_layout,
     ),
     RuleSpec(
         "R-06",
         "F-03",
         "outils de dev dans dependency-groups.dev, jamais dans un extra",
-        _PY,
+        _NEEDS_PYPROJECT,
         _r06_dev_tools_in_groups,
     ),
     RuleSpec(
         "R-07",
         "F-03",
         "ruff épinglé == à la version de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _pin_check("ruff"),
     ),
     RuleSpec(
         "R-08",
         "F-04",
         "mypy épinglé == à la version de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _pin_check("mypy"),
     ),
     RuleSpec(
@@ -674,7 +680,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-15",
         "F-08",
         "sélection ruff de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("tool", "ruff", "lint", "select"),
             "lint.select",
@@ -685,14 +691,14 @@ RULES: tuple[RuleSpec, ...] = (
         "R-16",
         "F-08",
         "longueur de ligne ruff, E501 jamais ignorée",
-        _PY,
+        _NEEDS_PYPROJECT,
         _r16_line_length,
     ),
     RuleSpec(
         "R-17",
         "F-08",
         "convention pydocstyle de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _key_check(
             ("tool", "ruff", "lint", "pydocstyle", "convention"),
             "lint.pydocstyle.convention",
@@ -703,14 +709,14 @@ RULES: tuple[RuleSpec, ...] = (
         "R-18",
         "F-08",
         "mypy strict, sans contournement sur une lib maison",
-        _PY,
+        _NEEDS_PYPROJECT,
         _r18_mypy_strict,
     ),
     RuleSpec(
         "R-19",
         "F-08",
         "couverture de branches et seuil de la base commune",
-        _PY,
+        _NEEDS_PYPROJECT,
         _r19_coverage,
     ),
     RuleSpec(
