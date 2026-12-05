@@ -131,7 +131,12 @@ def test_load_descriptor_absent_rend_none_avec_message(tmp_path: Path) -> None:
 def test_load_descriptor_refuse_contenu_qui_n_est_pas_un_objet_json(
     tmp_path: Path, contenu: bytes
 ) -> None:
-    (tmp_path / f"{SCRIPT}.json").write_bytes(contenu)
+    fichier = tmp_path / f"{SCRIPT}.json"
+    fichier.write_bytes(contenu)
+    # Mode explicite : avec un umask 002 (groupe privé), write_bytes crée un
+    # 0660, refusé avant la lecture du JSON, et la branche testée n'est jamais
+    # atteinte (le test passerait à vide).
+    fichier.chmod(0o644)
     recorder = Recorder()
 
     assert load_descriptor(_ctx(tmp_path, recorder)) is None
