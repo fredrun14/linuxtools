@@ -98,6 +98,7 @@ pip install -e .
 pip install -e ".[validation]"   # validation Pydantic
 pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
+pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
 
@@ -3844,6 +3845,51 @@ linuxtools), ÉCHEC (contrôle ou commande en erreur, montée annulée), PUSH
   est un ÉCHEC.
 
 Un vert local ne garantit pas la CI du consommateur : la CI Forgejo reste juge.
+
+### Contrôler la conformité des projets (`check-conformity`)
+
+Autre sous-commande de `linuxtools.devtools` (outil de mainteneur, hors API publique,
+lecture seule) : compare les projets de `~/PycharmProjects` à la base commune décrite
+par une politique TOML (règles R-00 à R-23 : `pyproject.toml`, `ci.yml`, Makefile,
+hook, `py.typed`…). R-00 signale un fichier de projet absent ou illisible.
+
+```bash
+# Tous les projets de la politique
+make check-conformity
+
+# Un seul projet
+make check-conformity ARGS="--only claudetools"
+
+# Équivalent sans make
+uv run python -m linuxtools.devtools check-conformity --policy base-commune.toml
+```
+
+| Option | Rôle |
+|---|---|
+| `--root DIR` | Dossier des dépôts (défaut `~/PycharmProjects`) |
+| `--policy FICHIER` | Politique (défaut `<root>/python-base/base-commune.toml`) |
+| `--only NOM` / `--exclude NOM` | Sélection répétable, mutuellement exclusives |
+
+Le nom du dépôt de la politique par défaut (`python-base`) est **provisoire** : tant
+qu'il n'est pas arrêté, passer `--policy`.
+
+**Politique** (`schema = 1`, schéma fermé : toute clé inconnue, manquante ou mal typée
+est refusée) : tables `python`, `outils` (`ruff`, `mypy`, `uv`, versions `X.Y.Z`),
+`build`, `ruff`, `couverture`, `ci`, `makefile`, `maison` et liste `[[projet]]` (périmètre
+contrôlé). Un projet peut porter des `[[projet.derogation]]` (`regle` = `R-NN`, `motif`
+non vide, sans doublon) : l'écart est alors écarté du verdict mais listé avec son motif.
+
+**Sortie** : le tableau Markdown `| Projet | Règle | Écart |` (suivi des règles non
+évaluées, des dérogations appliquées et d'une ligne de bilan) va sur stdout ; le
+journal va sur stderr. **Codes de sortie** : 0 aucun écart, 1 au moins un écart,
+2 usage, politique invalide ou extra absent (alors rien sur stdout).
+
+**Extra `conformity`** : la lecture des `ci.yml` exige PyYAML, absent par défaut ; sans
+lui la commande sort en 2 plutôt que de rendre un faux vert.
+
+```bash
+pip install -e ".[conformity]"   # avec uv : uv sync --extra conformity
+```
 
 ### Développement Local
 

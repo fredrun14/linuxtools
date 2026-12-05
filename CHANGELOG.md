@@ -2,6 +2,43 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(devtools): sous-commande `check-conformity` de `linuxtools.devtools` (outil de
+  mainteneur, hors API publique) : contrôle en lecture seule la conformité des projets
+  à la base commune décrite par la politique `base-commune.toml` (schéma fermé,
+  dérogations motivées par projet) et rend un tableau Markdown `Projet | Règle | Écart`
+  sur stdout, règles non évaluées et dérogations appliquées comprises ; journal sur
+  stderr. Sortie 0 (aucun écart), 1 (au moins un écart), 2 (usage, politique invalide
+  ou extra absent, sans rapport sur stdout). Options `--root`, `--policy`,
+  `--only` / `--exclude` ; cible `make check-conformity` (T2, T3, T8, T10, T11).
+- feat(devtools): règles R-00 (fichier de projet absent ou illisible) et R-01 à R-23 :
+  `pyproject.toml`, backend de build, épinglage de ruff et mypy, `ci.yml`, `py.typed`,
+  ruff, mypy strict, couverture, bandit, cibles du Makefile, hook `pre-commit`, dépôt
+  git (T4 à T7, T9).
+- build(devtools): extra optionnel `conformity` (PyYAML, lecture des `ci.yml`), importé
+  à l'exécution seulement ; `types-PyYAML` dans le groupe `dev` (T1).
+- fix(devtools): le nom du dépôt de la politique par défaut (`python-base`) est
+  provisoire, à confirmer.
+
+### Corrigé
+
+- fix(devtools): `ARGS` et `TAG` de `make bump-consumers` et `make check-conformity`
+  ne sont plus développés par make (une valeur `$(shell …)` ne s'exécute plus) : le
+  Makefile les retire de l'environnement et n'exporte que leur texte brut (T17).
+- fix(devtools): lecture des fichiers de la politique et des projets durcie : lecteur
+  sûr unique, `read_project` ne lève plus pour un fichier de projet, dossiers traversés
+  en `O_PATH`, `.git` illisible non évaluable, liens de `src` non suivis (T12, T13,
+  T21).
+- fix(devtools): politique plus stricte : dérogation en double, schéma non strict ou
+  trop imbriqué refusés ; R-05 réservé à hatchling et vérifié quel que soit le backend ;
+  sélection `--only` / `--exclude` partagée avec `bump-consumers` (T18, T21, T22).
+- fix(devtools): R-12, R-13 et R-20 reconnaissent le programme réellement lancé
+  (variables de make résolues, séparateurs et options de uv), R-18 les modules de lib
+  maison ; citations bornées et suivi de make mémorisé (T14, T15, T20, T22).
+- fix(devtools): le journal du contrôle part sur stderr, stdout est réduit au tableau
+  (T16).
+
 ## [3.3.0] - 2026-11-28
 
 ### Ajouté
