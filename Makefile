@@ -1,6 +1,6 @@
 # Makefile pour linuxtools
 
-.PHONY: format-check help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers
+.PHONY: format-check help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity
 
 # Cible par défaut
 help:
@@ -20,6 +20,7 @@ help:
 	@echo "  make hooks          Activer les hooks Git versionnés (.githooks) et l'ignore-revs de blame"
 	@echo "  make all            Lint + tests + build"
 	@echo "  make bump-consumers TAG=vX.Y.Z [ARGS=...]  Monter le pin des consommateurs"
+	@echo "  make check-conformity [ARGS=...]  Contrôler la conformité des projets à la base commune"
 
 # Installation
 # `--all-extras` est obligatoire : uv sync est « exact » et désinstallerait
@@ -98,6 +99,11 @@ bump-consumers: export ARGS := $(ARGS)
 bump-consumers:
 	@test -n "$$TAG" || { echo "Usage: make bump-consumers TAG=vX.Y.Z [ARGS=...]"; exit 2; }
 	@set -f; uv run python -m linuxtools.devtools bump-consumers "$$TAG" $$ARGS
+
+# ARGS passe par l'environnement : le shell ne l'interprète jamais comme du code.
+check-conformity: export ARGS := $(ARGS)
+check-conformity:
+	@set -f; uv run python -m linuxtools.devtools check-conformity $$ARGS
 
 # Tout lancer
 all: lint test build

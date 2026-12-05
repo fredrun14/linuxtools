@@ -14,14 +14,16 @@ from linuxtools.devtools.bumper import _tag_tuple
 _SCRIPT = """
 import importlib, sys
 sys.modules["webapitools"] = None
+sys.modules["yaml"] = None
 for nom in ("bumper", "changelog", "cli", "discovery", "lockfile",
-            "manifest", "report", "__main__"):
+            "manifest", "report", "policy", "snapshot", "rules", "conformity",
+            "__main__"):
     importlib.import_module("linuxtools.devtools." + nom)
 """
 
 
 def test_devtools_importable_sans_extra_network() -> None:
-    """Tous les modules devtools s'importent sans `webapitools`."""
+    """Tous les modules devtools s'importent sans `webapitools` ni `yaml`."""
     # args fixes, sans entrée externe
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", _SCRIPT],
