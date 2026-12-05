@@ -168,7 +168,36 @@ def test_read_project_makefile_cibles_et_recettes(tmp_path: Path) -> None:
             {
                 "lint": ("ruff check", "@mypy src"),
                 "test": ("pytest", "coverage"),
-            }
+            },
+            {"VAR": "x"},
+        )
+    )
+
+
+def test_read_project_makefile_variables_affectations_simples(
+    tmp_path: Path,
+) -> None:
+    """``=``, ``:=``, ``?=`` sont lus ; ``+=``, ``export`` et recettes non."""
+    _ecrire(
+        tmp_path,
+        "Makefile",
+        "UV_RUN = uv run  # lance dans l'env\n"
+        "MYPY:=$(UV_RUN) mypy\n"
+        "PYTHON ?= python3\n"
+        "PYTHON ?= python2\n"
+        "FLAGS += -v\n"
+        "export SECRET = x\n"
+        "TROP_LONG = " + "x" * 201 + "\n"
+        "lint:\n"
+        "\tFOO = ignoré\n",
+    )
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.makefile == Loaded(
+        MakefileData(
+            {"lint": ("FOO = ignoré",)},
+            {"UV_RUN": "uv run", "MYPY": "$(UV_RUN) mypy", "PYTHON": "python3"},
         )
     )
 

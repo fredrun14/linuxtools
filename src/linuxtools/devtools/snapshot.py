@@ -12,12 +12,15 @@ import os
 import re
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
 
 _MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
+# Affectation simple : ``NOM = v``, ``NOM := v`` ou ``NOM ?= v`` (pas ``+=``)
+_MAKE_VARIABLE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*(\?=|:=|=)\s*([^#]*)")
+_MAX_VARIABLE = 200  # au-delà, la valeur est ignorée (borne l'expansion des règles)
 
 
 class MissingExtraError(Exception):
@@ -48,9 +51,10 @@ FileState = Loaded | Absent | Unreadable
 
 @dataclass(frozen=True)
 class MakefileData:
-    """Cibles d'un Makefile et leurs recettes (commentaires retirés)."""
+    """Cibles d'un Makefile, leurs recettes (commentaires retirés) et ses variables."""
 
     recipes: dict[str, tuple[str, ...]]
+    variables: dict[str, str] = field(default_factory=dict)  # NOM = valeur
 
 
 @dataclass(frozen=True)
@@ -119,8 +123,9 @@ def _parse_yaml(text: str) -> FileState:
 
 
 def _parse_makefile(text: str) -> FileState:
-    """Extrait les cibles d'un Makefile et leurs recettes sans commentaires."""
+    """Extrait cibles, recettes (sans commentaires) et variables d'un Makefile."""
     recipes: dict[str, list[str]] = {}
+    variables: dict[str, str] = {}
     current: str | None = None
     for line in text.splitlines():
         if line.startswith("\t"):
@@ -134,7 +139,16 @@ def _parse_makefile(text: str) -> FileState:
         current = match.group(1) if match else None
         if current is not None:
             recipes.setdefault(current, [])
-    return Loaded(MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}))
+        elif assignment := _MAKE_VARIABLE_RE.match(line):
+            name, operator, value = assignment.groups()
+            value = value.strip()
+            if len(value) <= _MAX_VARIABLE and (
+                operator != "?=" or name not in variables
+            ):
+                variables[name] = value
+    return Loaded(
+        MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}, variables)
+    )
 
 
 def _scan_project_tree(path: Path) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:

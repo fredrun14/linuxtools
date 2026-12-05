@@ -344,12 +344,14 @@ def _job(*steps: object, **extra: object) -> dict[str, object]:
 
 
 def _ci(
-    jobs: object, makefile: Mapping[str, tuple[str, ...]] | None = None
+    jobs: object,
+    makefile: Mapping[str, tuple[str, ...]] | None = None,
+    variables: Mapping[str, str] | None = None,
 ) -> ProjectFiles:
     """Projet dont le ``ci.yml`` et le Makefile (vide par défaut) sont chargés."""
     return _project(
         ci=Loaded({"jobs": jobs}),
-        makefile=Loaded(MakefileData(dict(makefile or {}))),
+        makefile=Loaded(MakefileData(dict(makefile or {}), dict(variables or {}))),
     )
 
 
@@ -1061,6 +1063,63 @@ def test_regle_d_outil_ignore_un_outil_seulement_cite(
     files = _ci({"job": _job(_step(run))})
 
     assert _ecarts(rule, files) == [Ecart(rule, f"aucune étape du CI ne lance {tool}")]
+
+
+@pytest.mark.parametrize(
+    ("rule", "run", "variables"),
+    [
+        ("R-13", "$(UV_RUN) mypy src", {"UV_RUN": "uv run"}),
+        ("R-13", "${UV_RUN} mypy src", {"UV_RUN": "uv run"}),
+        ("R-13", "$(MYPY) src", {"MYPY": "uv run mypy"}),
+        ("R-13", "$(CHECK) src", {"CHECK": "$(UV_RUN) mypy", "UV_RUN": "uv run"}),
+        ("R-13", "uv run --group dev mypy src", {}),
+        ("R-13", "uv run --python 3.12 --frozen mypy src", {}),
+        ("R-13", "MYPY_CACHE_DIR=x mypy src", {}),
+        ("R-12", "uv export | uvx pip-audit", {}),
+        ("R-12", "uv run --with pip-audit==2.7 pip-audit", {}),
+        ("R-12", "uvx --from pip-audit pip-audit", {}),
+        ("R-12", "echo début ; pip-audit", {}),
+    ],
+)
+def test_programme_lance_resout_variables_options_et_separateurs(
+    rule: str, run: str, variables: dict[str, str]
+) -> None:
+    files = _ci({"job": _job(_step(run))}, variables=variables)
+
+    assert not any(
+        "aucune étape du CI ne lance" in ecart.message for ecart in _ecarts(rule, files)
+    )
+
+
+@pytest.mark.parametrize(
+    ("run", "variables"),
+    [
+        ("$(INCONNUE) mypy src", {}),
+        ("$(MYPY) src", {"MYPY": "$(MYPY)"}),  # boucle : jamais résolue
+        ("uv run --group mypy src", {}),  # la valeur de l'option n'est pas le programme
+        (
+            "$(A) src",
+            {"A": "$(B)", "B": "$(C)", "C": "$(D)", "D": "mypy"},
+        ),  # trop profond
+        ("$(A) src", {"A": "$(B)" * 500, "B": "x" * 200}),  # explosion : coupée
+    ],
+)
+def test_programme_lance_variable_inconnue_ou_trop_profonde_est_non_reconnue(
+    run: str, variables: dict[str, str]
+) -> None:
+    files = _ci({"job": _job(_step(run))}, variables=variables)
+
+    assert _ecarts("R-13", files) == [Ecart("R-13", "aucune étape du CI ne lance mypy")]
+
+
+def test_r13_suit_make_avec_variable_dans_la_recette() -> None:
+    files = _ci(
+        {"lint": _job(_step("make lint"))},
+        {"lint": ("@$(UV_RUN) mypy src",)},
+        {"UV_RUN": "uv run"},
+    )
+
+    assert _ecarts("R-13", files) == []
 
 
 def test_r18_ecart_override_sur_un_module_de_la_lib_maison() -> None:

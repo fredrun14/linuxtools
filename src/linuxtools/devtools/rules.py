@@ -33,6 +33,23 @@ _MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
 _MAKE_WORDS = ("make", "$(MAKE)")
 # Préfixes qui lancent le programme suivant (``uv tool install`` n'en est pas un)
 _WRAPPERS = (["uv", "tool", "run"], ["uv", "run"], ["uvx"], ["exec"])
+# Options de uv qui prennent une valeur : la valeur n'est pas le programme lancé
+_UV_VALUE_OPTIONS = frozenset(
+    {
+        "--group",
+        "--with",
+        "--with-requirements",
+        "--extra",
+        "--python",
+        "--project",
+        "--from",
+        "-p",
+    }
+)
+_MAKE_VARIABLE_USE_RE = re.compile(r"\$[({]([A-Za-z_][A-Za-z0-9_.-]*)[)}]")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # ``VAR=valeur`` en tête
+_VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
+_MAX_COMMAND = 2000  # une commande plus longue après résolution n'est pas reconnue
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _PY = ("pyproject",)
@@ -251,12 +268,12 @@ def _run_lines(step: Mapping[str, object]) -> list[str]:
 
 
 def _commands(line: str) -> list[list[str]]:
-    """Découpe une ligne en commandes (``&&``, ``||``, ``;``) puis en jetons.
+    """Découpe une ligne en commandes (``&&``, ``||``, ``|``, ``;``) puis en jetons.
 
     Aucune interprétation shell : ``str.split`` seulement. Le préfixe ``@``,
     ``-`` ou ``+`` d'une ligne de recette Makefile est toléré en tête.
     """
-    parts = line.replace("&&", ";").replace("||", ";").split(";")
+    parts = re.split(r"&&|\|\||\||;", line)
     commands = []
     for part in parts:
         tokens = part.split()
@@ -273,10 +290,10 @@ def _make_targets(command: list[str]) -> list[str]:
     return [tok for tok in command[1:] if not tok.startswith("-") and "=" not in tok]
 
 
-def _recipes(state: object) -> dict[str, tuple[str, ...]]:
-    """Recettes du Makefile chargé, ``{}`` sinon."""
+def _makefile(state: object) -> MakefileData:
+    """Données du Makefile chargé, un Makefile vide sinon."""
     data = _loaded(state)
-    return data.recipes if isinstance(data, MakefileData) else {}
+    return data if isinstance(data, MakefileData) else MakefileData({})
 
 
 def _expand(
@@ -310,7 +327,7 @@ def _expand(
 
 def _launches(files: ProjectFiles) -> list[_Launch]:
     """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
-    recipes = _recipes(files.makefile)
+    recipes = _makefile(files.makefile).recipes
     expanded: set[tuple[str, bool, int]] = set()
     launches: list[_Launch] = []
     for _name, job, step in _iter_steps(_loaded(files.ci)):
@@ -322,29 +339,60 @@ def _launches(files: ProjectFiles) -> list[_Launch]:
     return launches
 
 
-def _program(command: list[str]) -> str:
-    """Programme lancé par une commande, sans chemin ni ``@version``.
+def _resolve_variables(text: str, variables: Mapping[str, str]) -> str:
+    """Remplace ``$(NOM)`` et ``${NOM}`` par leur valeur (``variables`` du Makefile).
 
-    Les préfixes de ``_WRAPPERS`` et leurs options sont sautés ;
-    ``python -m outil`` désigne ``outil``.
+    La résolution s'arrête à ``_VARIABLE_DEPTH`` niveaux ; une variable inconnue
+    reste telle quelle. Un texte devenu trop long est abandonné (``""``).
+    Aucune commande n'est exécutée.
     """
-    words = command
+    for _level in range(_VARIABLE_DEPTH):
+        if "$" not in text:
+            break
+        if len(text) > _MAX_COMMAND:
+            return ""
+        text = _MAKE_VARIABLE_USE_RE.sub(lambda m: variables.get(m[1], m[0]), text)
+    return text
+
+
+def _skip_options(words: list[str]) -> list[str]:
+    """``words`` sans les options de tête, valeur comprise pour celles de uv."""
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in _UV_VALUE_OPTIONS else 1
+    return words[index:]
+
+
+def _launched(words: list[str]) -> str:
+    """Programme lancé par ces mots, sans chemin ni ``@version``."""
+    words = list(dropwhile(_ASSIGNMENT_RE.match, words))
     for prefix in _WRAPPERS:
         if words[: len(prefix)] == prefix:
-            rest = words[len(prefix) :]
-            words = list(dropwhile(lambda word: word.startswith("-"), rest))
-            return _program(words) if words else ""
-    if words[:2] in (["python", "-m"], ["python3", "-m"]) and len(words) > 2:  # noqa: PLR2004
+            return _launched(_skip_options(words[len(prefix) :]))
+    if words[:2] in (["python", "-m"], ["python3", "-m"]):
         words = words[2:]
-    return words[0].rsplit("/", 1)[-1].split("@")[0]
+    return words[0].rsplit("/", 1)[-1].split("@")[0] if words else ""
+
+
+def _program(command: list[str], variables: Mapping[str, str]) -> str:
+    """Programme lancé par une commande (``""`` si non reconnu).
+
+    Les variables de make sont résolues, les ``VAR=valeur`` de tête ignorés, les
+    préfixes de ``_WRAPPERS`` et leurs options sautés ; ``python -m outil``
+    désigne ``outil``.
+    """
+    return _launched(_resolve_variables(" ".join(command), variables).split())
 
 
 def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
     """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
+        variables = _makefile(files.makefile).variables
         launches = [
-            launch for launch in _launches(files) if _program(launch[0]) == tool
+            launch
+            for launch in _launches(files)
+            if _program(launch[0], variables) == tool
         ]
         if not launches:
             return [f"aucune étape du CI ne lance {tool}"]
@@ -383,7 +431,9 @@ def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[str]:
             for line in _run_lines(step)
         ],
         "Makefile": [
-            line for lines in _recipes(files.makefile).values() for line in lines
+            line
+            for lines in _makefile(files.makefile).recipes.values()
+            for line in lines
         ],
         "pre-commit": list(hook.lines) if isinstance(hook, HookData) else [],
     }
@@ -469,7 +519,7 @@ def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[str]:
     return _missing(
         "cibles Makefile manquantes",
         policy.makefile_targets,
-        _recipes(files.makefile),
+        _makefile(files.makefile).recipes,
     )
 
 
