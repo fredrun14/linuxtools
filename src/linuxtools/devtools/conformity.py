@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from linuxtools.devtools.discovery import validate_selection
 from linuxtools.devtools.policy import Derogation, Policy, PolicyError
 from linuxtools.devtools.rules import RULES, Ecart, RuleSpec
 from linuxtools.devtools.snapshot import (
@@ -41,12 +42,7 @@ def _validate_selection(
         ValueError: ``only`` et ``exclude`` ensemble, ou nom inconnu.
         PolicyError: dérogation à une règle inconnue.
     """
-    if only and exclude:
-        raise ValueError("--only et --exclude sont mutuellement exclusifs")
-    names = {entry.name for entry in policy.projects}
-    for name in (*only, *exclude):
-        if name not in names:
-            raise ValueError(f"projet inconnu : {name}")
+    validate_selection({entry.name for entry in policy.projects}, only, exclude)
     known = {"R-00"} | {rule.id for rule in rules}
     for entry in policy.projects:
         for derogation in entry.derogations:

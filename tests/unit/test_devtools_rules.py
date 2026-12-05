@@ -149,7 +149,10 @@ def test_regles_a_cle_unique_conforme_ou_ecart(
 def _wheel(*packages: str) -> dict[str, object]:
     """``pyproject`` minimal portant ``tool.hatch.build.targets.wheel.packages``."""
     wheel = {"packages": list(packages)}
-    return {"tool": {"hatch": {"build": {"targets": {"wheel": wheel}}}}}
+    return {
+        "build-system": {"build-backend": "hatchling.build"},
+        "tool": {"hatch": {"build": {"targets": {"wheel": wheel}}}},
+    }
 
 
 def test_r05_ecart_sans_src() -> None:
@@ -177,11 +180,19 @@ def test_r05_ecart_packages_incorrect() -> None:
 
 
 def test_r05_ecart_packages_absent() -> None:
-    files = _project(Loaded({}), src_packages=("demo",))
+    pyproject = {"build-system": {"build-backend": "hatchling.build"}}
+    files = _project(Loaded(pyproject), src_packages=("demo",))
 
     assert _ecarts("R-05", files) == [
         Ecart("R-05", "packages absent, attendu ['src/demo']")
     ]
+
+
+def test_r05_ne_s_evalue_pas_hors_hatchling() -> None:
+    pyproject = {"build-system": {"build-backend": "setuptools.build_meta"}}
+    files = _project(Loaded(pyproject), src_packages=("a", "b"))
+
+    assert _ecarts("R-05", files) == []
 
 
 def test_r05_conforme() -> None:

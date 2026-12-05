@@ -183,6 +183,16 @@ def test_check_projects_only_et_exclude_exclusifs(tmp_path: Path) -> None:
         )
 
 
+def test_check_projects_liste_tous_les_projets_inconnus(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="projet inconnu : ghost, zombie"):
+        check_projects(
+            tmp_path,
+            _policy(ProjectEntry("demo")),
+            only=["zombie", "ghost"],
+            logger=_MemoryLogger(),
+        )
+
+
 @pytest.mark.parametrize(
     ("only", "exclude"), [(["ghost"], []), ([], ["ghost"])], ids=["only", "exclude"]
 )

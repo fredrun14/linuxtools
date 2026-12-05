@@ -178,7 +178,12 @@ def _project(raw: object) -> ProjectEntry:
     derogations = raw.get("derogation", [])
     if not isinstance(derogations, list):
         raise PolicyError("[[projet.derogation]] doit être une liste de tables")
-    return ProjectEntry(name, tuple(_derogation(item) for item in derogations))
+    waivers = tuple(_derogation(item) for item in derogations)
+    rules = [waiver.rule for waiver in waivers]
+    for rule in rules:
+        if rules.count(rule) > 1:
+            raise PolicyError(f"dérogation en double : {rule} ({name})")
+    return ProjectEntry(name, waivers)
 
 
 def _projects(data: Mapping[str, object]) -> tuple[ProjectEntry, ...]:
@@ -206,13 +211,13 @@ def load_policy(path: Path) -> Policy:
     Raises:
         PolicyError: Fichier absent, illisible, TOML invalide, ``schema``
             différent de 1, clé manquante, inconnue ou de mauvais type,
-            nom de projet refusé, projet en double, dérogation sans motif
-            ou à identifiant invalide.
+            nom de projet refusé, projet en double, dérogation sans motif,
+            à identifiant invalide ou en double.
     """
     data = _read_toml(path)
     _check_keys(data, _TOP_KEYS, "racine")
     schema = data["schema"]
-    if isinstance(schema, bool) or schema != 1:
+    if type(schema) is not int or schema != 1:  # ni 1.0 ni True
         raise PolicyError("schema doit valoir 1")
     python = _table(data, "python", frozenset({"min"}), "python")
     python_min = _text(python, "min", "python")

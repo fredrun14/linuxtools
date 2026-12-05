@@ -154,6 +154,8 @@ def test_load_policy_refuse_une_cle_manquante(
         ('ruff = "0.17.6"', "ruff = 17"),
         ('backend = "hatchling.build"', "backend = 3"),
         ("schema = 1", 'schema = "1"'),
+        ("schema = 1", "schema = 1.0"),
+        ("schema = 1", "schema = true"),
     ],
 )
 def test_load_policy_refuse_un_type_faux(
@@ -172,6 +174,17 @@ def test_load_policy_refuse_un_projet_en_double(tmp_path: Path) -> None:
     contenu = _BASE + '\n[[projet]]\nnom = "linuxtools"\n'
 
     with pytest.raises(PolicyError, match="double"):
+        load_policy(_ecrire(tmp_path, contenu))
+
+
+def test_load_policy_refuse_deux_derogations_a_la_meme_regle(tmp_path: Path) -> None:
+    contenu = _BASE.replace(
+        '[[projet]]\nnom = "linuxtools"',
+        '[[projet.derogation]]\nregle = "R-22"\nmotif = "autre motif"\n\n'
+        '[[projet]]\nnom = "linuxtools"',
+    )
+
+    with pytest.raises(PolicyError, match="dérogation en double : R-22"):
         load_policy(_ecrire(tmp_path, contenu))
 
 

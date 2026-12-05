@@ -158,7 +158,13 @@ def _key_check(
 
 
 def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[str]:
-    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch."""
+    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch.
+
+    Sans objet hors hatchling : R-04 signale déjà un autre backend.
+    """
+    backend = _dig(_loaded(files.pyproject), "build-system", "build-backend")
+    if backend != "hatchling.build":
+        return []
     packages = files.src_packages
     if len(packages) != 1:
         found = _cut(", ".join(packages)) or "aucun"
