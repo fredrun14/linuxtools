@@ -4,6 +4,7 @@ Le seam est la table publique ``RULES`` : chaque test retrouve la règle par son
 identifiant. Les projets sont construits en mémoire, sans système de fichiers.
 """
 
+import time
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
@@ -830,6 +831,7 @@ def test_r19_ecart_si_coverage_absente() -> None:
 _CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook")
 _LONG = "x" * 500
 _MAX_MESSAGE = 200
+_MAX_SHOWN_TEST = 61  # plafond de citation d'une valeur lue (60) + 1
 
 
 def _avec(files: ProjectFiles, champs: Mapping[str, FileState]) -> ProjectFiles:
@@ -960,13 +962,41 @@ def test_rules_contrat_pur_et_sans_exception(spec: RuleSpec) -> None:
 
 
 @pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)
-def test_rules_aucun_ecart_ne_cite_de_contenu_de_fichier_hors_valeur_lue(
+def test_rules_aucun_ecart_ne_recopie_une_valeur_longue_du_projet(
     spec: RuleSpec,
 ) -> None:
-    for files in _projets_degeneres() + _projets_a_valeurs_longues():
+    """Une valeur lue de 500 caractères n'est jamais citée au-delà de 60."""
+    for files in _projets_a_valeurs_longues():
         for ecart in spec.evaluate(files, _policy()) or []:
-            assert ecart.rule == spec.id
-            assert 0 < len(ecart.message) <= _MAX_MESSAGE, ecart
+            assert _LONG[:_MAX_SHOWN_TEST] not in ecart.message, ecart
+
+
+def test_r01_valeur_en_bombe_d_alias_est_citee_sans_etre_developpee() -> None:
+    """10 niveaux d'alias YAML (9 renvois chacun) : citation bornée et rapide."""
+    bombe: object = ["x"]
+    for _niveau in range(10):
+        bombe = [bombe] * 9  # alias YAML : le même objet référencé 9 fois
+    files = _project(Loaded({"project": {"requires-python": bombe}}))
+
+    debut = time.perf_counter()
+    ecarts = _ecarts("R-01", files)
+
+    assert time.perf_counter() - debut < 2  # marge large : repr() complet = heures
+    assert len(ecarts) == 1
+    assert len(ecarts[0].message) <= _MAX_MESSAGE
+
+
+def test_r13_makefile_de_20_ko_de_cibles_croisees_est_suivi_en_temps_borne() -> None:
+    """4 cibles de 500 lignes qui s'appellent : chacune n'est développée qu'une fois."""
+    appels = tuple(f"make t{n}" for n in range(4)) * 125
+    recipes = {f"t{n}": appels for n in range(3)} | {"t3": (*appels, "mypy src")}
+    files = _ci({"lint": _job(_step("make t0"))}, recipes)
+
+    debut = time.perf_counter()
+    ecarts = _ecarts("R-13", files)
+
+    assert time.perf_counter() - debut < 2  # marge large : sans mémo, plusieurs minutes
+    assert ecarts == []
 
 
 @pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)

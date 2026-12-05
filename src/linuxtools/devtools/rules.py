@@ -8,6 +8,7 @@ fabrique les ``Ecart``. Ajouter une règle = une fonction + une entrée de ``RUL
 """
 
 import re
+import reprlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
@@ -20,6 +21,10 @@ from linuxtools.devtools.snapshot import (
 )
 
 _MAX_MESSAGE = 200  # plafond d'un message d'écart
+_BOUNDED_REPR = reprlib.Repr()  # repr() complet d'une bombe d'alias = heures
+_BOUNDED_REPR.maxlevel = 2
+_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = 3
+_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = 240  # ``_cut`` fait le reste
 _MAX_SHOWN = 60  # plafond de lecture d'une valeur citée dans un message
 _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -102,6 +107,16 @@ def _strings(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
+def _cut(text: str) -> str:
+    """``text`` tronqué à ``_MAX_SHOWN`` caractères."""
+    return text if len(text) <= _MAX_SHOWN else text[: _MAX_SHOWN - 1] + "…"
+
+
+def _shown(value: object) -> str:
+    """Représentation bornée d'une valeur lue (jamais ``repr()`` complet)."""
+    return _cut(_BOUNDED_REPR.repr(value))
+
+
 def _expect(label: str, value: object | None, expected: object) -> list[str]:
     """Écart si ``value`` diffère de ``expected`` (valeur lue et attendue citées).
 
@@ -109,10 +124,7 @@ def _expect(label: str, value: object | None, expected: object) -> list[str]:
     """
     if value == expected and type(value) is type(expected):
         return []
-    read = repr(value)
-    if len(read) > _MAX_SHOWN:  # plafond de lecture : ne pas copier une longue valeur
-        read = read[: _MAX_SHOWN - 1] + "…"
-    shown = "absent" if value is None else f"= {read}"
+    shown = "absent" if value is None else f"= {_shown(value)}"
     return [f"{label} {shown}, attendu {expected!r}"]
 
 
@@ -146,7 +158,7 @@ def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch."""
     packages = files.src_packages
     if len(packages) != 1:
-        found = ", ".join(packages) or "aucun"
+        found = _cut(", ".join(packages)) or "aucun"
         return [f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1"]
     keys = ("tool", "hatch", "build", "targets", "wheel", "packages")
     value = _dig(_loaded(files.pyproject), *keys)
@@ -164,7 +176,7 @@ def _r06_dev_tools_in_groups(files: ProjectFiles, _policy: Policy) -> list[str]:
     data = _loaded(files.pyproject)
     extras = _dig(data, "project", "optional-dependencies")
     findings = [
-        f"l'extra {name!r} contient l'outil de dev {tool!r}"
+        f"l'extra {_shown(name)} contient l'outil de dev {tool!r}"
         for name, requirements in sorted(
             extras.items() if isinstance(extras, Mapping) else ()
         )
@@ -198,7 +210,7 @@ def _pin_check(tool: str) -> Rule:
         wanted = f"attendu '{tool}=={expected}'"
         if not read:
             return [f"{tool} absent des dependency-groups, {wanted}"]
-        return [f"{tool} : exigence lue {', '.join(map(repr, read))}, {wanted}"]
+        return [f"{tool} : exigence lue {_cut(', '.join(map(repr, read)))}, {wanted}"]
 
     return check
 
@@ -263,9 +275,14 @@ def _expand(
     advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
     recipes: Mapping[str, tuple[str, ...]],
     depth: int,
-    seen: frozenset[str],
+    expanded: set[tuple[str, bool, int]],
 ) -> list[_Launch]:
-    """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``."""
+    """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``.
+
+    ``expanded`` mémorise les (cible, consultatif, profondeur restante) déjà
+    développés : une cible n'est développée qu'une fois, le coût reste linéaire
+    et les cycles s'arrêtent d'eux-mêmes.
+    """
     advisory = advisory or line.rstrip().endswith("|| true")
     launches: list[_Launch] = []
     for command in _commands(line):
@@ -273,25 +290,26 @@ def _expand(
         if depth == 0:
             continue
         for target in _make_targets(command):
-            if target in seen or target not in recipes:
+            key = (target, advisory, depth)
+            if key in expanded or target not in recipes:
                 continue
+            expanded.add(key)
             for recipe in recipes[target]:
-                launches += _expand(
-                    recipe, advisory, recipes, depth - 1, seen | {target}
-                )
+                launches += _expand(recipe, advisory, recipes, depth - 1, expanded)
     return launches
 
 
 def _launches(files: ProjectFiles) -> list[_Launch]:
     """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
     recipes = _recipes(files.makefile)
+    expanded: set[tuple[str, bool, int]] = set()
     launches: list[_Launch] = []
     for _name, job, step in _iter_steps(_loaded(files.ci)):
         flagged = any(
             owner.get("continue-on-error") in (True, "true") for owner in (job, step)
         )
         for line in _run_lines(step):
-            launches += _expand(line, flagged, recipes, _MAKE_DEPTH, frozenset())
+            launches += _expand(line, flagged, recipes, _MAKE_DEPTH, expanded)
     return launches
 
 
@@ -324,7 +342,7 @@ def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[str]:
         message
         for job, step in steps
         for message in _expect(
-            f"{job} : setup-uv version",
+            f"{_cut(job)} : setup-uv version",
             _dig(step, "with", "version"),
             policy.tools["uv"],
         )
@@ -350,7 +368,7 @@ def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[str]:
         match = _AT_VERSION_RE.search("\n".join(lines))
         if match:
             findings.append(
-                f"{match.group(0)!r} lu dans {name} : "
+                f"{_shown(match.group(0))} lu dans {name} : "
                 "outil à épingler dans dependency-groups"
             )
     return findings
@@ -386,7 +404,7 @@ def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[str]:
     overrides = _dig(mypy, "overrides")
     findings = _expect("mypy.strict", _dig(mypy, "strict"), True)  # noqa: FBT003
     findings += [
-        f"override ignore_missing_imports sur la lib maison {module!r}"
+        f"override ignore_missing_imports sur la lib maison {_shown(module)}"
         for override in (overrides if isinstance(overrides, list) else ())
         if _dig(override, "ignore_missing_imports") is True
         for module in _modules(override)
@@ -414,7 +432,7 @@ def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[str]:
 def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-14 : chaque paquet de ``src/`` livre ``py.typed`` (PEP 561)."""
     return [
-        f"py.typed absent du paquet {package!r}"
+        f"py.typed absent du paquet {_shown(package)}"
         for package in files.src_packages
         if package not in files.typed_packages
     ]
