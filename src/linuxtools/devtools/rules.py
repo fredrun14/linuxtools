@@ -11,6 +11,7 @@ import re
 import reprlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from itertools import dropwhile
 
 from linuxtools.devtools.policy import Policy
 from linuxtools.devtools.snapshot import (
@@ -30,6 +31,8 @@ _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extra
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
 _MAKE_WORDS = ("make", "$(MAKE)")
+# Préfixes qui lancent le programme suivant (``uv tool install`` n'en est pas un)
+_WRAPPERS = (["uv", "tool", "run"], ["uv", "run"], ["uvx"], ["exec"])
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _PY = ("pyproject",)
@@ -313,14 +316,29 @@ def _launches(files: ProjectFiles) -> list[_Launch]:
     return launches
 
 
+def _program(command: list[str]) -> str:
+    """Programme lancé par une commande, sans chemin ni ``@version``.
+
+    Les préfixes de ``_WRAPPERS`` et leurs options sont sautés ;
+    ``python -m outil`` désigne ``outil``.
+    """
+    words = command
+    for prefix in _WRAPPERS:
+        if words[: len(prefix)] == prefix:
+            rest = words[len(prefix) :]
+            words = list(dropwhile(lambda word: word.startswith("-"), rest))
+            return _program(words) if words else ""
+    if words[:2] in (["python", "-m"], ["python3", "-m"]) and len(words) > 2:  # noqa: PLR2004
+        words = words[2:]
+    return words[0].rsplit("/", 1)[-1].split("@")[0]
+
+
 def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
     """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
         launches = [
-            launch
-            for launch in _launches(files)
-            if any(tok == tool or tok.endswith(f"/{tool}") for tok in launch[0])
+            launch for launch in _launches(files) if _program(launch[0]) == tool
         ]
         if not launches:
             return [f"aucune étape du CI ne lance {tool}"]
@@ -408,7 +426,9 @@ def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[str]:
         for override in (overrides if isinstance(overrides, list) else ())
         if _dig(override, "ignore_missing_imports") is True
         for module in _modules(override)
-        if any(module in (lib, f"{lib}.*") for lib in policy.home_libs)
+        if any(
+            module == lib or module.startswith(f"{lib}.") for lib in policy.home_libs
+        )
     ]
     if _dig(mypy, "disallow_subclassing_any") is False:
         findings.append("mypy.disallow_subclassing_any = False interdit")

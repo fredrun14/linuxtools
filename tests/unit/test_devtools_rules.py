@@ -1016,3 +1016,54 @@ def test_ecart_borne_un_message_de_plus_de_200_caracteres() -> None:
 
     assert ecart.message == "é" * 199 + "…"
     assert Ecart("R-99", "é" * 200).message == "é" * 200
+
+
+@pytest.mark.parametrize(
+    ("rule", "run"),
+    [
+        ("R-20", "uvx bandit@1.9.4 -r src -ll"),
+        ("R-20", "uv tool run bandit -r src -ll"),
+        ("R-13", "python -m mypy src"),
+        ("R-13", "uv run --frozen mypy src"),
+        ("R-12", "exec pip-audit"),
+    ],
+)
+def test_regle_d_outil_reconnait_le_programme_lance(rule: str, run: str) -> None:
+    files = _ci({"job": _job(_step(run))})
+
+    assert not any(
+        "aucune étape du CI ne lance" in ecart.message for ecart in _ecarts(rule, files)
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "run", "tool"),
+    [
+        ("R-13", "uv tool install mypy", "mypy"),
+        ("R-12", "echo pip-audit", "pip-audit"),
+        ("R-20", "uv pip install bandit -ll", "bandit"),
+    ],
+)
+def test_regle_d_outil_ignore_un_outil_seulement_cite(
+    rule: str, run: str, tool: str
+) -> None:
+    files = _ci({"job": _job(_step(run))})
+
+    assert _ecarts(rule, files) == [Ecart(rule, f"aucune étape du CI ne lance {tool}")]
+
+
+def test_r18_ecart_override_sur_un_module_de_la_lib_maison() -> None:
+    overrides = [{"module": "linuxtools.logging", "ignore_missing_imports": True}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == [
+        Ecart(
+            "R-18",
+            "override ignore_missing_imports sur la lib maison 'linuxtools.logging'",
+        )
+    ]
+
+
+def test_r18_ignore_un_module_qui_a_seulement_le_meme_prefixe() -> None:
+    overrides = [{"module": "linuxtoolsx", "ignore_missing_imports": True}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == []
