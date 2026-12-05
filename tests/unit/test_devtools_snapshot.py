@@ -206,6 +206,46 @@ def test_read_project_makefile_variables_affectations_simples(
     )
 
 
+def test_read_project_makefile_recette_continuee_est_jointe(tmp_path: Path) -> None:
+    _ecrire(tmp_path, "Makefile", "lint:\n\tuv run mypy src \\\n\t  || true\n")
+
+    assert read_project(tmp_path).makefile == Loaded(
+        MakefileData({"lint": ("uv run mypy src || true",)})
+    )
+
+
+@pytest.mark.parametrize(
+    "ligne",
+    [
+        ".IGNORE:",
+        ".IGNORE: tc",
+        "MAKEFLAGS += -i",
+        "MAKEFLAGS := -sk",
+        "MAKEFLAGS=--keep-going",
+    ],
+)
+def test_read_project_makefile_qui_ignore_les_erreurs_est_signale(
+    tmp_path: Path, ligne: str
+) -> None:
+    _ecrire(tmp_path, "Makefile", f"{ligne}\ntc:\n\tmypy src\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert data.data.ignores_errors
+
+
+def test_read_project_makefile_makeflags_sans_i_ni_k_n_ignore_rien(
+    tmp_path: Path,
+) -> None:
+    _ecrire(tmp_path, "Makefile", "MAKEFLAGS += -j4 --no-print-directory\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert not data.data.ignores_errors
+
+
 def test_read_project_makefile_recette_sans_cible_est_ignoree(
     tmp_path: Path,
 ) -> None:

@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from linuxtools.devtools.policy import Policy
 from linuxtools.devtools.snapshot import (
+    IGNORES_ERRORS_RE,
     HookData,
     Loaded,
     MakefileData,
@@ -64,9 +65,12 @@ _VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
 _MAX_COMMAND = 2000  # une ligne plus longue (avant ou après résolution) est abandonnée
 _BUDGET_GAP = "budget d'analyse dépassé"
 _BUDGET = 200_000  # caractères résolus au plus par projet, tous lancements confondus
-# Fin de ligne qui masque l'échec : ``|| true``, ``||true``, ``|| :``, ``|| exit 0``,
-# ``; true``
-_IGNORED_FAILURE_RE = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)|;\s*true)\s*$")
+# Révision 6 : on énumère les formes reconnues comme BLOQUANTES (ou, pour R-12, comme
+# advisory) ; tout le reste est douteux, jamais un faux « conforme ».
+_SEPARATOR_RE = re.compile(r"[|;&]")  # hors ``&&`` : pipe, ``||``, ``;``, arrière-plan
+_ADVISORY_TAIL_RE = re.compile(r"\s\|\|\s+(?:true|:)$")  # seule fin advisory exacte
+_ADVISORY_LITERALS = ("true", "${{ true }}")  # seuls ``continue-on-error`` advisory
+_SET_PLUS_E_RE = re.compile(r"\bset\s+\+\w*e")
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _NEEDS_PYPROJECT = ("pyproject",)
@@ -77,7 +81,15 @@ class _Launch(NamedTuple):
 
     program: str  # programme reconnu, ``""`` sinon
     ll: bool  # l'option ``-ll`` figure parmi les jetons
-    advisory: bool  # lancé sans effet bloquant sur le CI
+    blocking: bool  # de forme reconnue comme bloquante
+    advisory: bool  # de forme reconnue comme advisory (R-12)
+
+
+class _Mode(NamedTuple):
+    """Effet d'un lancement sur le CI, hérité de son job, de son étape, de sa ligne."""
+
+    blocking: bool
+    advisory: bool
 
 
 @dataclass
@@ -87,7 +99,7 @@ class _Analysis:
     launches: list[_Launch] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)  # lignes abandonnées, budget
     spent: int = 0  # caractères résolus jusqu'ici
-    expanded: set[tuple[str, bool, int]] = field(default_factory=set)
+    expanded: set[tuple[str, _Mode, int]] = field(default_factory=set)
 
     @property
     def exhausted(self) -> bool:
@@ -332,34 +344,68 @@ def _makefile(state: object) -> MakefileData:
     return data if isinstance(data, MakefileData) else MakefileData({})
 
 
-def _is_advisory_line(line: str) -> bool:
-    """La ligne masque-t-elle l'échec (préfixe ``-`` de make, fin ``|| true``…) ?"""
-    prefix = line[: len(line) - len(line.lstrip("@-+"))]
-    return "-" in prefix or _IGNORED_FAILURE_RE.search(line) is not None
+def _owner_mode(lines: Iterable[str], *owners: Mapping[str, object]) -> _Mode:
+    """Mode d'un job/étape (``owners``) ou d'un hook (aucun) pour ses ``lines``.
 
-
-def _is_advisory_owner(owner: Mapping[str, object]) -> bool:
-    """``continue-on-error`` d'un job ou d'une étape : advisory sauf faux littéral.
-
-    Toute expression ``${{ }}`` (ou valeur inattendue) compte comme advisory : en
-    cas de doute, R-13 émet un écart plutôt qu'un faux conforme.
+    Bloquant : ni ``continue-on-error`` autre que faux littéral, ni ``if:``, ni
+    ``set +e``. Advisory : ``continue-on-error`` valant un des ``_ADVISORY_LITERALS``.
     """
-    if "continue-on-error" not in owner:
-        return False
-    value = owner["continue-on-error"]
-    return value is not False and value != "false"
+    coe = [owner.get("continue-on-error") for owner in owners]
+    blocking = (
+        all(value is None or value is False or value == "false" for value in coe)
+        and not any("if" in owner for owner in owners)
+        and not any(_SET_PLUS_E_RE.search(line) for line in lines)
+    )
+    advisory = any(
+        value is True or str(value).strip() in _ADVISORY_LITERALS for value in coe
+    )
+    return _Mode(blocking, advisory)
+
+
+def _is_simple(text: str) -> bool:
+    """``text`` est une commande ou une chaîne de ``&&``, sans autre séparateur."""
+    return _SEPARATOR_RE.search(text.replace("&&", "")) is None
+
+
+def _line_mode(line: str, outer: _Mode) -> _Mode:
+    """Mode d'une ligne : ``outer`` restreint par la forme de la ligne.
+
+    Le préfixe ``-`` de make, un antislash final ou un séparateur autre que ``&&``
+    ne sont pas une forme bloquante ; seul ``|| true``/``|| :`` après une chaîne
+    simple est une forme advisory.
+    """
+    prefix = line[: len(line) - len(line.lstrip("@-+"))]
+    tail = _ADVISORY_TAIL_RE.search(line)
+    return _Mode(
+        outer.blocking
+        and "-" not in prefix
+        and not line.endswith("\\")
+        and _is_simple(line),
+        outer.advisory
+        or (
+            tail is not None and "-" not in prefix and _is_simple(line[: tail.start()])
+        ),
+    )
+
+
+def _ignores_errors(command: list[str], makefile: MakefileData) -> bool:
+    """Un ``make`` lancé ainsi ignore-t-il l'échec (``-i``, ``-k``, ``.IGNORE``…) ?"""
+    return (
+        makefile.ignores_errors
+        or IGNORES_ERRORS_RE.search(" ".join(command)) is not None
+    )
 
 
 def _expand(
     line: str,
-    advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
+    mode: _Mode,
     makefile: MakefileData,
     depth: int,
     analysis: _Analysis,
 ) -> None:
     """Range dans ``analysis`` les lancements d'une ligne, ``make`` suivi à ``depth``.
 
-    ``analysis.expanded`` mémorise les (cible, consultatif, profondeur restante)
+    ``analysis.expanded`` mémorise les (cible, mode, profondeur restante)
     déjà développés : une cible n'est développée qu'une fois, le coût reste
     linéaire et les cycles s'arrêtent d'eux-mêmes. Une ligne au-delà de
     ``_MAX_COMMAND`` (brute ou résolue), ou le budget épuisé, devient un écart
@@ -369,23 +415,26 @@ def _expand(
         if _BUDGET_GAP not in analysis.gaps:
             analysis.gaps.append(_BUDGET_GAP)
         return
-    advisory = advisory or _is_advisory_line(line)
     resolved = _resolve_variables(line, makefile.variables)  # puis on découpe
     analysis.spent += len(resolved)
     if len(resolved) > _MAX_COMMAND:
         analysis.gaps.append(f"ligne de {len(resolved)} caractères non analysée")
         return
+    mode = _line_mode(resolved, mode)
     for command in _commands(resolved):
-        analysis.launches.append(_Launch(_program(command), "-ll" in command, advisory))
+        analysis.launches.append(_Launch(_program(command), "-ll" in command, *mode))
         if depth == 0:
             continue
+        inner = mode._replace(
+            blocking=mode.blocking and not _ignores_errors(command, makefile)
+        )
         for target in _make_targets(command):
-            key = (target, advisory, depth)
+            key = (target, inner, depth)
             if key in analysis.expanded or target not in makefile.recipes:
                 continue
             analysis.expanded.add(key)
             for recipe in makefile.recipes[target]:
-                _expand(recipe, advisory, makefile, depth - 1, analysis)
+                _expand(recipe, inner, makefile, depth - 1, analysis)
 
 
 def _analyse(files: ProjectFiles) -> _Analysis:
@@ -393,9 +442,10 @@ def _analyse(files: ProjectFiles) -> _Analysis:
     makefile = _makefile(files.makefile)
     analysis = _Analysis()
     for _name, job, step in _iter_steps(_loaded(files.ci)):
-        flagged = _is_advisory_owner(job) or _is_advisory_owner(step)
-        for line in _run_lines(step):
-            _expand(line, flagged, makefile, _MAKE_DEPTH, analysis)
+        lines = _run_lines(step)
+        outer = _owner_mode(lines, job, step)
+        for line in lines:
+            _expand(line, outer, makefile, _MAKE_DEPTH, analysis)
     return analysis
 
 
@@ -468,19 +518,27 @@ def _program(command: list[str]) -> str:
     return program[0].rsplit("/", 1)[-1].split("@")[0] if program else ""
 
 
-def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
+def _launch_check(
+    tool: str,
+    ok: Callable[[list[_Launch]], bool],
+    message: str,
+    *,
+    report_gaps: bool = False,
+) -> Rule:
     """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``.
 
-    Les écarts d'analyse (ligne abandonnée, budget) passent en tête : une ligne
-    non analysée peut cacher le lancement qui comptait.
+    Les écarts d'analyse (ligne abandonnée, budget) concernent tout le projet : une
+    seule règle (``report_gaps``, R-12) les émet, en tête, une ligne non analysée
+    pouvant cacher le lancement qui comptait.
     """
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
         analysis = _launches(files)
+        gaps = analysis.gaps if report_gaps else []
         launches = [item for item in analysis.launches if item.program == tool]
         if not launches:
-            return [*analysis.gaps, f"aucune étape du CI ne lance {tool}"]
-        return analysis.gaps if ok(launches) else [*analysis.gaps, message]
+            return [*gaps, f"aucune étape du CI ne lance {tool}"]
+        return gaps if ok(launches) else [*gaps, message]
 
     return check
 
@@ -614,19 +672,32 @@ def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[str]:
     return ["le dossier du projet n'est pas un dépôt git"]
 
 
+def _until_exit(lines: Iterable[str]) -> Iterator[str]:
+    """Lignes du hook jusqu'au premier ``exit`` inclus : la suite ne s'exécute pas."""
+    for line in lines:
+        yield line
+        if any(command[0] == "exit" for command in _commands(line)):
+            return
+
+
 def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-22 : hook exécutable qui lance ``make lint`` et ``make test``."""
     data = _loaded(files.hook)
     hook = data if isinstance(data, HookData) else HookData(False, ())  # noqa: FBT003
+    lines = list(_until_exit(hook.lines))
+    outer = _owner_mode(lines)
+    makefile = _makefile(files.makefile)
     launched = {
         target
-        for line in hook.lines
+        for line in lines
+        if _line_mode(line, outer).blocking
         for command in _commands(line)
+        if not _ignores_errors(command, makefile)
         for target in _make_targets(command)
     }
     findings = [] if hook.executable else ["le hook pre-commit n'est pas exécutable"]
     return findings + [
-        f"le hook ne lance pas 'make {target}'"
+        f"le hook ne lance pas 'make {target}' de façon bloquante"
         for target in _HOOK_TARGETS
         if target not in launched
     ]
@@ -733,7 +804,9 @@ RULES: tuple[RuleSpec, ...] = (
         _launch_check(
             "pip-audit",
             lambda launches: all(item.advisory for item in launches),
-            "pip-audit est bloquant, il doit être advisory",
+            "pip-audit n'est pas reconnu comme advisory "
+            "(continue-on-error: true ou || true seul)",
+            report_gaps=True,
         ),
     ),
     RuleSpec(
@@ -743,8 +816,9 @@ RULES: tuple[RuleSpec, ...] = (
         ("ci", "makefile"),
         _launch_check(
             "mypy",
-            lambda launches: not all(item.advisory for item in launches),
-            "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
+            lambda launches: any(item.blocking for item in launches),
+            "aucun lancement de mypy n'est de forme bloquante reconnue "
+            "(advisory ou forme douteuse)",
         ),
     ),
     RuleSpec(
@@ -818,7 +892,7 @@ RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
         "R-22",
         "F-08",
-        "hook pre-commit exécutable, lançant make lint et make test",
+        "hook pre-commit exécutable, lançant make lint et make test (bloquants)",
         ("hook",),
         _r22_hook,
     ),

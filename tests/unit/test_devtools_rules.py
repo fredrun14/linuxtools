@@ -381,7 +381,8 @@ def test_r13_ecart_si_continue_on_error_au_niveau_du_job() -> None:
     assert _ecarts("R-13", files) == [
         Ecart(
             "R-13",
-            "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
+            "aucun lancement de mypy n'est de forme bloquante reconnue "
+            "(advisory ou forme douteuse)",
         )
     ]
 
@@ -488,7 +489,11 @@ def test_r12_ecart_si_pip_audit_bloquant() -> None:
     files = _ci({"security": _job(_step("pip-audit"))})
 
     assert _ecarts("R-12", files) == [
-        Ecart("R-12", "pip-audit est bloquant, il doit être advisory")
+        Ecart(
+            "R-12",
+            "pip-audit n'est pas reconnu comme advisory "
+            "(continue-on-error: true ou || true seul)",
+        )
     ]
 
 
@@ -656,10 +661,10 @@ def test_r20_conforme_via_make() -> None:
     assert _ecarts("R-20", files) == []
 
 
-def test_r13_tolere_separateurs_en_trop_et_prefixe_arobase_isole() -> None:
+def test_r13_separateurs_en_trop_ne_sont_pas_une_forme_bloquante() -> None:
     files = _ci({"lint": _job(_step("echo a ;; @ mypy src ;"))})
 
-    assert _ecarts("R-13", files) == []
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
 
 
 def _hook_project(*lines: str, executable: bool = True) -> ProjectFiles:
@@ -670,7 +675,9 @@ def _hook_project(*lines: str, executable: bool = True) -> ProjectFiles:
 def test_r22_ne_se_laisse_pas_tromper_par_make_test_unit_en_commentaire() -> None:
     files = _hook_project("make lint", "make test-unit")
 
-    assert _ecarts("R-22", files) == [Ecart("R-22", "le hook ne lance pas 'make test'")]
+    assert _ecarts("R-22", files) == [
+        Ecart("R-22", "le hook ne lance pas 'make test' de façon bloquante")
+    ]
 
 
 def test_r22_ecart_si_hook_non_executable() -> None:
@@ -690,7 +697,9 @@ def test_r22_conforme_avec_exec_make() -> None:
 def test_r22_ecart_sans_make_lint() -> None:
     files = _hook_project("make test")
 
-    assert _ecarts("R-22", files) == [Ecart("R-22", "le hook ne lance pas 'make lint'")]
+    assert _ecarts("R-22", files) == [
+        Ecart("R-22", "le hook ne lance pas 'make lint' de façon bloquante")
+    ]
 
 
 def test_r22_ecart_si_donnees_du_hook_inattendues() -> None:
@@ -1292,14 +1301,17 @@ def test_r12_ligne_bloquante_abandonnee_a_cote_d_un_advisory_court_est_un_ecart(
     ]
 
 
-@pytest.mark.parametrize("rule", ["R-12", "R-13", "R-20"])
-def test_regles_de_lancement_signalent_une_ligne_trop_longue_apres_resolution(
-    rule: str,
-) -> None:
-    """Ligne courte, trop longue seulement une fois ``$(A)`` résolu (2005 car.)."""
-    files = _ci({"job": _job(_step("$(A) mypy"))}, variables={"A": "x" * 2000})
+def test_r12_signale_une_ligne_trop_longue_apres_resolution_une_seule_fois() -> None:
+    """Ligne courte, trop longue seulement une fois ``$(A)`` résolu (2005 car.).
 
-    assert Ecart(rule, "ligne de 2005 caractères non analysée") in _ecarts(rule, files)
+    L'écart d'analyse est émis par R-12 seulement, jamais répété par R-13 ni R-20.
+    """
+    files = _ci({"job": _job(_step("$(A) mypy"))}, variables={"A": "x" * 2000})
+    ecart = Ecart("R-12", "ligne de 2005 caractères non analysée")
+
+    assert ecart in _ecarts("R-12", files)
+    for rule in ("R-13", "R-20"):
+        assert all("non analysée" not in e.message for e in _ecarts(rule, files))
 
 
 def test_regles_de_lancement_partagent_une_seule_analyse_par_projet(
@@ -1350,7 +1362,8 @@ def test_ci_et_makefile_de_1_mio_restent_bornes_en_memoire_et_en_temps(
 
     pic, duree = _pic_et_duree(files)
 
-    assert Ecart("R-13", "budget d'analyse dépassé") in _ecarts("R-13", files)
+    assert Ecart("R-12", "budget d'analyse dépassé") in _ecarts("R-12", files)
+    assert all("budget" not in e.message for e in _ecarts("R-13", files))
     assert pic < 30_000_000
     assert duree < 10
 
@@ -1392,14 +1405,20 @@ _FORMES_ADVISORY = [
 def test_r13_mypy_advisory_sous_chaque_forme_est_un_ecart(forme: str) -> None:
     files = _cas_advisory(forme, "mypy")
 
-    assert [e.message for e in _ecarts("R-13", files)] == [
-        "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)"
-    ]
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
 
 
-@pytest.mark.parametrize("forme", _FORMES_ADVISORY)
-def test_r12_pip_audit_advisory_sous_chaque_forme_est_conforme(forme: str) -> None:
-    assert _ecarts("R-12", _cas_advisory(forme, "pip-audit")) == []
+def test_r12_pip_audit_or_deux_points_est_reconnu_advisory() -> None:
+    assert _ecarts("R-12", _cas_advisory("or-deux-points", "pip-audit")) == []
+
+
+@pytest.mark.parametrize(
+    "forme", [forme for forme in _FORMES_ADVISORY if forme != "or-deux-points"]
+)
+def test_r12_pip_audit_forme_advisory_non_exacte_est_un_ecart(forme: str) -> None:
+    files = _cas_advisory(forme, "pip-audit")
+
+    assert [e.rule for e in _ecarts("R-12", files)] == ["R-12"]
 
 
 @pytest.mark.parametrize("valeur", [False, "false"])
@@ -1415,3 +1434,113 @@ def test_hook_a_5000_prefixes_n_est_pas_decoupe_par_recursion() -> None:
     files = _hook_project(ligne)
 
     assert _ecarts("R-22", files) == []
+
+
+# --- Révision 6 : bloquant seulement sous une forme reconnue (F45) -----------------
+
+_COE = "continue-on-error"
+
+
+def _ci_make(
+    jobs: object, recipes: Mapping[str, tuple[str, ...]], *, ignore: bool = False
+) -> ProjectFiles:
+    """CI et Makefile dont ``ignore`` pose ``.IGNORE`` ou ``MAKEFLAGS += -i``."""
+    makefile = MakefileData(dict(recipes), ignores_errors=ignore)
+    return _project(ci=Loaded({"jobs": jobs}), makefile=Loaded(makefile))
+
+
+_FORMES_R13_NON_RECONNUES = {
+    "tee": _ci({"j": _job(_step("uv run mypy src | tee log"))}),
+    "or-echo": _ci({"j": _job(_step("uv run mypy src || echo ko"))}),
+    "exit-0": _ci({"j": _job(_step("uv run mypy src; exit 0"))}),
+    "or-fin-de-ligne": _ci({"j": _job(_step("uv run mypy src ||\ntrue"))}),
+    "set-plus-e": _ci({"j": _job(_step("set +e\nuv run mypy src"))}),
+    "if-etape": _ci({"j": _job(_step("uv run mypy src", **{"if": "false"}))}),
+    "if-job": _ci({"j": _job(_step("uv run mypy src"), **{"if": "false"})}),
+    "esperluette": _ci({"j": _job(_step("uv run mypy src &"))}),
+    "expression-faux": _ci({"j": _job(_step("mypy src", **{_COE: "${{ false }}"}))}),
+    "recette-continuee": _ci_make(
+        {"j": _job(_step("make tc"))}, {"tc": ("uv run mypy src || true",)}
+    ),
+    "ignore": _ci_make(
+        {"j": _job(_step("make tc"))}, {"tc": ("uv run mypy src",)}, ignore=True
+    ),
+    "make-i": _ci_make({"j": _job(_step("make -i tc"))}, {"tc": ("mypy src",)}),
+    "make-keep-going": _ci_make(
+        {"j": _job(_step("make --keep-going tc"))}, {"tc": ("mypy src",)}
+    ),
+    "make-ik": _ci_make({"j": _job(_step("make -ik tc"))}, {"tc": ("mypy src",)}),
+}
+
+
+@pytest.mark.parametrize("forme", _FORMES_R13_NON_RECONNUES)
+def test_r13_forme_non_reconnue_comme_bloquante_est_un_ecart(forme: str) -> None:
+    files = _FORMES_R13_NON_RECONNUES[forme]
+
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
+
+
+@pytest.mark.parametrize(
+    "ligne", ["make lint || true", "make lint | cat", "make lint; make test"]
+)
+def test_r22_lancement_non_bloquant_est_un_ecart(ligne: str) -> None:
+    files = _hook_project(ligne, "make test")
+
+    assert [e.rule for e in _ecarts("R-22", files)] == ["R-22"]
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        ("exit 0", "make lint", "make test"),
+        ("set +e", "make lint", "make test"),
+        ("make -i lint", "make test"),
+        ("make lint \\", "make test"),
+    ],
+)
+def test_r22_hook_qui_masque_l_echec_est_un_ecart(lignes: tuple[str, ...]) -> None:
+    assert {e.rule for e in _ecarts("R-22", _hook_project(*lignes))} == {"R-22"}
+
+
+def test_r22_makefile_qui_ignore_les_erreurs_est_un_ecart() -> None:
+    makefile = Loaded(MakefileData({}, ignores_errors=True))
+    files = replace(_hook_project("make lint", "make test"), makefile=makefile)
+
+    assert {e.rule for e in _ecarts("R-22", files)} == {"R-22"}
+
+
+@pytest.mark.parametrize(
+    "coe", ["${{ false }}", "${{ github.event_name == 'push' }}", "${{ always() }}"]
+)
+def test_r12_expression_quelconque_n_est_pas_un_advisory_reconnu(coe: str) -> None:
+    files = _ci({"s": _job(_step("uv run pip-audit", **{_COE: coe}))})
+
+    assert [e.rule for e in _ecarts("R-12", files)] == ["R-12"]
+
+
+@pytest.mark.parametrize(
+    "ligne",
+    [
+        "uv run pip-audit; echo x || true",
+        "uv run pip-audit | tee log || true",
+        "uv run pip-audit || echo ko",
+        "-uv run pip-audit",
+        "uv run pip-audit ||true",
+    ],
+)
+def test_r12_forme_advisory_non_exacte_est_un_ecart(ligne: str) -> None:
+    files = _ci({"s": _job(_step(ligne))})
+
+    assert [e.rule for e in _ecarts("R-12", files)] == ["R-12"]
+
+
+def test_r12_expression_vrai_litterale_est_reconnue_advisory() -> None:
+    files = _ci({"s": _job(_step("uv run pip-audit", **{_COE: "${{ true }}"}))})
+
+    assert _ecarts("R-12", files) == []
+
+
+def test_r13_chaine_de_et_logiques_reste_bloquante() -> None:
+    files = _ci({"j": _job(_step("uv sync && uv run mypy src"))})
+
+    assert _ecarts("R-13", files) == []

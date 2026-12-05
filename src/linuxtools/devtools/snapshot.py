@@ -26,6 +26,12 @@ if TYPE_CHECKING:
 _MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
 # Affectation simple : ``NOM = v``, ``NOM := v`` ou ``NOM ?= v`` (pas ``+=``)
 _MAKE_VARIABLE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*(\?=|:=|=)\s*([^#]*)")
+# Option de make qui ignore l'échec d'une recette : ``-i``, ``-k`` (seuls ou groupés,
+# ``-ik``), ``--ignore-errors``, ``--keep-going``
+IGNORES_ERRORS_RE = re.compile(
+    r"(?<![\w-])(?:--ignore-errors|--keep-going|-[A-Za-z]*[ik][A-Za-z0-9]*)(?![\w-])"
+)
+_MAKEFLAGS_RE = re.compile(r"^MAKEFLAGS\s*[:+?]*=(.*)")
 _MAX_VARIABLE = 200  # au-delà, la valeur est ignorée (borne l'expansion des règles)
 
 
@@ -61,6 +67,8 @@ class MakefileData:
 
     recipes: dict[str, tuple[str, ...]]
     variables: dict[str, str] = field(default_factory=dict)  # NOM = valeur
+    # ``.IGNORE`` ou ``MAKEFLAGS`` avec ``-i``/``-k`` : l'échec d'une recette est ignoré
+    ignores_errors: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,11 +176,15 @@ def _parse_yaml(text: str) -> FileState:
 
 
 def _parse_makefile(text: str) -> FileState:
-    """Extrait cibles, recettes (sans commentaires) et variables d'un Makefile."""
+    """Extrait cibles, recettes (sans commentaires) et variables d'un Makefile.
+
+    Les lignes continuées (antislash en fin de ligne) sont jointes avant l'analyse.
+    """
     recipes: dict[str, list[str]] = {}
     variables: dict[str, str] = {}
+    ignores_errors = False
     current: str | None = None
-    for line in text.splitlines():
+    for line in re.sub(r"[ \t]*\\\n[ \t]*", " ", text).splitlines():
         if line.startswith("\t"):
             stripped = line.strip()
             if current and stripped and not stripped.startswith(("#", "@#")):
@@ -180,6 +192,10 @@ def _parse_makefile(text: str) -> FileState:
             continue
         if not line.strip():
             continue
+        flags = _MAKEFLAGS_RE.match(line)
+        ignores_errors |= line.startswith(".IGNORE") or bool(
+            flags and IGNORES_ERRORS_RE.search(flags[1])
+        )
         match = _MAKE_TARGET_RE.match(line)
         current = match.group(1) if match else None
         if current is not None:
@@ -192,7 +208,11 @@ def _parse_makefile(text: str) -> FileState:
             ):
                 variables[name] = value
     return Loaded(
-        MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}, variables)
+        MakefileData(
+            {name: tuple(cmds) for name, cmds in recipes.items()},
+            variables,
+            ignores_errors,
+        )
     )
 
 
