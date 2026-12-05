@@ -396,14 +396,17 @@ def test_check_projects_regle_qui_leve_n_interrompt_pas_les_autres(
 
     regle = RuleSpec("R-91", "F-12", "règle piégée", ("pyproject",), piegee)
 
+    logger = _MemoryLogger()
+
     reports = check_projects(
         tmp_path,
         _policy(ProjectEntry("a"), ProjectEntry("b")),
         rules=[regle],
-        logger=_MemoryLogger(),
+        logger=logger,
     )
 
     assert reports[0].ecarts == (Ecart("R-00", "contrôle interrompu : ValueError"),)
+    assert logger.warnings == ["a : contrôle interrompu : ValueError"]
     assert reports[1] == ProjectReport("b", (), (), ())
 
 

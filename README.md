@@ -3878,15 +3878,21 @@ est refusée) : tables `python`, `outils` (`ruff`, `mypy`, `uv`, versions `X.Y.Z
 `build`, `ruff`, `couverture`, `ci`, `makefile`, `maison` et liste `[[projet]]` (périmètre
 contrôlé). Un projet peut porter des `[[projet.derogation]]` (`regle` = `R-NN`, `motif`
 non vide, sans doublon) : l'écart est alors écarté du verdict mais listé avec son motif.
+**R-00 n'est pas dérogeable** (fichier absent ou illisible, contrôle interrompu) : une
+dérogation qui le vise rend la politique invalide (sortie 2).
 
 **Sortie** : le tableau Markdown `| Projet | Règle | Écart |` (suivi des règles non
 évaluées, des dérogations appliquées et d'une ligne de bilan) va sur stdout ; le
-journal va sur stderr. **Codes de sortie de la commande** : 0 aucun écart, 1 au moins
-un écart, 2 usage, politique invalide ou extra absent (alors rien sur stdout). Via
-`make check-conformity`, make remplace tout échec de la recette par son propre code 2 :
-seuls 0 et 2 sont visibles (le code réel figure dans le message « Error 1 » ou
-« Error 2 » de make) ; pour distinguer « écarts » de « erreur », lancer la commande
-sans make.
+journal va sur stderr. Un projet n'est « OK » que sans écart **et** sans règle non
+évaluée (sinon la ligne dit `non évalué : R-xx…`). **Codes de sortie de la commande** :
+0 aucun écart ET toutes les règles évaluées, 1 au moins un écart ou une règle non
+évaluée (ce que le contrôle n'a pas pu prouver n'est jamais « conforme »), 2 usage,
+politique invalide ou extra absent (alors rien sur stdout). Via `make
+check-conformity`, make remplace tout échec de la recette par son propre code 2 : seuls
+0 et 2 sont visibles (le code réel figure dans le message « Error 1 » ou « Error 2 » de
+make, et le code 1 ajoute une ligne lisible sur stderr). **La CI et les scripts
+appellent donc directement** `uv run python -m linuxtools.devtools check-conformity`
+pour distinguer « écarts » (1) de « erreur » (2).
 
 **Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
 trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non

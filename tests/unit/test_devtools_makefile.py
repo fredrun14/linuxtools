@@ -16,15 +16,16 @@ pytestmark = pytest.mark.skipif(_MAKE is None, reason="make absent")
 
 
 def _lancer(
-    tmp_path: Path, *variables: str, cible: str = "bump-consumers"
+    tmp_path: Path, *variables: str, cible: str = "bump-consumers", code_uv: int = 0
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Lance ``make <cible>`` avec un faux ``uv`` qui note son argv."""
+    """Lance ``make <cible>`` avec un faux ``uv`` (argv noté, sortie ``code_uv``)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     journal = tmp_path / "argv.txt"
     faux_uv = bin_dir / "uv"
     faux_uv.write_text(
         f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >> "{journal}"; done\n'
+        f"exit {code_uv}\n"
     )
     faux_uv.chmod(0o755)
     env = {
@@ -181,3 +182,26 @@ def test_ci_et_hook_appellent_le_gate_du_makefile(fichier: str) -> None:
     # pas de copie du gate qui dériverait du Makefile (commentaires exclus)
     code = [ligne for ligne in texte.splitlines() if not ligne.lstrip().startswith("#")]
     assert "ruff format" not in "\n".join(code).lower()
+
+
+_MESSAGE_CODE_1 = "check-conformity : écarts ou règles non évaluées (code 1)"
+
+
+def test_check_conformity_code_1_dit_pourquoi_sans_masquer_l_echec(
+    tmp_path: Path,
+) -> None:
+    result, _ = _lancer(tmp_path, cible="check-conformity", code_uv=1)
+
+    assert _MESSAGE_CODE_1 in result.stderr
+    assert "Error 1" in result.stderr  # le code de la commande reste celui de make
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize("code_uv", [0, 2])
+def test_check_conformity_autres_codes_sans_message(
+    tmp_path: Path, code_uv: int
+) -> None:
+    result, _ = _lancer(tmp_path, cible="check-conformity", code_uv=code_uv)
+
+    assert _MESSAGE_CODE_1 not in result.stderr
+    assert (result.returncode == 0) == (code_uv == 0)

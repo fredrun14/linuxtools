@@ -100,11 +100,13 @@ def _guarded_check(
     policy: Policy,
     rules: Sequence[RuleSpec],
     derogations: Sequence[Derogation],
+    logger: Logger,
 ) -> ProjectReport:
     """Contrôle un projet ; un défaut inattendu devient un écart R-00.
 
     Le message de l'exception n'est jamais repris : il peut citer le contenu
-    d'un fichier de projet (A-06).
+    d'un fichier de projet (A-06). Son type est écarté en R-00 et journalisé en
+    avertissement.
     """
     try:
         return _check_one(read_project(path), policy, rules, derogations)
@@ -114,6 +116,7 @@ def _guarded_check(
     # perdre le rapport des autres.
     except Exception as exc:  # noqa: BLE001
         message = f"contrôle interrompu : {type(exc).__name__}"
+        logger.log_warning(f"{path.name} : {message}")
         return ProjectReport(path.name, (Ecart("R-00", message),), (), ())
 
 
@@ -150,7 +153,9 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
     for entry in policy.projects:
         if (only and entry.name not in only) or entry.name in exclude:
             continue
-        report = _guarded_check(root / entry.name, policy, rules, entry.derogations)
+        report = _guarded_check(
+            root / entry.name, policy, rules, entry.derogations, logger
+        )
         logger.log_info(f"{entry.name} : {len(report.ecarts)} écart(s)")
         if report.not_evaluated:
             logger.log_warning(

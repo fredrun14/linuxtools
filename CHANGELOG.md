@@ -7,10 +7,14 @@
 - feat(devtools): sous-commande `check-conformity` de `linuxtools.devtools` (outil de
   mainteneur, hors API publique) : contrôle en lecture seule la conformité des projets
   à la base commune décrite par la politique `base-commune.toml` (schéma fermé,
-  dérogations motivées par projet) et rend un tableau Markdown `Projet | Règle | Écart`
+  dérogations motivées par projet, R-00 non dérogeable) et rend un tableau Markdown
+  `Projet | Règle | Écart`
   sur stdout, règles non évaluées et dérogations appliquées comprises ; journal sur
-  stderr. Sortie 0 (aucun écart), 1 (au moins un écart), 2 (usage, politique invalide
-  ou extra absent, sans rapport sur stdout). Options `--root`, `--policy`,
+  stderr. Sortie 0 (aucun écart et toutes les règles évaluées), 1 (au moins un écart ou
+  une règle non évaluée : jamais un faux « conforme »), 2 (usage, politique invalide
+  ou extra absent, sans rapport sur stdout). Un projet n'est « OK » que sans écart ni
+  règle non évaluée ; `make check-conformity` ajoute une ligne lisible sur stderr au
+  code 1 (T32, T35). Options `--root`, `--policy`,
   `--only` / `--exclude` ; cible `make check-conformity` (T2, T3, T8, T10, T11).
 - feat(devtools): règles R-00 (fichier de projet absent ou illisible) et R-01 à R-23 :
   `pyproject.toml`, backend de build, épinglage de ruff et mypy, `ci.yml`, `py.typed`,
@@ -18,17 +22,24 @@
   git (T4 à T7, T9). R-12, R-13 et R-20 reconnaissent le programme réellement lancé
   (variables de make résolues, séparateurs, préfixes et options de uv) ; R-18 les modules
   de la lib maison ; R-05 vérifie le layout quel que soit le backend (T14, T15, T20,
-  T22, T25, T29).
+  T22, T25, T29). Une ligne de commande abandonnée (au-delà de 2000 caractères, brute
+  ou après résolution) ou un budget d'analyse dépassé (200 000 caractères résolus par
+  projet) donne un écart, jamais un silence ; les lancements sont calculés une fois par
+  projet, sous forme compacte. Sont advisory : un `continue-on-error` autre que faux
+  (toute expression `${{ }}` comprise), une recette make préfixée `-`, une commande
+  finissant par `|| true`, `||true`, `|| :`, `|| exit 0` ou `; true` (T33, T34).
 - feat(devtools): lecture des fichiers durcie, entrées non fiables comprises : lecteur
   sûr unique (liens symboliques jamais suivis, plafond de taille), `read_project` ne
   lève jamais pour un fichier de projet, un défaut de parseur rend le fichier
   illisible (R-00), un défaut inattendu sur un projet devient un écart R-00 « contrôle
   interrompu » sans que les autres projets soient perdus. Un alias YAML rend `ci.yml`
   illisible (R-00) ; un `src/` ou un `.git` illisible rend les règles concernées (R-05,
-  R-14, R-23) non évaluables au lieu d'un faux constat (T12, T13, T21, T26 à T28, T30).
+  R-14, R-23) non évaluables au lieu d'un faux constat ; le motif d'un fichier rejeté par
+  son parseur et l'avertissement d'un contrôle interrompu portent le type de l'exception,
+  jamais son message (T12, T13, T21, T26 à T28, T30, T35).
 - feat(devtools): politique plus stricte : dérogation en double, schéma non strict ou
   trop imbriqué refusés ; sélection `--only` / `--exclude` partagée avec
-  `bump-consumers` (T18, T21, T22).
+  `bump-consumers` (T18, T21, T22) ; une dérogation à R-00 est refusée (T32).
 - feat(devtools): le journal du contrôle part sur stderr, stdout est réduit au tableau
   (T16).
 - build(devtools): extra optionnel `conformity` (PyYAML, lecture des `ci.yml`), importé

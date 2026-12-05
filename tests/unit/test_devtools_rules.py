@@ -1407,3 +1407,11 @@ def test_r13_continue_on_error_faux_litteral_reste_bloquant(valeur: object) -> N
     files = _ci({"j": _job(_step("mypy src", **{"continue-on-error": valeur}))})
 
     assert _ecarts("R-13", files) == []
+
+
+def test_hook_a_5000_prefixes_n_est_pas_decoupe_par_recursion() -> None:
+    """5000 préfixes sur une ligne de hook : R-22 sans ``RecursionError``."""
+    ligne = "exec " * 5000 + "make lint && make test"
+    files = _hook_project(ligne)
+
+    assert _ecarts("R-22", files) == []

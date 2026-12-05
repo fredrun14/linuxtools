@@ -102,8 +102,9 @@ def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileStat
         raise  # échec fermé : jamais un faux vert
     # Frontière d'entrées non fiables : un parseur peut lever n'importe quoi
     # (ValueError d'un entier énorme, d'une date invalide…) sur un fichier de projet.
-    except Exception:  # noqa: BLE001
-        return Unreadable("valeur invalide")
+    except Exception as exc:  # noqa: BLE001
+        # le type seul : le message de l'exception peut citer le contenu du fichier
+        return Unreadable(f"valeur invalide : {type(exc).__name__}")
 
 
 def _parse_toml(text: str) -> FileState:
@@ -207,14 +208,11 @@ def _mode(path: Path) -> int | None:
         return None
 
 
-def _is_link(path: Path) -> bool:
-    """``path`` est-il un lien symbolique ?"""
-    mode = _mode(path)
-    return mode is not None and stat.S_ISLNK(mode)
-
-
 def _has_type(path: Path, check: Callable[[int], bool]) -> bool:
-    """``path`` existe-t-il avec ce type (lien non suivi : un lien n'a aucun type) ?"""
+    """``path`` existe-t-il avec ce type ? Le lien n'est jamais suivi (``lstat``).
+
+    ``check`` est un prédicat de ``stat`` : ``S_ISDIR``, ``S_ISREG`` ou ``S_ISLNK``.
+    """
     mode = _mode(path)
     return mode is not None and check(mode)
 
@@ -225,7 +223,7 @@ def _git_state(path: Path) -> FileState:
     Un dossier de projet en lien n'est pas traversé : ``.git`` n'y est pas évalué.
     """
     try:
-        if _is_link(path):
+        if _has_type(path, stat.S_ISLNK):
             return Unreadable("lien symbolique refusé")
         return Loaded(data=_mode(path / ".git") is not None)
     except OSError:
@@ -245,7 +243,7 @@ def _scan_src(path: Path) -> tuple[FileState, tuple[str, ...], tuple[str, ...]]:
     """
     src = path / "src"
     try:
-        if _is_link(path) or _is_link(src):
+        if _has_type(path, stat.S_ISLNK) or _has_type(src, stat.S_ISLNK):
             return Unreadable("lien symbolique refusé"), (), ()
         if not _has_type(src, stat.S_ISDIR):
             return Loaded(None), (), ()
