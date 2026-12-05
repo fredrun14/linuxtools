@@ -8,15 +8,26 @@ de ``RULES``.
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 from linuxtools.devtools.policy import Policy
-from linuxtools.devtools.snapshot import Loaded, ProjectFiles
+from linuxtools.devtools.snapshot import (
+    HookData,
+    Loaded,
+    MakefileData,
+    ProjectFiles,
+)
 
 _MAX_SHOWN = 60  # plafond d'affichage d'une valeur lue dans un message
 _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
+_ADVISORY_TAIL = "|| true"
+_MAKE_WORDS = ("make", "$(MAKE)")
+_AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
+
+_Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
 
 
 @dataclass(frozen=True)
@@ -228,6 +239,232 @@ def _r08_mypy_pin(files: ProjectFiles, policy: Policy) -> list[Ecart]:
     return _check_pin(files, "R-08", "mypy", policy)
 
 
+def _clip(text: str, limit: int = _MAX_SHOWN) -> str:
+    """Tronque ``text`` à ``limit`` caractères (``…`` en fin si coupé)."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _jobs(ci: object) -> dict[str, Mapping[str, object]]:
+    """Jobs (mappings) de ``ci.yml`` ; ``{}`` si ``jobs`` est inexploitable."""
+    jobs = _dig(ci, "jobs")
+    if not isinstance(jobs, Mapping):
+        return {}
+    return {str(name): job for name, job in jobs.items() if isinstance(job, Mapping)}
+
+
+def _iter_steps(
+    ci: object,
+) -> Iterator[tuple[str, Mapping[str, object], Mapping[str, object]]]:
+    """Parcourt les étapes de ``ci.yml`` (jamais la clé ``on:``).
+
+    Yields:
+        ``(nom du job, job, étape)`` ; une étape qui n'est pas un mapping est
+        ignorée.
+    """
+    for name, job in _jobs(ci).items():
+        steps = job.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, Mapping):
+                    yield name, job, step
+
+
+def _run_lines(step: Mapping[str, object]) -> list[str]:
+    """Lignes de ``run`` d'une étape, continuations jointes, sans commentaires."""
+    run = step.get("run")
+    if not isinstance(run, str):
+        return []
+    lines = (line.strip() for line in run.replace("\\\n", " ").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def _commands(line: str) -> list[list[str]]:
+    """Découpe une ligne en commandes (``&&``, ``||``, ``;``) puis en jetons.
+
+    Aucune interprétation shell : ``str.split`` seulement. Le préfixe ``@``,
+    ``-`` ou ``+`` d'une ligne de recette Makefile est toléré en tête.
+    """
+    parts = line.replace("&&", ";").replace("||", ";").split(";")
+    commands = []
+    for part in parts:
+        tokens = part.split()
+        if tokens:
+            tokens[0] = tokens[0].lstrip("@-+")
+            commands.append([token for token in tokens if token])
+    return [command for command in commands if command]
+
+
+def _make_targets(command: list[str]) -> list[str]:
+    """Cibles d'une commande ``make …`` (options et affectations ignorées)."""
+    if command[0] not in _MAKE_WORDS:
+        return []
+    return [tok for tok in command[1:] if not tok.startswith("-") and "=" not in tok]
+
+
+def _recipes(state: object) -> dict[str, tuple[str, ...]]:
+    """Recettes du Makefile chargé, ``{}`` sinon."""
+    data = _loaded(state)
+    return data.recipes if isinstance(data, MakefileData) else {}
+
+
+def _expand(
+    line: str,
+    advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
+    recipes: Mapping[str, tuple[str, ...]],
+    depth: int,
+    seen: frozenset[str],
+) -> list[_Launch]:
+    """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``."""
+    advisory = advisory or line.rstrip().endswith(_ADVISORY_TAIL)
+    launches: list[_Launch] = []
+    for command in _commands(line):
+        launches.append((command, advisory))
+        if depth == 0:
+            continue
+        for target in _make_targets(command):
+            if target in seen or target not in recipes:
+                continue
+            for recipe in recipes[target]:
+                launches += _expand(
+                    recipe, advisory, recipes, depth - 1, seen | {target}
+                )
+    return launches
+
+
+def _is_true(value: object) -> bool:
+    """``continue-on-error`` actif : booléen ``True`` ou chaîne ``"true"``."""
+    return value is True or value == "true"
+
+
+def _launches(files: ProjectFiles) -> list[_Launch]:
+    """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
+    data = _loaded(files.ci)
+    recipes = _recipes(files.makefile)
+    launches: list[_Launch] = []
+    for _name, job, step in _iter_steps(data):
+        flagged = _is_true(job.get("continue-on-error")) or _is_true(
+            step.get("continue-on-error")
+        )
+        for line in _run_lines(step):
+            launches += _expand(line, flagged, recipes, _MAKE_DEPTH, frozenset())
+    return launches
+
+
+def _runs(command: list[str], tool: str) -> bool:
+    """La commande contient le jeton ``tool`` (ou un chemin finissant par lui)."""
+    return any(token == tool or token.endswith(f"/{tool}") for token in command)
+
+
+def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-09 : chaque étape ``setup-uv`` fixe la version d'uv de la politique."""
+    data = _loaded(files.ci)
+    if data is None:
+        return []
+    findings: list[Ecart] = []
+    found = False
+    for job, _job_data, step in _iter_steps(data):
+        uses = step.get("uses")
+        if not isinstance(uses, str) or "setup-uv" not in uses:
+            continue
+        found = True
+        label = f"{_clip(job)} : setup-uv version"
+        findings += _expect(
+            "R-09", label, _dig(step, "with", "version"), policy.tools["uv"]
+        )
+    if not found:
+        return [Ecart("R-09", "aucune étape setup-uv dans le CI")]
+    return findings
+
+
+def _at_version(lines: list[str]) -> str | None:
+    """Premier ``ruff@…`` ou ``mypy@…`` lu dans ces lignes, ``None`` sinon."""
+    for line in lines:
+        match = _AT_VERSION_RE.search(line)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-10 : aucun ``ruff@``/``mypy@`` dans le CI, le Makefile ni le hook."""
+    ci, makefile, hook = (_loaded(s) for s in (files.ci, files.makefile, files.hook))
+    if ci is None or makefile is None or hook is None:
+        return []
+    sources = {
+        "ci.yml": [line for _n, _j, st in _iter_steps(ci) for line in _run_lines(st)],
+        "Makefile": [
+            line for lines in _recipes(files.makefile).values() for line in lines
+        ],
+        "pre-commit": list(hook.lines) if isinstance(hook, HookData) else [],
+    }
+    findings = []
+    for name, lines in sources.items():
+        found = _at_version(lines)
+        if found:
+            shown = _clip(repr(found))
+            message = (
+                f"{shown} lu dans {name} : outil à épingler dans dependency-groups"
+            )
+            findings.append(Ecart("R-10", message))
+    return findings
+
+
+def _r11_ci_jobs(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-11 : les jobs de la politique existent dans ``ci.yml`` (jobs en plus admis)."""
+    data = _loaded(files.ci)
+    if data is None:
+        return []
+    jobs = _dig(data, "jobs")
+    if not isinstance(jobs, Mapping):
+        return [Ecart("R-11", "aucun job lu (jobs absent ou de type inattendu)")]
+    missing = sorted(set(policy.ci_jobs) - {str(name) for name in jobs})
+    if not missing:
+        return []
+    return [Ecart("R-11", _clip(f"jobs manquants : {', '.join(missing)}", 120))]
+
+
+def _flags(files: ProjectFiles, tool: str) -> list[bool]:
+    """Drapeaux advisory de chaque lancement de ``tool`` par le CI."""
+    return [advisory for cmd, advisory in _launches(files) if _runs(cmd, tool)]
+
+
+def _r12_pip_audit_advisory(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-12 : pip-audit est lancé par le CI, en mode advisory."""
+    if _loaded(files.ci) is None:
+        return []
+    flags = _flags(files, "pip-audit")
+    if not flags:
+        return [Ecart("R-12", "aucune étape du CI ne lance pip-audit")]
+    if not all(flags):
+        return [Ecart("R-12", "pip-audit est bloquant, il doit être advisory")]
+    return []
+
+
+def _r20_bandit_ll(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-20 : une étape lance bandit avec le jeton ``-ll``."""
+    if _loaded(files.ci) is None:
+        return []
+    commands = [cmd for cmd, _adv in _launches(files) if _runs(cmd, "bandit")]
+    if not commands:
+        return [Ecart("R-20", "aucune étape du CI ne lance bandit")]
+    if any("-ll" in cmd for cmd in commands):
+        return []
+    return [Ecart("R-20", "bandit lancé sans le jeton -ll")]
+
+
+def _r13_mypy_blocking(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-13 : une étape lance mypy sans mode advisory."""
+    if _loaded(files.ci) is None:
+        return []
+    flags = _flags(files, "mypy")
+    if not flags:
+        return [Ecart("R-13", "aucune étape du CI ne lance mypy")]
+    if all(flags):
+        message = "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)"
+        return [Ecart("R-13", message)]
+    return []
+
+
 RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
         "R-01",
@@ -284,5 +521,47 @@ RULES: tuple[RuleSpec, ...] = (
         "mypy épinglé == à la version de la base commune",
         ("pyproject",),
         _r08_mypy_pin,
+    ),
+    RuleSpec(
+        "R-09",
+        "F-04",
+        "version d'uv de setup-uv alignée sur la base commune",
+        ("ci",),
+        _r09_uv_version,
+    ),
+    RuleSpec(
+        "R-10",
+        "F-04",
+        "aucun ruff@/mypy@ dans le CI, le Makefile ni le hook",
+        ("ci", "makefile", "hook"),
+        _r10_no_inline_version,
+    ),
+    RuleSpec(
+        "R-11",
+        "F-05",
+        "jobs de la base commune présents dans ci.yml",
+        ("ci",),
+        _r11_ci_jobs,
+    ),
+    RuleSpec(
+        "R-12",
+        "F-05",
+        "pip-audit lancé par le CI, en mode advisory",
+        ("ci",),
+        _r12_pip_audit_advisory,
+    ),
+    RuleSpec(
+        "R-13",
+        "F-05",
+        "mypy lancé par le CI, sans mode advisory",
+        ("ci", "makefile"),
+        _r13_mypy_blocking,
+    ),
+    RuleSpec(
+        "R-20",
+        "F-08",
+        "bandit lancé par le CI avec -ll",
+        ("ci", "makefile"),
+        _r20_bandit_ll,
     ),
 )

@@ -4,6 +4,8 @@ Le seam est la table publique ``RULES`` : chaque test retrouve la règle par son
 identifiant. Les projets sont construits en mémoire, sans système de fichiers.
 """
 
+from collections.abc import Mapping
+
 import pytest
 
 from linuxtools.devtools.policy import Policy
@@ -11,7 +13,9 @@ from linuxtools.devtools.rules import RULES, Ecart
 from linuxtools.devtools.snapshot import (
     Absent,
     FileState,
+    HookData,
     Loaded,
+    MakefileData,
     ProjectFiles,
     Unreadable,
 )
@@ -38,14 +42,17 @@ def _project(
     pyproject: FileState | None = None,
     *,
     src_packages: tuple[str, ...] = ("demo",),
+    ci: FileState | None = None,
+    makefile: FileState | None = None,
+    hook: FileState | None = None,
 ) -> ProjectFiles:
-    """Projet en mémoire ; ``pyproject`` absent par défaut."""
+    """Projet en mémoire ; fichiers absents par défaut."""
     return ProjectFiles(
         name="demo",
         pyproject=Absent() if pyproject is None else pyproject,
-        ci=Absent(),
-        makefile=Absent(),
-        hook=Absent(),
+        ci=Absent() if ci is None else ci,
+        makefile=Absent() if makefile is None else makefile,
+        hook=Absent() if hook is None else hook,
         has_git=True,
         src_packages=src_packages,
         typed_packages=src_packages,
@@ -309,3 +316,334 @@ def test_r04_ecart_tronque_une_valeur_lue_trop_longue() -> None:
             f"build-backend = '{'x' * 58}…, attendu 'hatchling.build'",
         )
     ]
+
+
+# --- Règles CI : R-09 à R-13 et R-20 -------------------------------------------
+
+
+def _step(run: str | None = None, **extra: object) -> dict[str, object]:
+    """Étape de workflow ; ``run`` facultatif, autres clés en plus."""
+    step: dict[str, object] = dict(extra)
+    if run is not None:
+        step["run"] = run
+    return step
+
+
+def _job(*steps: object, **extra: object) -> dict[str, object]:
+    """Job de workflow portant ces étapes."""
+    return {"steps": list(steps), **extra}
+
+
+def _ci(
+    jobs: object, makefile: Mapping[str, tuple[str, ...]] | None = None
+) -> ProjectFiles:
+    """Projet dont le ``ci.yml`` est chargé ; Makefile chargé si fourni."""
+    return _project(
+        ci=Loaded({"jobs": jobs}),
+        makefile=None if makefile is None else Loaded(MakefileData(dict(makefile))),
+    )
+
+
+def test_r13_ecart_si_continue_on_error_au_niveau_du_job() -> None:
+    files = _ci({"lint": _job(_step("uv run mypy src"), **{"continue-on-error": True})})
+
+    assert _ecarts("R-13", files) == [
+        Ecart(
+            "R-13",
+            "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
+        )
+    ]
+
+
+def test_r13_ecart_si_mypy_suffixe_or_true() -> None:
+    files = _ci({"lint": _job(_step("uv run mypy src || true"))})
+
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
+
+
+def test_r13_ecart_si_continue_on_error_texte_sur_l_etape() -> None:
+    step = _step("mypy src", **{"continue-on-error": "true"})
+
+    assert [e.rule for e in _ecarts("R-13", _ci({"lint": _job(step)}))] == ["R-13"]
+
+
+def test_r13_conforme_quand_mypy_est_lance_via_make_lint() -> None:
+    files = _ci(
+        {"lint": _job(_step("make lint"))},
+        {"lint": ("@uv run mypy src",)},
+    )
+
+    assert _ecarts("R-13", files) == []
+
+
+def test_r13_ignore_le_mot_mypy_dans_un_nom_d_etape() -> None:
+    files = _ci({"lint": _job(_step(name="mypy", uses="actions/checkout@v4"))})
+
+    assert _ecarts("R-13", files) == [Ecart("R-13", "aucune étape du CI ne lance mypy")]
+
+
+def test_r13_conforme_si_une_seule_etape_mypy_est_bloquante() -> None:
+    files = _ci(
+        {
+            "a": _job(_step("mypy src || true")),
+            "b": _job(_step("mypy src && echo ok")),
+        }
+    )
+
+    assert _ecarts("R-13", files) == []
+
+
+def test_r13_suivi_de_make_borne_a_trois_niveaux() -> None:
+    recipes = {
+        "a": ("make b",),
+        "b": ("make c",),
+        "c": ("make d",),
+        "d": ("mypy src",),
+    }
+    files = _ci({"lint": _job(_step("make a"))}, recipes)
+
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
+
+
+def test_r13_suivi_de_make_ignore_les_cycles_et_les_cibles_inconnues() -> None:
+    recipes = {"a": ("make b", "make a", "make inconnue"), "b": ("make a",)}
+    files = _ci({"lint": _job(_step("make a -j2 JOBS=2"))}, recipes)
+
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]
+
+
+def test_r13_continuation_de_ligne_jointe() -> None:
+    files = _ci({"lint": _job(_step("uv run \\\n  mypy src"))})
+
+    assert _ecarts("R-13", files) == []
+
+
+def test_r13_ecart_si_ci_de_type_inattendu() -> None:
+    expected = [Ecart("R-13", "aucune étape du CI ne lance mypy")]
+
+    assert _ecarts("R-13", _ci([1])) == expected
+    assert _ecarts("R-13", _ci({"a": 3, "b": _job("x", {"run": 5})})) == expected
+    assert _ecarts("R-13", _ci({"a": {"steps": "x"}})) == expected
+
+
+def test_r13_vide_si_ci_non_charge() -> None:
+    assert _ecarts("R-13", _project()) == []
+
+
+def test_r12_conforme_si_pip_audit_continue_on_error() -> None:
+    step = _step("uv run pip-audit", **{"continue-on-error": True})
+
+    assert _ecarts("R-12", _ci({"security": _job(step)})) == []
+
+
+def test_r12_conforme_si_pip_audit_continue_on_error_sur_le_job() -> None:
+    job = _job(_step("pip-audit"), **{"continue-on-error": "true"})
+
+    assert _ecarts("R-12", _ci({"security": job})) == []
+
+
+def test_r12_conforme_si_pip_audit_or_true() -> None:
+    files = _ci({"security": _job(_step("pip-audit -r req.txt || true"))})
+
+    assert _ecarts("R-12", files) == []
+
+
+def test_r12_ecart_si_pip_audit_bloquant() -> None:
+    files = _ci({"security": _job(_step("pip-audit"))})
+
+    assert _ecarts("R-12", files) == [
+        Ecart("R-12", "pip-audit est bloquant, il doit être advisory")
+    ]
+
+
+def test_r12_ecart_si_pip_audit_absent() -> None:
+    files = _ci({"security": _job(_step("echo pip-audit-later"))})
+
+    assert _ecarts("R-12", files) == [
+        Ecart("R-12", "aucune étape du CI ne lance pip-audit")
+    ]
+
+
+def test_r12_vide_si_ci_non_charge() -> None:
+    assert _ecarts("R-12", _project()) == []
+
+
+def test_r11_ecart_liste_les_jobs_manquants() -> None:
+    files = _ci({"test": _job(), "lint": _job()})
+
+    assert _ecarts("R-11", files) == [
+        Ecart("R-11", "jobs manquants : automerge, promote, security")
+    ]
+
+
+def test_r11_conforme_avec_jobs_en_plus() -> None:
+    names = ("test", "lint", "security", "automerge", "promote", "build", "x")
+    files = _ci({name: _job() for name in names})
+
+    assert _ecarts("R-11", files) == []
+
+
+def test_r11_ecart_si_jobs_de_type_inattendu() -> None:
+    assert _ecarts("R-11", _ci([1])) == [
+        Ecart("R-11", "aucun job lu (jobs absent ou de type inattendu)")
+    ]
+
+
+def test_r11_vide_si_ci_non_charge() -> None:
+    assert _ecarts("R-11", _project()) == []
+
+
+def _setup_uv(version: object, **extra: object) -> dict[str, object]:
+    """Étape ``setup-uv`` avec cette version."""
+    return {"uses": "astral-sh/setup-uv@v5", "with": {"version": version}, **extra}
+
+
+def test_r09_ecart_version_uv_differente() -> None:
+    files = _ci({"test": _job(_setup_uv("0.12.0"))})
+
+    assert _ecarts("R-09", files) == [
+        Ecart("R-09", "test : setup-uv version = '0.12.0', attendu '0.12.24'")
+    ]
+
+
+def test_r09_ecart_deux_etapes_dont_une_fausse() -> None:
+    files = _ci({"test": _job(_setup_uv("0.12.24")), "lint": _job(_setup_uv("0.11.0"))})
+
+    assert _ecarts("R-09", files) == [
+        Ecart("R-09", "lint : setup-uv version = '0.11.0', attendu '0.12.24'")
+    ]
+
+
+def test_r09_ecart_si_version_absente() -> None:
+    files = _ci({"test": _job({"uses": "astral-sh/setup-uv@v5"})})
+
+    assert _ecarts("R-09", files) == [
+        Ecart("R-09", "test : setup-uv version absent, attendu '0.12.24'")
+    ]
+
+
+def test_r09_ecart_aucun_setup_uv() -> None:
+    files = _ci({"test": _job(_step("make test"), {"uses": 3})})
+
+    assert _ecarts("R-09", files) == [Ecart("R-09", "aucune étape setup-uv dans le CI")]
+
+
+def test_r09_conforme() -> None:
+    files = _ci(
+        {"test": _job(_setup_uv("0.12.24")), "lint": _job(_setup_uv("0.12.24"))}
+    )
+
+    assert _ecarts("R-09", files) == []
+
+
+def test_r09_vide_si_ci_non_charge() -> None:
+    assert _ecarts("R-09", _project()) == []
+
+
+def _hook(*lines: str) -> Loaded:
+    """Hook chargé portant ces lignes de commande."""
+    return Loaded(HookData(executable=True, lines=lines))
+
+
+def _tooled(
+    *,
+    run: str = "make test",
+    makefile: Mapping[str, tuple[str, ...]] | None = None,
+    hook: tuple[str, ...] = ("make lint",),
+) -> ProjectFiles:
+    """Projet avec CI, Makefile et hook chargés (R-10)."""
+    return _project(
+        ci=Loaded({"jobs": {"t": _job(_step(run))}}),
+        makefile=Loaded(
+            MakefileData({"test": ("pytest",)} if makefile is None else dict(makefile))
+        ),
+        hook=_hook(*hook),
+    )
+
+
+def test_r10_ecart_uvx_ruff_dans_la_ci() -> None:
+    files = _tooled(run="uvx ruff@0.15.0 check")
+
+    assert _ecarts("R-10", files) == [
+        Ecart(
+            "R-10",
+            "'ruff@0.15.0' lu dans ci.yml : outil à épingler dans dependency-groups",
+        )
+    ]
+
+
+def test_r10_ecart_dans_le_makefile() -> None:
+    files = _tooled(makefile={"lint": ("@uvx mypy@1.9 src",)})
+
+    assert _ecarts("R-10", files) == [
+        Ecart(
+            "R-10",
+            "'mypy@1.9' lu dans Makefile : outil à épingler dans dependency-groups",
+        )
+    ]
+
+
+def test_r10_ecart_dans_le_hook() -> None:
+    files = _tooled(hook=("uvx ruff@0.1 check",))
+
+    assert [e.message[:22] for e in _ecarts("R-10", files)] == [
+        "'ruff@0.1' lu dans pre"
+    ]
+
+
+def test_r10_conforme_ligne_commentee_ignoree() -> None:
+    files = _tooled(run="# uvx ruff@0.15 check\nmake test")
+
+    assert _ecarts("R-10", files) == []
+
+
+def test_r10_vide_si_un_fichier_n_est_pas_charge() -> None:
+    assert (
+        _ecarts("R-10", _project(ci=Loaded({}), makefile=Loaded(MakefileData({}))))
+        == []
+    )
+
+
+def test_r10_ignore_un_hook_ou_un_makefile_de_type_inattendu() -> None:
+    files = _project(ci=Loaded({}), makefile=Loaded(3), hook=Loaded("x"))
+
+    assert _ecarts("R-10", files) == []
+
+
+def test_r20_ecart_sans_ll() -> None:
+    files = _ci({"security": _job(_step("uv run bandit -r src"))})
+
+    assert _ecarts("R-20", files) == [Ecart("R-20", "bandit lancé sans le jeton -ll")]
+
+
+def test_r20_ecart_si_bandit_absent() -> None:
+    files = _ci({"security": _job(_step("pip-audit"))})
+
+    assert _ecarts("R-20", files) == [
+        Ecart("R-20", "aucune étape du CI ne lance bandit")
+    ]
+
+
+def test_r20_conforme_directement() -> None:
+    files = _ci({"security": _job(_step("bandit -r src -ll"))})
+
+    assert _ecarts("R-20", files) == []
+
+
+def test_r20_conforme_via_make() -> None:
+    files = _ci(
+        {"security": _job(_step("make security"))},
+        {"security": ("@uv run bandit -r src -ll -q",)},
+    )
+
+    assert _ecarts("R-20", files) == []
+
+
+def test_r20_vide_si_ci_non_charge() -> None:
+    assert _ecarts("R-20", _project()) == []
+
+
+def test_r13_tolere_separateurs_en_trop_et_prefixe_arobase_isole() -> None:
+    files = _ci({"lint": _job(_step("echo a ;; @ mypy src ;"))})
+
+    assert _ecarts("R-13", files) == []
