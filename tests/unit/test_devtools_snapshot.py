@@ -275,3 +275,40 @@ def test_read_project_lien_sur_le_dossier_projet_est_refuse(tmp_path: Path) -> N
 
     assert fichiers.pyproject == Unreadable("lien symbolique refusé")
     assert fichiers.src_packages == ()
+
+
+def test_read_project_toml_imbrique_trop_profond_est_illisible(
+    tmp_path: Path,
+) -> None:
+    """Un TOML imbriqué sur 50 000 niveaux ne fait pas sortir de ``RecursionError``."""
+    _ecrire(tmp_path, "pyproject.toml", "a = " + "[" * 50_000 + "]" * 50_000)
+
+    assert read_project(tmp_path).pyproject == Unreadable("imbrication trop profonde")
+
+
+def test_read_project_yaml_imbrique_trop_profond_est_illisible(
+    tmp_path: Path,
+) -> None:
+    """Un YAML imbriqué sur 50 000 niveaux ne fait pas sortir de ``RecursionError``."""
+    _ecrire(tmp_path, _CI, "[" * 50_000 + "]" * 50_000)
+
+    assert read_project(tmp_path).ci == Unreadable("imbrication trop profonde")
+
+
+@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "exists", "is_file"])
+def test_read_project_erreur_systeme_sur_l_arbre_ne_sort_pas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
+) -> None:
+    """Une ``OSError`` sur ``src/`` ou ``.git`` n'interrompt pas la lecture."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    _ecrire(tmp_path, "src/pkg/py.typed", "")
+
+    def _refus(self: Path) -> bool:
+        raise PermissionError("secret")
+
+    monkeypatch.setattr(Path, methode, _refus)
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.src_packages == ()
+    assert fichiers.typed_packages == ()

@@ -83,7 +83,10 @@ def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileStat
         return Absent()
     except UnsafeFileError as exc:
         return Unreadable(exc.reason)
-    return parse(text)
+    try:
+        return parse(text)
+    except RecursionError:
+        return Unreadable("imbrication trop profonde")
 
 
 def _parse_toml(text: str) -> FileState:
@@ -134,20 +137,33 @@ def _parse_makefile(text: str) -> FileState:
     return Loaded(MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}))
 
 
-def _src_packages(path: Path) -> tuple[str, ...]:
-    """Liste triée des paquets ``src/<pkg>/`` contenant ``__init__.py``."""
+def _scan_project_tree(path: Path) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+    """Observe l'arbre du projet : ``.git``, paquets de ``src/``, ``py.typed``.
+
+    Un dossier illisible (``OSError``) ou en lien symbolique donne un résultat
+    vide : jamais d'exception, jamais de parcours hors du projet.
+
+    Returns:
+        ``(has_git, paquets triés, paquets typés)``.
+    """
     src = path / "src"
-    if path.is_symlink() or src.is_symlink() or not src.is_dir():
-        return ()
-    return tuple(
-        sorted(
-            child.name
-            for child in src.iterdir()
-            if child.is_dir()
-            and not child.name.endswith(".egg-info")
-            and (child / "__init__.py").is_file()
+    try:
+        has_git = (path / ".git").exists()
+        if path.is_symlink() or src.is_symlink() or not src.is_dir():
+            return has_git, (), ()
+        packages = tuple(
+            sorted(
+                child.name
+                for child in src.iterdir()
+                if child.is_dir()
+                and not child.name.endswith(".egg-info")
+                and (child / "__init__.py").is_file()
+            )
         )
-    )
+        typed = tuple(pkg for pkg in packages if (src / pkg / "py.typed").is_file())
+    except OSError:
+        return False, (), ()
+    return has_git, packages, typed
 
 
 def read_project(path: Path) -> ProjectFiles:
@@ -163,7 +179,7 @@ def read_project(path: Path) -> ProjectFiles:
     Raises:
         MissingExtraError: PyYAML absent (échec fermé, jamais un faux vert).
     """
-    packages = _src_packages(path)
+    has_git, packages, typed_packages = _scan_project_tree(path)
     root = path.parent
     hook = path / ".githooks" / "pre-commit"
 
@@ -179,9 +195,7 @@ def read_project(path: Path) -> ProjectFiles:
         ci=_load(path / ".forgejo" / "workflows" / "ci.yml", root, _parse_yaml),
         makefile=_load(path / "Makefile", root, _parse_makefile),
         hook=_load(hook, root, parse_hook),
-        has_git=(path / ".git").exists(),
+        has_git=has_git,
         src_packages=packages,
-        typed_packages=tuple(
-            pkg for pkg in packages if (path / "src" / pkg / "py.typed").is_file()
-        ),
+        typed_packages=typed_packages,
     )
