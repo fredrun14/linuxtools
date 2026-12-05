@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from linuxtools.devtools.policy import Policy
-from linuxtools.devtools.rules import RULES, Ecart, RuleSpec
+from linuxtools.devtools.rules import _MAX_COMMAND, RULES, Ecart, RuleSpec, _launches
 from linuxtools.devtools.snapshot import (
     Absent,
     FileState,
@@ -1173,8 +1173,8 @@ def test_programme_lance_resout_les_variables_puis_decoupe() -> None:
     )
 
 
-def test_programme_lance_5000_prefixes_sans_recursion_dans_le_ci() -> None:
-    run = "uvx " * 2500 + "exec " * 2500 + "mypy src"
+def test_programme_lance_400_prefixes_dans_le_ci() -> None:
+    run = "uvx " * 200 + "exec " * 200 + "mypy src"
     files = _ci({"job": _job(_step(run))})
 
     assert not any(
@@ -1183,8 +1183,8 @@ def test_programme_lance_5000_prefixes_sans_recursion_dans_le_ci() -> None:
     )
 
 
-def test_programme_lance_5000_prefixes_sans_recursion_dans_le_makefile() -> None:
-    recette = "uvx " * 2500 + "exec " * 2500 + "make lint"
+def test_programme_lance_400_prefixes_dans_le_makefile() -> None:
+    recette = "uvx " * 200 + "exec " * 200 + "make lint"
     files = _ci(
         {"job": _job(_step("make all"))},
         {"all": (recette,), "lint": ("mypy src",)},
@@ -1229,3 +1229,48 @@ def test_regles_de_layout_non_evaluables_si_src_illisible(rule: str) -> None:
     spec = next(spec for spec in RULES if spec.id == rule)
 
     assert spec.evaluate(files, _policy()) is None
+
+
+def _plus_long_lancement(files: ProjectFiles) -> int:
+    """Longueur du plus long lancement stocké (jetons rejoints)."""
+    return max((len(" ".join(cmd)) for cmd, _advisory in _launches(files)), default=0)
+
+
+@pytest.mark.parametrize(
+    ("run", "variables"),
+    [
+        ("a " * 500_000, {}),  # ~1 Mio sans variable : jamais stocké
+        ("$(A)" * 400, {"A": "x" * 200}),  # substitution qui multiplie par 50
+        ("$(A) mypy", {"A": "$(B)" * 50, "B": "$(C)" * 50, "C": "x" * 200}),
+    ],
+    ids=["1-mio-sans-variable", "substitution-x50", "trois-niveaux"],
+)
+def test_lancements_du_ci_amplificateur_restent_bornes(
+    run: str, variables: dict[str, str]
+) -> None:
+    files = _ci({"job": _job(_step(run))}, variables=variables)
+
+    debut = time.perf_counter()
+    plus_long = _plus_long_lancement(files)
+
+    assert plus_long <= _MAX_COMMAND
+    assert time.perf_counter() - debut < 5
+
+
+@pytest.mark.parametrize("suffixe", ["", " || true"])
+def test_lancements_du_makefile_recursif_amplificateur_restent_bornes(
+    suffixe: str,
+) -> None:
+    ligne = "$(A)" * 400
+    cibles = {f"t{i}": (f"make t{i + 1} {ligne}{suffixe}",) for i in range(2000)}
+    files = _ci(
+        {"job": _job(_step("make t0")), "adv": _job(_step("make t1 || true"))},
+        cibles,
+        {"A": "x" * 200},
+    )
+
+    debut = time.perf_counter()
+    plus_long = _plus_long_lancement(files)
+
+    assert plus_long <= _MAX_COMMAND
+    assert time.perf_counter() - debut < 5

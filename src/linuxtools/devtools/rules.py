@@ -60,7 +60,7 @@ _UV_VALUE_OPTIONS = frozenset(
 _MAKE_VARIABLE_USE_RE = re.compile(r"\$[({]([A-Za-z_][A-Za-z0-9_.-]*)[)}]")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # ``VAR=valeur`` en tête
 _VARIABLE_DEPTH = 3  # profondeur maximale de résolution de ``$(NOM)``
-_MAX_COMMAND = 2000  # une commande plus longue après résolution n'est pas reconnue
+_MAX_COMMAND = 2000  # une ligne plus longue (avant ou après résolution) est abandonnée
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _NEEDS_PYPROJECT = ("pyproject",)
@@ -353,15 +353,18 @@ def _resolve_variables(text: str, variables: Mapping[str, str]) -> str:
     """Remplace ``$(NOM)`` et ``${NOM}`` par leur valeur (``variables`` du Makefile).
 
     La résolution s'arrête à ``_VARIABLE_DEPTH`` niveaux ; une variable inconnue
-    reste telle quelle. Un texte devenu trop long est abandonné (``""``).
-    Aucune commande n'est exécutée.
+    reste telle quelle. La longueur est contrôlée avant, puis après chaque
+    substitution : au-delà de ``_MAX_COMMAND`` la ligne est abandonnée (``""``,
+    donc non reconnue). Aucune commande n'est exécutée.
     """
+    if len(text) > _MAX_COMMAND:
+        return ""
     for _level in range(_VARIABLE_DEPTH):
         if "$" not in text:
             break
+        text = _MAKE_VARIABLE_USE_RE.sub(lambda m: variables.get(m[1], m[0]), text)
         if len(text) > _MAX_COMMAND:
             return ""
-        text = _MAKE_VARIABLE_USE_RE.sub(lambda m: variables.get(m[1], m[0]), text)
     return text
 
 
