@@ -11,7 +11,6 @@ import re
 import reprlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from itertools import dropwhile
 
 from linuxtools.devtools.policy import Policy
 from linuxtools.devtools.snapshot import (
@@ -22,13 +21,14 @@ from linuxtools.devtools.snapshot import (
 )
 
 _MAX_MESSAGE = 200  # plafond d'un message d'écart
-_MAX_SHOWN = 60  # budget de caractères (et d'éléments) d'une valeur citée
-# repr() complet d'une bombe d'alias YAML = heures : ``reprlib`` borne la profondeur
-# et chaque élément au budget, et ne coupe rien d'autre
+_SHOWN_CHARS = 60  # caractères cités au plus pour une chaîne ou un autre objet
+_SHOWN_ITEMS = 60  # éléments cités au plus pour une liste, un tuple ou un dict
+# ``repr()`` complet d'une valeur lue énorme coûte très cher : ``reprlib`` borne la
+# profondeur (2 niveaux), le nombre d'éléments et la taille de chaque élément
 _BOUNDED_REPR = reprlib.Repr()
 _BOUNDED_REPR.maxlevel = 2
-_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = _MAX_SHOWN
-_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = _MAX_SHOWN
+_BOUNDED_REPR.maxdict = _BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxtuple = _SHOWN_ITEMS
+_BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = _SHOWN_CHARS
 _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
@@ -39,13 +39,22 @@ _WRAPPERS = (["uv", "tool", "run"], ["uv", "run"], ["uvx"], ["exec"])
 _UV_VALUE_OPTIONS = frozenset(
     {
         "--group",
-        "--with",
-        "--with-requirements",
+        "--no-group",
+        "--only-group",
         "--extra",
+        "--no-extra",
+        "--with",
+        "-w",
+        "--with-editable",
+        "--with-requirements",
+        "--package",
         "--python",
-        "--project",
-        "--from",
         "-p",
+        "--project",
+        "--directory",
+        "--env-file",
+        "--config-file",
+        "--from",
     }
 )
 _MAKE_VARIABLE_USE_RE = re.compile(r"\$[({]([A-Za-z_][A-Za-z0-9_.-]*)[)}]")
@@ -299,7 +308,7 @@ def _makefile(state: object) -> MakefileData:
 def _expand(
     line: str,
     advisory: bool,  # noqa: FBT001 — drapeau interne hérité de l'étape
-    recipes: Mapping[str, tuple[str, ...]],
+    makefile: MakefileData,
     depth: int,
     expanded: set[tuple[str, bool, int]],
 ) -> list[_Launch]:
@@ -311,23 +320,24 @@ def _expand(
     """
     advisory = advisory or line.rstrip().endswith("|| true")
     launches: list[_Launch] = []
-    for command in _commands(line):
+    resolved = _resolve_variables(line, makefile.variables)  # puis on découpe
+    for command in _commands(resolved):
         launches.append((command, advisory))
         if depth == 0:
             continue
         for target in _make_targets(command):
             key = (target, advisory, depth)
-            if key in expanded or target not in recipes:
+            if key in expanded or target not in makefile.recipes:
                 continue
             expanded.add(key)
-            for recipe in recipes[target]:
-                launches += _expand(recipe, advisory, recipes, depth - 1, expanded)
+            for recipe in makefile.recipes[target]:
+                launches += _expand(recipe, advisory, makefile, depth - 1, expanded)
     return launches
 
 
 def _launches(files: ProjectFiles) -> list[_Launch]:
     """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
-    recipes = _makefile(files.makefile).recipes
+    makefile = _makefile(files.makefile)
     expanded: set[tuple[str, bool, int]] = set()
     launches: list[_Launch] = []
     for _name, job, step in _iter_steps(_loaded(files.ci)):
@@ -335,7 +345,7 @@ def _launches(files: ProjectFiles) -> list[_Launch]:
             owner.get("continue-on-error") in (True, "true") for owner in (job, step)
         )
         for line in _run_lines(step):
-            launches += _expand(line, flagged, recipes, _MAKE_DEPTH, expanded)
+            launches += _expand(line, flagged, makefile, _MAKE_DEPTH, expanded)
     return launches
 
 
@@ -355,50 +365,53 @@ def _resolve_variables(text: str, variables: Mapping[str, str]) -> str:
     return text
 
 
-def _skip_options(words: list[str]) -> list[str]:
-    """``words`` sans les options de tête, valeur comprise pour celles de uv."""
-    index = 0
+def _skip_options(words: list[str], start: int) -> int:
+    """Indice du premier mot après les options de tête (valeur de uv comprise)."""
+    index = start
     while index < len(words) and words[index].startswith("-"):
         index += 2 if words[index] in _UV_VALUE_OPTIONS else 1
-    return words[index:]
+    return index
 
 
 def _from_program(words: list[str]) -> list[str]:
-    """``words`` à partir du programme lancé (``VAR=x``, préfixes et options sautés)."""
-    words = list(dropwhile(_ASSIGNMENT_RE.match, words))
-    for prefix in _WRAPPERS:
-        if words[: len(prefix)] == prefix:
-            return _from_program(_skip_options(words[len(prefix) :]))
-    if words[:2] in (["python", "-m"], ["python3", "-m"]):
-        words = words[2:]
-    return words
+    """``words`` à partir du programme lancé (``VAR=x``, préfixes et options sautés).
 
-
-def _launched(words: list[str]) -> str:
-    """Programme lancé par ces mots, sans chemin ni ``@version``."""
-    program = _from_program(words)
-    return program[0].rsplit("/", 1)[-1].split("@")[0] if program else ""
-
-
-def _program(command: list[str], variables: Mapping[str, str]) -> str:
-    """Programme lancé par une commande (``""`` si non reconnu).
-
-    Les variables de make sont résolues, les ``VAR=valeur`` de tête ignorés, les
-    préfixes de ``_WRAPPERS`` et leurs options sautés ; ``python -m outil``
-    désigne ``outil``.
+    Les préfixes de ``_WRAPPERS`` se retirent en boucle, jamais par récursion :
+    la profondeur de la ligne lue ne peut pas faire échouer la règle.
     """
-    return _launched(_resolve_variables(" ".join(command), variables).split())
+    index = 0
+    stripped = True
+    while stripped:
+        stripped = False
+        while index < len(words) and _ASSIGNMENT_RE.match(words[index]):
+            index += 1
+        for prefix in _WRAPPERS:
+            end = index + len(prefix)
+            if words[index:end] == prefix:
+                index = _skip_options(words, end)
+                stripped = True
+    if words[index : index + 2] in (["python", "-m"], ["python3", "-m"]):
+        index += 2
+    return words[index:]
+
+
+def _program(command: list[str]) -> str:
+    """Programme lancé par une commande (``""`` si non reconnu), sans chemin ni version.
+
+    Les ``VAR=valeur`` de tête, les préfixes de ``_WRAPPERS`` et leurs options sont
+    sautés ; ``python -m outil`` désigne ``outil``. Les variables de make sont déjà
+    résolues (``_expand``).
+    """
+    program = _from_program(command)
+    return program[0].rsplit("/", 1)[-1].split("@")[0] if program else ""
 
 
 def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
     """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
 
     def check(files: ProjectFiles, _policy: Policy) -> list[str]:
-        variables = _makefile(files.makefile).variables
         launches = [
-            launch
-            for launch in _launches(files)
-            if _program(launch[0], variables) == tool
+            launch for launch in _launches(files) if _program(launch[0]) == tool
         ]
         if not launches:
             return [f"aucune étape du CI ne lance {tool}"]

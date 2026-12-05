@@ -1145,6 +1145,56 @@ def test_programme_lance_variable_inconnue_ou_trop_profonde_est_non_reconnue(
     assert _ecarts("R-13", files) == [Ecart("R-13", "aucune étape du CI ne lance mypy")]
 
 
+@pytest.mark.parametrize(
+    "run",
+    [
+        "uv run --package foo mypy src",
+        "uv run --only-group dev mypy src",
+        "uv run --no-group docs mypy src",
+        "uv run --directory sous-dossier mypy src",
+        "uv run --env-file .env mypy src",
+    ],
+)
+def test_programme_lance_saute_les_options_a_valeur_de_uv(run: str) -> None:
+    files = _ci({"job": _job(_step(run))})
+
+    assert _ecarts("R-13", files) == []
+
+
+def test_programme_lance_resout_les_variables_puis_decoupe() -> None:
+    files = _ci(
+        {"job": _job(_step("$(LINT)"))}, variables={"LINT": "ruff check && mypy src"}
+    )
+
+    assert not any(
+        "aucune étape du CI ne lance" in ecart.message
+        for ecart in _ecarts("R-13", files)
+    )
+
+
+def test_programme_lance_5000_prefixes_sans_recursion_dans_le_ci() -> None:
+    run = "uvx " * 2500 + "exec " * 2500 + "mypy src"
+    files = _ci({"job": _job(_step(run))})
+
+    assert not any(
+        "aucune étape du CI ne lance" in ecart.message
+        for ecart in _ecarts("R-13", files)
+    )
+
+
+def test_programme_lance_5000_prefixes_sans_recursion_dans_le_makefile() -> None:
+    recette = "uvx " * 2500 + "exec " * 2500 + "make lint"
+    files = _ci(
+        {"job": _job(_step("make all"))},
+        {"all": (recette,), "lint": ("mypy src",)},
+    )
+
+    assert not any(
+        "aucune étape du CI ne lance" in ecart.message
+        for ecart in _ecarts("R-13", files)
+    )
+
+
 def test_r13_suit_make_avec_variable_dans_la_recette() -> None:
     files = _ci(
         {"lint": _job(_step("make lint"))},
