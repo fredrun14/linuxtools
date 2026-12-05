@@ -1,5 +1,6 @@
 """Tests de la sous-commande ``check-conformity`` (T10)."""
 
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -188,3 +189,31 @@ def test_journal_stderr_ecrit_sans_couleur_sur_stderr(
     sortie = capsys.readouterr()
     assert sortie.out == ""
     assert sortie.err == "a\nWARNING: b\nERROR: c\n"
+
+
+def test_main_un_projet_piege_n_empeche_pas_le_rapport_de_l_autre(
+    base: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    projet_conforme: Callable[[Path, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Deux projets dont un piégé (``src`` en lien) : rapport des deux, code 1."""
+    piege = projet_conforme(base, "piege")
+    shutil.rmtree(piege / "src")
+    dehors = tmp_path_factory.mktemp("dehors")
+    (dehors / "piege").mkdir()
+    (dehors / "piege" / "__init__.py").write_text("", encoding="utf-8")
+    (piege / "src").symlink_to(dehors)
+    politique = base / "python-base" / "base-commune.toml"
+    politique.write_text(
+        politique.read_text(encoding="utf-8") + '\n[[projet]]\nnom = "piege"\n',
+        encoding="utf-8",
+    )
+
+    code = _lancer(monkeypatch, base)
+
+    sortie = capsys.readouterr().out
+    assert code == 1
+    assert "| demo | - | OK |" in sortie
+    assert "| piege | - | non évalué : R-05, R-14 |" in sortie

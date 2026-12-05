@@ -295,7 +295,8 @@ class CheckConformityCommand(CliCommand):
     def execute(self, args: argparse.Namespace) -> None:
         """Contrôle les projets et rend le tableau.
 
-        Sortie : 0 (aucun écart), 1 (au moins un écart), 2 (usage, politique
+        Sortie : 0 (aucun écart et toutes les règles évaluées), 1 (au moins un
+        écart ou une règle non évaluée), 2 (usage, politique
         invalide ou extra ``conformity`` absent). Échec fermé : sur erreur,
         aucun rapport n'est écrit sur stdout.
         """

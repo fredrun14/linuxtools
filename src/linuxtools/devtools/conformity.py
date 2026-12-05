@@ -41,12 +41,16 @@ def _validate_selection_and_waivers(
 
     Raises:
         ValueError: ``only`` et ``exclude`` ensemble, ou nom inconnu.
-        PolicyError: dérogation à une règle inconnue.
+        PolicyError: dérogation à R-00 (jamais dérogeable : un fichier absent ou
+            illisible, un contrôle interrompu ne se justifient pas) ou à une
+            règle inconnue.
     """
     validate_selection({entry.name for entry in policy.projects}, only, exclude)
-    known = {"R-00"} | {rule.id for rule in rules}
+    known = {rule.id for rule in rules}
     for entry in policy.projects:
         for derogation in entry.derogations:
+            if derogation.rule == "R-00":
+                raise PolicyError("R-00 n'est pas dérogeable")
             if derogation.rule not in known:
                 raise PolicyError(
                     f"dérogation à une règle inconnue : {derogation.rule}"
@@ -137,7 +141,8 @@ def check_projects(  # noqa: PLR0913 — signature fixée par le plan (F-12, sé
 
     Raises:
         ValueError: ``only`` et ``exclude`` donnés ensemble, ou nom inconnu.
-        PolicyError: dérogation visant une règle inconnue de ``rules``.
+        PolicyError: dérogation à R-00 (non dérogeable) ou à une règle inconnue
+            de ``rules``.
         MissingExtraError: PyYAML absent (remontée de ``read_project``).
     """
     _validate_selection_and_waivers(policy, rules, only, exclude)
@@ -161,6 +166,13 @@ def _cell(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
 
 
+def _verdict(not_evaluated: Sequence[str]) -> str:
+    """« OK » seulement si aucune règle n'est restée non évaluée."""
+    if not_evaluated:
+        return f"non évalué : {', '.join(not_evaluated)}"
+    return "OK"
+
+
 def format_markdown(reports: Sequence[ProjectReport]) -> str:
     """Rend le tableau d'écarts en Markdown.
 
@@ -168,13 +180,14 @@ def format_markdown(reports: Sequence[ProjectReport]) -> str:
         reports: Rapports des projets contrôlés.
 
     Returns:
-        Tableau ``| Projet | Règle | Écart |`` trié par projet puis règle,
-        puis les règles non évaluées et les dérogations appliquées (motif
-        affiché), puis une ligne de bilan.
+        Tableau ``| Projet | Règle | Écart |`` trié par projet puis règle
+        (« OK » seulement sans écart ni règle non évaluée), puis les règles
+        non évaluées et les dérogations appliquées (motif affiché), puis une
+        ligne de bilan.
     """
     rows = sorted(
         [(r.project, e.rule, e.message) for r in reports for e in r.ecarts]
-        + [(r.project, "-", "OK") for r in reports if not r.ecarts]
+        + [(r.project, "-", _verdict(r.not_evaluated)) for r in reports if not r.ecarts]
     )
     lines = ["| Projet | Règle | Écart |", "|---|---|---|"]
     lines += [f"| {' | '.join(map(_cell, row))} |" for row in rows]
@@ -208,6 +221,7 @@ def exit_code_for(reports: Sequence[ProjectReport]) -> int:
         reports: Rapports des projets contrôlés.
 
     Returns:
-        0 si aucun écart (dérogations exclues), sinon 1.
+        0 si aucun écart (dérogations exclues) ET aucune règle non évaluée,
+        sinon 1 : ce que le contrôle n'a pas pu prouver n'est pas conforme.
     """
-    return int(any(report.ecarts for report in reports))
+    return int(any(report.ecarts or report.not_evaluated for report in reports))
