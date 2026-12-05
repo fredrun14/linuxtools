@@ -1,9 +1,11 @@
 """Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
 
+import os
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -345,21 +347,84 @@ def test_read_project_lien_sur_un_paquet_de_src_n_est_pas_suivi(
 def test_read_project_erreur_systeme_sur_git_est_non_evaluable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Une ``OSError`` sur ``.git`` n'est pas « pas de dépôt » : état illisible."""
+    """Une ``OSError`` de ``os.stat`` sur ``.git`` n'est pas « pas de dépôt »."""
     _ecrire(tmp_path, "src/pkg/__init__.py", "")
-    reel = Path.exists
+    reel = os.stat
 
-    def _refus(self: Path) -> bool:
-        if self.name == ".git":
+    def _refus(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path).name == ".git":
             raise PermissionError("secret")
-        return reel(self)
+        return reel(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "exists", _refus)
+    monkeypatch.setattr(os, "stat", _refus)
 
     fichiers = read_project(tmp_path)
 
     assert fichiers.git == Unreadable("illisible")
     assert fichiers.src_packages == ("pkg",)
+
+
+def test_read_project_git_lien_pendant_existe_sans_etre_suivi(tmp_path: Path) -> None:
+    """``.git`` testé sans suivre le lien : un lien pendant est présent."""
+    (tmp_path / ".git").symlink_to(tmp_path / "inexistant")
+
+    assert read_project(tmp_path).git == Loaded(True)
+
+
+def test_read_project_git_absent(tmp_path: Path) -> None:
+    """Sans ``.git`` : dépôt absent (``Loaded(False)``), pas une erreur."""
+    assert read_project(tmp_path).git == Loaded(False)
+
+
+def test_read_project_git_n_est_pas_evalue_a_travers_un_lien(tmp_path: Path) -> None:
+    """Dossier de projet en lien : le ``.git`` de la cible n'est pas évalué."""
+    (tmp_path / "dehors" / ".git").mkdir(parents=True)
+    racine = tmp_path / "racine"
+    racine.mkdir()
+    (racine / "p").symlink_to(tmp_path / "dehors")
+
+    assert read_project(racine / "p").git == Unreadable("lien symbolique refusé")
+
+
+@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "is_dir", "is_file"])
+def test_read_project_erreur_systeme_sur_src_est_non_evaluable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
+) -> None:
+    """``src/`` illisible : état ``Unreadable``, jamais « 0 paquet »."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    _ecrire(tmp_path, "src/pkg/py.typed", "")
+
+    def _refus(self: Path) -> bool:
+        raise PermissionError("secret")
+
+    monkeypatch.setattr(Path, methode, _refus)
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.src == Unreadable("illisible")
+    assert fichiers.src_packages == ()
+    assert fichiers.typed_packages == ()
+
+
+def test_read_project_src_lien_ou_projet_en_lien_est_non_evaluable(
+    tmp_path: Path,
+) -> None:
+    """Un ``src`` ou un projet en lien n'est pas suivi : non évaluable."""
+    _ecrire(tmp_path / "dehors", "src/pkg/__init__.py", "")
+    avec_src_lien = tmp_path / "racine" / "a"
+    avec_src_lien.mkdir(parents=True)
+    (avec_src_lien / "src").symlink_to(tmp_path / "dehors" / "src")
+    (tmp_path / "racine" / "b").symlink_to(tmp_path / "dehors")
+
+    for projet in (avec_src_lien, tmp_path / "racine" / "b"):
+        assert read_project(projet).src == Unreadable("lien symbolique refusé")
+
+
+def test_read_project_src_absent_ou_lisible_est_evalue(tmp_path: Path) -> None:
+    """Sans ``src/`` ou avec ``src/`` lisible : évaluable (0 ou n paquets)."""
+    assert read_project(tmp_path).src == Loaded(None)
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    assert read_project(tmp_path).src == Loaded(None)
 
 
 def test_read_project_toml_imbrique_trop_profond_est_illisible(
@@ -378,25 +443,6 @@ def test_read_project_yaml_imbrique_trop_profond_est_illisible(
     _ecrire(tmp_path, _CI, "[" * 50_000 + "]" * 50_000)
 
     assert read_project(tmp_path).ci == Unreadable("imbrication trop profonde")
-
-
-@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "is_file"])
-def test_read_project_erreur_systeme_sur_l_arbre_ne_sort_pas(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
-) -> None:
-    """Une ``OSError`` sur ``src/`` ou ``.git`` n'interrompt pas la lecture."""
-    _ecrire(tmp_path, "src/pkg/__init__.py", "")
-    _ecrire(tmp_path, "src/pkg/py.typed", "")
-
-    def _refus(self: Path) -> bool:
-        raise PermissionError("secret")
-
-    monkeypatch.setattr(Path, methode, _refus)
-
-    fichiers = read_project(tmp_path)
-
-    assert fichiers.src_packages == ()
-    assert fichiers.typed_packages == ()
 
 
 def test_read_project_yaml_alias_simple_est_refuse(tmp_path: Path) -> None:

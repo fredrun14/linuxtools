@@ -10,6 +10,7 @@ le module s'importe sans cet extra.
 
 import os
 import re
+import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -78,6 +79,7 @@ class ProjectFiles:
     git: FileState  # ``Loaded(bool)`` : ``.git`` existe ? ``Unreadable`` : inconnu
     src_packages: tuple[str, ...]
     typed_packages: tuple[str, ...]
+    src: FileState = field(default_factory=lambda: Loaded(None))  # src/ lisible ?
 
 
 def _load(file: Path, root: Path, parse: Callable[[str], FileState]) -> FileState:
@@ -174,30 +176,52 @@ def _parse_makefile(text: str) -> FileState:
     )
 
 
+def _is_link(path: Path) -> bool:
+    """``path`` est-il un lien symbolique ? Une erreur système vaut « non »."""
+    try:
+        return stat.S_ISLNK(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
 def _is_real_file(path: Path) -> bool:
     """Fichier régulier, lien symbolique non suivi."""
     return path.is_file() and not path.is_symlink()
 
 
-def _scan_project_tree(
-    path: Path,
-) -> tuple[FileState, tuple[str, ...], tuple[str, ...]]:
-    """Observe l'arbre du projet : ``.git``, paquets de ``src/``, ``py.typed``.
+def _git_state(path: Path) -> FileState:
+    """``Loaded(bool)`` : ``.git`` existe-t-il (lien non suivi) ? Sinon ``Unreadable``.
 
-    Un dossier illisible (``OSError``) ou en lien symbolique donne un résultat
-    vide : jamais d'exception, jamais de parcours hors du projet.
+    Un dossier de projet en lien n'est pas traversé : ``.git`` n'y est pas évalué.
+    """
+    if _is_link(path):
+        return Unreadable("lien symbolique refusé")
+    try:
+        (path / ".git").stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return Loaded(data=False)
+    except OSError:
+        return Unreadable("illisible")
+    return Loaded(data=True)
+
+
+def _scan_src(path: Path) -> tuple[FileState, tuple[str, ...], tuple[str, ...]]:
+    """Observe ``src/`` : paquets et ``py.typed``, sans suivre de lien.
+
+    Un projet ou un ``src/`` en lien, ou une ``OSError``, rend l'état
+    ``Unreadable`` (règles non évaluables) : jamais « 0 paquet » par défaut.
+    Sans ``src/`` (ou si ce n'est pas un dossier), l'état est ``Loaded(None)``
+    avec 0 paquet : c'est un constat, pas une erreur.
 
     Returns:
-        ``(état de .git, paquets triés, paquets typés)``.
+        ``(état de src/, paquets triés, paquets typés)``.
     """
     src = path / "src"
+    if _is_link(path) or _is_link(src):
+        return Unreadable("lien symbolique refusé"), (), ()
     try:
-        git: FileState = Loaded((path / ".git").exists())
-    except OSError:
-        git = Unreadable("illisible")
-    try:
-        if path.is_symlink() or src.is_symlink() or not src.is_dir():
-            return git, (), ()
+        if not src.is_dir():
+            return Loaded(None), (), ()
         packages = tuple(
             sorted(
                 child.name
@@ -210,8 +234,8 @@ def _scan_project_tree(
         )
         typed = tuple(pkg for pkg in packages if _is_real_file(src / pkg / "py.typed"))
     except OSError:
-        return git, (), ()
-    return git, packages, typed
+        return Unreadable("illisible"), (), ()
+    return Loaded(None), packages, typed
 
 
 def read_project(path: Path) -> ProjectFiles:
@@ -227,7 +251,7 @@ def read_project(path: Path) -> ProjectFiles:
     Raises:
         MissingExtraError: PyYAML absent (échec fermé, jamais un faux vert).
     """
-    git, packages, typed_packages = _scan_project_tree(path)
+    src, packages, typed_packages = _scan_src(path)
     root = path.parent
     hook = path / ".githooks" / "pre-commit"
 
@@ -243,7 +267,8 @@ def read_project(path: Path) -> ProjectFiles:
         ci=_load(path / ".forgejo" / "workflows" / "ci.yml", root, _parse_yaml),
         makefile=_load(path / "Makefile", root, _parse_makefile),
         hook=_load(hook, root, parse_hook),
-        git=git,
+        git=_git_state(path),
+        src=src,
         src_packages=packages,
         typed_packages=typed_packages,
     )

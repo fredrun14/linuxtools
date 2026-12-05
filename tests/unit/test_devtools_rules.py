@@ -873,7 +873,7 @@ def test_r19_ecart_si_coverage_absente() -> None:
 
 # --- T7 : contrat de la table RULES (F-12) ---------------------------------
 
-_CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook", "git")
+_CHAMPS_FICHIERS = ("pyproject", "ci", "makefile", "hook", "git", "src")
 _LONG = "x" * 500
 _MAX_MESSAGE = 200
 _MAX_SHOWN_TEST = 61  # plafond de citation d'une valeur lue (60) + 1
@@ -888,6 +888,7 @@ def _avec(files: ProjectFiles, champs: Mapping[str, FileState]) -> ProjectFiles:
         makefile=champs.get("makefile", files.makefile),
         hook=champs.get("hook", files.hook),
         git=champs.get("git", files.git),
+        src=champs.get("src", files.src),
     )
 
 
@@ -990,7 +991,7 @@ def test_rules_chaque_exigence_est_un_id_du_cdc() -> None:
 
 
 def test_rules_needs_sont_des_champs_de_project_files() -> None:
-    champs = {"pyproject", "ci", "makefile", "hook", "git"}
+    champs = {"pyproject", "ci", "makefile", "hook", "git", "src"}
 
     for spec in RULES:
         assert set(spec.needs) <= champs, spec.id
@@ -1220,3 +1221,11 @@ def test_r18_ignore_un_module_qui_a_seulement_le_meme_prefixe() -> None:
     overrides = [{"module": "linuxtoolsx", "ignore_missing_imports": True}]
 
     assert _ecarts("R-18", _mypy(overrides=overrides)) == []
+
+
+@pytest.mark.parametrize("rule", ["R-05", "R-14"])
+def test_regles_de_layout_non_evaluables_si_src_illisible(rule: str) -> None:
+    files = _avec(_project(Loaded({}), src_packages=()), {"src": Unreadable("x")})
+    spec = next(spec for spec in RULES if spec.id == rule)
+
+    assert spec.evaluate(files, _policy()) is None

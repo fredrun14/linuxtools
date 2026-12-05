@@ -615,7 +615,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-05",
         "F-03",
         "un seul paquet sous src/, déclaré dans la wheel sous hatchling",
-        _NEEDS_PYPROJECT,
+        ("pyproject", "src"),
         _r05_src_layout,
     ),
     RuleSpec(
@@ -686,7 +686,7 @@ RULES: tuple[RuleSpec, ...] = (
         "R-14",
         "F-06",
         "py.typed livré par chaque paquet de src/",
-        (),
+        ("src",),
         _r14_py_typed,
     ),
     RuleSpec(
