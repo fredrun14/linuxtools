@@ -58,8 +58,7 @@ FORBIDDEN_ENV = (
     "UV_PROJECT_ENVIRONMENT",
 )
 # HYPOTHÈSE À VALIDER : nom du dépôt qui porte la politique de la base commune
-DEFAULT_POLICY_REPO = "python-base"
-DEFAULT_POLICY_FILE = "base-commune.toml"
+_DEFAULT_POLICY = "python-base/base-commune.toml"  # relatif à --root
 _MIN_GIT = (2, 32)
 _GIT_VERSION_RE = re.compile(r"git version (\d+)\.(\d+)")
 
@@ -274,8 +273,7 @@ class CheckConformityCommand(CliCommand):
             "--policy",
             type=Path,
             default=None,
-            help=f"Politique (défaut : <root>/{DEFAULT_POLICY_REPO}/"
-            f"{DEFAULT_POLICY_FILE}).",
+            help=f"Politique (défaut : <root>/{_DEFAULT_POLICY}).",
         )
 
     def execute(self, args: argparse.Namespace) -> None:
@@ -298,12 +296,9 @@ class CheckConformityCommand(CliCommand):
         """Charge la politique puis contrôle les projets (erreurs : sortie 2)."""
         if not args.root.is_dir():
             raise _UsageError(f"dossier --root introuvable : {args.root}")
-        policy_path = args.policy or (
-            args.root / DEFAULT_POLICY_REPO / DEFAULT_POLICY_FILE
-        )
         return check_projects(
             args.root,
-            load_policy(policy_path),
+            load_policy(args.policy or args.root / _DEFAULT_POLICY),
             only=args.only,
             exclude=args.exclude,
             logger=ConsoleLogger(),

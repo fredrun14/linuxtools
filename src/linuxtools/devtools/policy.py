@@ -97,10 +97,10 @@ def _check_keys(
     table: Mapping[str, object], expected: frozenset[str], where: str
 ) -> None:
     """Refuse toute clé inconnue ou manquante dans ``table``."""
-    for key in sorted(set(table) - expected):
-        raise PolicyError(f"clé inconnue [{where}].{key}")
-    for key in sorted(expected - set(table)):
-        raise PolicyError(f"clé manquante [{where}].{key}")
+    if unknown := set(table) - expected:
+        raise PolicyError(f"clé inconnue [{where}].{min(unknown)}")
+    if missing := expected - set(table):
+        raise PolicyError(f"clé manquante [{where}].{min(missing)}")
 
 
 def _text(table: Mapping[str, object], key: str, where: str) -> str:
@@ -119,7 +119,7 @@ def _integer(table: Mapping[str, object], key: str, where: str) -> int:
     return value
 
 
-def _strings(table: Mapping[str, object], key: str, where: str) -> tuple[str, ...]:
+def _string_list(table: Mapping[str, object], key: str, where: str) -> tuple[str, ...]:
     """Lit une liste non vide de chaînes."""
     value = table[key]
     if (
@@ -187,9 +187,9 @@ def _projects(data: Mapping[str, object]) -> tuple[ProjectEntry, ...]:
         raise PolicyError("[[projet]] doit être une liste non vide de tables")
     projects = tuple(_project(item) for item in raw)
     names = [project.name for project in projects]
-    for name in sorted(set(names)):
-        if names.count(name) > 1:
-            raise PolicyError(f"projet en double : {name}")
+    if len(set(names)) < len(names):
+        duplicate = min(name for name in names if names.count(name) > 1)
+        raise PolicyError(f"projet en double : {duplicate}")
     return projects
 
 
@@ -230,11 +230,11 @@ def load_policy(path: Path) -> Policy:
         tools=_tools(data),
         build_backend=_text(build, "backend", "build"),
         ruff_line_length=_integer(ruff, "line-length", "ruff"),
-        ruff_select=_strings(ruff, "select", "ruff"),
+        ruff_select=_string_list(ruff, "select", "ruff"),
         ruff_convention=_text(ruff, "convention", "ruff"),
         coverage_fail_under=_integer(coverage, "fail_under", "couverture"),
-        ci_jobs=_strings(ci, "jobs", "ci"),
-        makefile_targets=_strings(make, "cibles", "makefile"),
-        home_libs=_strings(home, "libs", "maison"),
+        ci_jobs=_string_list(ci, "jobs", "ci"),
+        makefile_targets=_string_list(make, "cibles", "makefile"),
+        home_libs=_string_list(home, "libs", "maison"),
         projects=_projects(data),
     )

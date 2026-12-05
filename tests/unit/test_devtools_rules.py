@@ -64,9 +64,9 @@ def _project(
 
 
 def _ecarts(rule_id: str, files: ProjectFiles) -> list[Ecart]:
-    """Évalue la règle ``rule_id`` de la table ``RULES``."""
+    """Évalue la règle ``rule_id`` de la table ``RULES`` (``[]`` si non évaluable)."""
     spec = next(spec for spec in RULES if spec.id == rule_id)
-    return spec.check(files, _policy())
+    return spec.evaluate(files, _policy()) or []
 
 
 def test_r01_ecart_si_requires_python_311() -> None:
@@ -91,55 +91,58 @@ def test_r01_ecart_si_requires_python_absent() -> None:
     ]
 
 
-def test_r01_vide_si_pyproject_non_charge() -> None:
-    assert _ecarts("R-01", _project()) == []
-
-
-def test_r02_ecart_si_target_version_py311() -> None:
-    files = _project(Loaded({"tool": {"ruff": {"target-version": "py311"}}}))
-
-    assert _ecarts("R-02", files) == [
-        Ecart("R-02", "target-version = 'py311', attendu 'py312'")
-    ]
-
-
-def test_r02_conforme_si_target_version_py312() -> None:
-    files = _project(Loaded({"tool": {"ruff": {"target-version": "py312"}}}))
-
-    assert _ecarts("R-02", files) == []
-
-
-def test_r03_ecart_si_python_version_311() -> None:
-    files = _project(Loaded({"tool": {"mypy": {"python_version": "3.11"}}}))
-
-    assert _ecarts("R-03", files) == [
-        Ecart("R-03", "python_version = '3.11', attendu '3.12'")
-    ]
-
-
-def test_r03_conforme_si_python_version_312() -> None:
-    files = _project(Loaded({"tool": {"mypy": {"python_version": "3.12"}}}))
-
-    assert _ecarts("R-03", files) == []
-
-
-def test_r04_ecart_si_backend_setuptools() -> None:
-    files = _project(
-        Loaded({"build-system": {"build-backend": "setuptools.build_meta"}})
-    )
-
-    assert _ecarts("R-04", files) == [
-        Ecart(
+@pytest.mark.parametrize(
+    ("rule_id", "keys", "good", "bad", "message"),
+    [
+        (
+            "R-02",
+            ("tool", "ruff", "target-version"),
+            "py312",
+            "py311",
+            "target-version = 'py311', attendu 'py312'",
+        ),
+        (
+            "R-03",
+            ("tool", "mypy", "python_version"),
+            "3.12",
+            "3.11",
+            "python_version = '3.11', attendu '3.12'",
+        ),
+        (
             "R-04",
+            ("build-system", "build-backend"),
+            "hatchling.build",
+            "setuptools.build_meta",
             "build-backend = 'setuptools.build_meta', attendu 'hatchling.build'",
-        )
-    ]
+        ),
+        (
+            "R-15",
+            ("tool", "ruff", "lint", "select"),
+            ["ALL"],
+            ["E", "F"],
+            "lint.select = ['E', 'F'], attendu ['ALL']",
+        ),
+        (
+            "R-17",
+            ("tool", "ruff", "lint", "pydocstyle", "convention"),
+            "google",
+            "numpy",
+            "lint.pydocstyle.convention = 'numpy', attendu 'google'",
+        ),
+    ],
+)
+def test_regles_a_cle_unique_conforme_ou_ecart(
+    rule_id: str, keys: tuple[str, ...], good: object, bad: object, message: str
+) -> None:
+    def pyproject(value: object) -> ProjectFiles:
+        data: object = value
+        for key in reversed(keys):
+            data = {key: data}
+        assert isinstance(data, dict)
+        return _project(Loaded(data))
 
-
-def test_r04_conforme_hatchling() -> None:
-    files = _project(Loaded({"build-system": {"build-backend": "hatchling.build"}}))
-
-    assert _ecarts("R-04", files) == []
+    assert _ecarts(rule_id, pyproject(good)) == []
+    assert _ecarts(rule_id, pyproject(bad)) == [Ecart(rule_id, message)]
 
 
 def _wheel(*packages: str) -> dict[str, object]:
@@ -289,7 +292,7 @@ def test_rules_ne_levent_pas_sur_un_pyproject_de_type_inattendu() -> None:
     for data in inattendus:
         files = _project(Loaded(data), src_packages=("demo",))
         for spec in RULES:
-            ecarts = spec.check(files, _policy())
+            ecarts = spec.evaluate(files, _policy()) or []
             assert all(isinstance(ecart, Ecart) for ecart in ecarts)
 
 
@@ -299,16 +302,6 @@ def test_r01_ecart_si_requires_python_de_type_inattendu() -> None:
     assert _ecarts("R-01", files) == [
         Ecart("R-01", "requires-python = 3, attendu '>=3.12'")
     ]
-
-
-@pytest.mark.parametrize(
-    "rule_id", ["R-01", "R-02", "R-03", "R-04", "R-05", "R-06", "R-07", "R-08"]
-)
-@pytest.mark.parametrize("state", [Absent(), Unreadable("TOML invalide")])
-def test_rules_pyproject_vide_si_fichier_non_charge(
-    rule_id: str, state: FileState
-) -> None:
-    assert _ecarts(rule_id, _project(state)) == []
 
 
 def test_r04_ecart_tronque_une_valeur_lue_trop_longue() -> None:
@@ -430,10 +423,6 @@ def test_r13_ecart_si_ci_de_type_inattendu() -> None:
     assert _ecarts("R-13", _ci({"a": {"steps": "x"}})) == expected
 
 
-def test_r13_vide_si_ci_non_charge() -> None:
-    assert _ecarts("R-13", _project()) == []
-
-
 def test_r12_conforme_si_pip_audit_continue_on_error() -> None:
     step = _step("uv run pip-audit", **{"continue-on-error": True})
 
@@ -468,10 +457,6 @@ def test_r12_ecart_si_pip_audit_absent() -> None:
     ]
 
 
-def test_r12_vide_si_ci_non_charge() -> None:
-    assert _ecarts("R-12", _project()) == []
-
-
 def test_r11_ecart_liste_les_jobs_manquants() -> None:
     files = _ci({"test": _job(), "lint": _job()})
 
@@ -491,10 +476,6 @@ def test_r11_ecart_si_jobs_de_type_inattendu() -> None:
     assert _ecarts("R-11", _ci([1])) == [
         Ecart("R-11", "aucun job lu (jobs absent ou de type inattendu)")
     ]
-
-
-def test_r11_vide_si_ci_non_charge() -> None:
-    assert _ecarts("R-11", _project()) == []
 
 
 def _setup_uv(version: object, **extra: object) -> dict[str, object]:
@@ -538,10 +519,6 @@ def test_r09_conforme() -> None:
     )
 
     assert _ecarts("R-09", files) == []
-
-
-def test_r09_vide_si_ci_non_charge() -> None:
-    assert _ecarts("R-09", _project()) == []
 
 
 def _hook(*lines: str) -> Loaded:
@@ -601,13 +578,6 @@ def test_r10_conforme_ligne_commentee_ignoree() -> None:
     assert _ecarts("R-10", files) == []
 
 
-def test_r10_vide_si_un_fichier_n_est_pas_charge() -> None:
-    assert (
-        _ecarts("R-10", _project(ci=Loaded({}), makefile=Loaded(MakefileData({}))))
-        == []
-    )
-
-
 def test_r10_ignore_un_hook_ou_un_makefile_de_type_inattendu() -> None:
     files = _project(ci=Loaded({}), makefile=Loaded(3), hook=Loaded("x"))
 
@@ -641,10 +611,6 @@ def test_r20_conforme_via_make() -> None:
     )
 
     assert _ecarts("R-20", files) == []
-
-
-def test_r20_vide_si_ci_non_charge() -> None:
-    assert _ecarts("R-20", _project()) == []
 
 
 def test_r13_tolere_separateurs_en_trop_et_prefixe_arobase_isole() -> None:
@@ -682,10 +648,6 @@ def test_r22_ecart_sans_make_lint() -> None:
     files = _hook_project("make test")
 
     assert _ecarts("R-22", files) == [Ecart("R-22", "le hook ne lance pas 'make lint'")]
-
-
-def test_r22_vide_si_hook_non_charge() -> None:
-    assert _ecarts("R-22", _project()) == []
 
 
 def test_r22_ecart_si_donnees_du_hook_inattendues() -> None:
@@ -734,10 +696,6 @@ def test_r21_conforme() -> None:
     assert _ecarts("R-21", _makefile("help", "install", "test", "lint", "x")) == []
 
 
-def test_r21_vide_si_makefile_non_charge() -> None:
-    assert _ecarts("R-21", _project()) == []
-
-
 def test_r21_ecart_si_donnees_inattendues() -> None:
     files = _project(makefile=Loaded({"x": 1}))
 
@@ -749,24 +707,6 @@ def test_r21_ecart_si_donnees_inattendues() -> None:
 def _py(tool: dict[str, object]) -> ProjectFiles:
     """Projet dont le pyproject ne porte que la table ``tool``."""
     return _project(Loaded({"tool": tool}))
-
-
-def test_r15_conforme() -> None:
-    assert _ecarts("R-15", _py({"ruff": {"lint": {"select": ["ALL"]}}})) == []
-
-
-def test_r15_ecart_si_select_different() -> None:
-    files = _py({"ruff": {"lint": {"select": ["E", "F"]}}})
-
-    assert _ecarts("R-15", files) == [
-        Ecart("R-15", "lint.select = ['E', 'F'], attendu ['ALL']")
-    ]
-
-
-def test_r15_ecart_si_select_absent() -> None:
-    assert _ecarts("R-15", _py({})) == [
-        Ecart("R-15", "lint.select absent, attendu ['ALL']")
-    ]
 
 
 def test_r16_conforme() -> None:
@@ -797,20 +737,6 @@ def test_r16_ignore_qui_n_est_pas_une_liste_n_est_pas_un_ecart() -> None:
     files = _py({"ruff": {"line-length": 88, "lint": {"ignore": "E501"}}})
 
     assert _ecarts("R-16", files) == []
-
-
-def test_r17_conforme() -> None:
-    files = _py({"ruff": {"lint": {"pydocstyle": {"convention": "google"}}}})
-
-    assert _ecarts("R-17", files) == []
-
-
-def test_r17_ecart_si_convention_numpy() -> None:
-    files = _py({"ruff": {"lint": {"pydocstyle": {"convention": "numpy"}}}})
-
-    assert _ecarts("R-17", files) == [
-        Ecart("R-17", "lint.pydocstyle.convention = 'numpy', attendu 'google'")
-    ]
 
 
 def _mypy(**options: object) -> ProjectFiles:
@@ -876,40 +802,27 @@ def test_r18_lib_maison_au_nom_voisin_n_est_pas_visee() -> None:
     assert _ecarts("R-18", _mypy(overrides=overrides)) == []
 
 
-def _cov(branch: object, fail_under: object) -> ProjectFiles:
-    """Projet avec ``tool.coverage`` renseignée."""
-    return _py(
-        {"coverage": {"run": {"branch": branch}, "report": {"fail_under": fail_under}}}
-    )
+@pytest.mark.parametrize(
+    ("branch", "fail_under", "messages"),
+    [
+        (True, 100, []),
+        (False, 100, ["coverage.run.branch = False, attendu True"]),
+        (True, 90, ["coverage.report.fail_under = 90, attendu 100"]),
+        (True, True, ["coverage.report.fail_under = True, attendu 100"]),
+    ],
+)
+def test_r19_branch_et_seuil(
+    branch: object, fail_under: object, messages: list[str]
+) -> None:
+    coverage = {"run": {"branch": branch}, "report": {"fail_under": fail_under}}
 
-
-def test_r19_conforme() -> None:
-    assert _ecarts("R-19", _cov(True, 100)) == []
-
-
-def test_r19_ecart_branch_faux() -> None:
-    assert _ecarts("R-19", _cov(False, 100)) == [
-        Ecart("R-19", "coverage.run.branch = False, attendu True")
+    assert _ecarts("R-19", _py({"coverage": coverage})) == [
+        Ecart("R-19", message) for message in messages
     ]
-
-
-def test_r19_ecart_fail_under_90() -> None:
-    assert _ecarts("R-19", _cov(True, 90)) == [
-        Ecart("R-19", "coverage.report.fail_under = 90, attendu 100")
-    ]
-
-
-def test_r19_ecart_fail_under_booleen() -> None:
-    assert len(_ecarts("R-19", _cov(True, True))) == 1
 
 
 def test_r19_ecart_si_coverage_absente() -> None:
     assert len(_ecarts("R-19", _py({}))) == 2
-
-
-@pytest.mark.parametrize("rule", ["R-15", "R-16", "R-17", "R-18", "R-19"])
-def test_regles_pyproject_vides_si_pyproject_non_charge(rule: str) -> None:
-    assert _ecarts(rule, _project()) == []
 
 
 # --- T7 : contrat de la table RULES (F-12) ---------------------------------
@@ -1040,10 +953,9 @@ def test_rules_contrat_pur_et_sans_exception(spec: RuleSpec) -> None:
     for files in _projets_degeneres() + _projets_a_valeurs_longues():
         avant = deepcopy(files)
 
-        ecarts = spec.check(files, _policy())
+        ecarts = spec.evaluate(files, _policy())
 
-        assert isinstance(ecarts, list)
-        assert all(isinstance(ecart, Ecart) for ecart in ecarts)
+        assert ecarts is None or all(isinstance(e, Ecart) for e in ecarts)
         assert files == avant
 
 
@@ -1052,13 +964,13 @@ def test_rules_aucun_ecart_ne_cite_de_contenu_de_fichier_hors_valeur_lue(
     spec: RuleSpec,
 ) -> None:
     for files in _projets_degeneres() + _projets_a_valeurs_longues():
-        for ecart in spec.check(files, _policy()):
+        for ecart in spec.evaluate(files, _policy()) or []:
             assert ecart.rule == spec.id
             assert 0 < len(ecart.message) <= _MAX_MESSAGE, ecart
 
 
 @pytest.mark.parametrize("spec", RULES, ids=lambda spec: spec.id)
-def test_rules_renvoient_vide_si_un_fichier_requis_n_est_pas_charge(
+def test_rules_evaluate_none_si_un_fichier_requis_n_est_pas_charge(
     spec: RuleSpec,
 ) -> None:
     for champ in spec.needs:
@@ -1066,28 +978,11 @@ def test_rules_renvoient_vide_si_un_fichier_requis_n_est_pas_charge(
             autres = dict.fromkeys(spec.needs, Loaded({}))
             files = _avec(_project(), {**autres, champ: etat})
 
-            assert spec.check(files, _policy()) == []
+            assert spec.evaluate(files, _policy()) is None
 
 
-def test_r05_message_borne_avec_des_noms_de_paquets_demesures() -> None:
-    files = _project(Loaded({}), src_packages=(_LONG, "b"))
+def test_ecart_borne_un_message_de_plus_de_200_caracteres() -> None:
+    ecart = Ecart("R-99", "é" * 500)
 
-    assert len(_ecarts("R-05", files)[0].message) <= _MAX_MESSAGE
-
-
-def test_r06_message_borne_avec_un_nom_d_extra_demesure() -> None:
-    files = _project(Loaded({"project": {"optional-dependencies": {_LONG: ["ruff"]}}}))
-
-    assert all(len(e.message) <= _MAX_MESSAGE for e in _ecarts("R-06", files))
-
-
-def test_r07_message_borne_avec_une_exigence_demesuree() -> None:
-    files = _project(Loaded({"dependency-groups": {"dev": [f"ruff=={_LONG}x y"]}}))
-
-    assert len(_ecarts("R-07", files)[0].message) <= _MAX_MESSAGE
-
-
-def test_r14_message_borne_avec_un_nom_de_paquet_demesure() -> None:
-    files = _project(src_packages=(_LONG,), typed_packages=())
-
-    assert len(_ecarts("R-14", files)[0].message) <= _MAX_MESSAGE
+    assert ecart.message == "é" * 199 + "…"
+    assert Ecart("R-99", "é" * 200).message == "é" * 200

@@ -75,8 +75,8 @@ def _make_project(root: Path, name: str, files: dict[str, str] | None = None) ->
 def _rule(rule_id: str, *needs: str, message: str = "écart de test") -> RuleSpec:
     """Règle de test qui produit toujours un écart."""
 
-    def check(_files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-        return [Ecart(rule_id, message)]
+    def check(_files: ProjectFiles, _policy: Policy) -> list[str]:
+        return [message]
 
     return RuleSpec(rule_id, "F-12", "règle de test", needs, check)
 

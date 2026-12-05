@@ -2,13 +2,13 @@
 
 Contrat de toute règle (``Rule``) : fonction **pure** (aucune E/S), qui ne
 lève **jamais** (clé absente ou de type inattendu = écart, jamais exception)
-et qui renvoie ``[]`` si un fichier dont elle dépend n'est pas ``Loaded`` (le
-moteur signale déjà ce fichier). Ajouter une règle = une fonction + une entrée
-de ``RULES``.
+et qui renvoie des **messages** (``str``). ``RuleSpec.evaluate`` ne l'appelle que
+si les fichiers de ``needs`` sont ``Loaded`` (le moteur signale les autres) et
+fabrique les ``Ecart``. Ajouter une règle = une fonction + une entrée de ``RULES``.
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
 from linuxtools.devtools.policy import Policy
@@ -19,28 +19,34 @@ from linuxtools.devtools.snapshot import (
     ProjectFiles,
 )
 
-_MAX_SHOWN = 60  # plafond d'affichage d'une valeur lue dans un message
+_MAX_MESSAGE = 200  # plafond d'un message d'écart
+_MAX_SHOWN = 60  # plafond de lecture d'une valeur citée dans un message
 _DEV_TOOLS = ("mypy", "pytest", "ruff")  # outils de dev : groupes, jamais extras
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MAKE_DEPTH = 3  # profondeur maximale du suivi de ``make <cible>``
-_ADVISORY_TAIL = "|| true"
 _MAKE_WORDS = ("make", "$(MAKE)")
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
-
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
+_PY = ("pyproject",)
 
 _Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
 
 
 @dataclass(frozen=True)
 class Ecart:
-    """Écart d'un projet à une règle."""
+    """Écart d'un projet à une règle ; le message est borné à 200 caractères."""
 
     rule: str  # "R-04"
     message: str  # français, sans contenu de fichier hors valeur lue de la clé
 
+    def __post_init__(self) -> None:
+        """Borne le message (seul endroit où l'on tronque)."""
+        short = self.message[: _MAX_MESSAGE - 1] + "…"
+        message = short if len(self.message) > _MAX_MESSAGE else self.message
+        object.__setattr__(self, "message", message)
 
-Rule = Callable[[ProjectFiles, Policy], list[Ecart]]
+
+Rule = Callable[[ProjectFiles, Policy], list[str]]
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,17 @@ class RuleSpec:
     description: str  # une phrase, pour le rapport
     needs: tuple[str, ...]  # champs requis de ProjectFiles (doivent être Loaded)
     check: Rule
+
+    def evaluate(self, files: ProjectFiles, policy: Policy) -> list[Ecart] | None:
+        """Applique la règle ; seul endroit où la garde ``needs`` est testée.
+
+        Returns:
+            ``None`` si un fichier requis n'est pas ``Loaded`` (règle non
+            évaluable), sinon les écarts (``[]`` si conforme).
+        """
+        if not all(isinstance(getattr(files, need), Loaded) for need in self.needs):
+            return None
+        return [Ecart(self.id, message) for message in self.check(files, policy)]
 
 
 def _dig(data: object, *keys: str) -> object | None:
@@ -74,94 +91,8 @@ def _dig(data: object, *keys: str) -> object | None:
 
 
 def _loaded(state: object) -> object | None:
-    """Retourne ``data`` d'un ``Loaded``, sinon ``None`` (règle non évaluable)."""
+    """Retourne ``data`` d'un ``Loaded``, sinon ``None``."""
     return state.data if isinstance(state, Loaded) else None
-
-
-def _found(label: str, value: object | None) -> str:
-    """Formule la valeur lue de ``label`` (absente, ou ``repr`` plafonné)."""
-    if value is None:
-        return f"{label} absent"
-    shown = repr(value)
-    if len(shown) > _MAX_SHOWN:
-        shown = shown[: _MAX_SHOWN - 1] + "…"
-    return f"{label} = {shown}"
-
-
-def _expect(
-    rule: str, label: str, value: object | None, expected: object
-) -> list[Ecart]:
-    """Écart si ``value`` diffère de ``expected`` (valeur lue et attendue citées)."""
-    if value == expected:
-        return []
-    return [Ecart(rule, f"{_found(label, value)}, attendu {expected!r}")]
-
-
-def _r01_requires_python(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-01 : ``project.requires-python`` vaut la valeur de la politique."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    value = _dig(data, "project", "requires-python")
-    if isinstance(value, str):
-        value = value.strip()
-    return _expect("R-01", "requires-python", value, policy.requires_python)
-
-
-def _check_key(
-    files: ProjectFiles,
-    rule: str,
-    keys: tuple[str, ...],
-    expected: object,
-) -> list[Ecart]:
-    """Compare une clé de ``pyproject.toml`` à sa valeur attendue.
-
-    Returns:
-        ``[]`` si le fichier n'est pas ``Loaded`` ou si la valeur est conforme.
-    """
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    return _expect(rule, keys[-1], _dig(data, *keys), expected)
-
-
-def _r02_ruff_target(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-02 : ``tool.ruff.target-version`` vaut la cible de la politique."""
-    keys = ("tool", "ruff", "target-version")
-    return _check_key(files, "R-02", keys, policy.ruff_target)
-
-
-def _r03_mypy_python(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-03 : ``tool.mypy.python_version`` vaut le Python minimal."""
-    keys = ("tool", "mypy", "python_version")
-    return _check_key(files, "R-03", keys, policy.python_min)
-
-
-def _r04_build_backend(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-04 : ``build-system.build-backend`` vaut le backend de la politique."""
-    keys = ("build-system", "build-backend")
-    return _check_key(files, "R-04", keys, policy.build_backend)
-
-
-def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch."""
-    data = _loaded(files.pyproject)
-    packages = files.src_packages
-    if data is None:
-        return []
-    if len(packages) != 1:
-        found = _clip(", ".join(packages) or "aucun")
-        return [
-            Ecart("R-05", f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1")
-        ]
-    keys = ("tool", "hatch", "build", "targets", "wheel", "packages")
-    return _expect("R-05", "packages", _dig(data, *keys), [f"src/{packages[0]}"])
-
-
-def _requirement_name(requirement: str) -> str | None:
-    """Nom de paquet d'une exigence PEP 508, en minuscules (extras ignorés)."""
-    match = _NAME_RE.match(requirement)
-    return match.group(1).lower() if match else None
 
 
 def _strings(value: object) -> list[str]:
@@ -171,87 +102,105 @@ def _strings(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
-def _extras_with_dev_tools(extras: object) -> list[Ecart]:
-    """Un écart R-06 par extra contenant un outil de dev."""
-    if not isinstance(extras, Mapping):
+def _expect(label: str, value: object | None, expected: object) -> list[str]:
+    """Écart si ``value`` diffère de ``expected`` (valeur lue et attendue citées).
+
+    Le type compte : un ``bool`` n'est pas un entier, ``1`` n'est pas ``True``.
+    """
+    if value == expected and type(value) is type(expected):
         return []
-    return [
-        Ecart("R-06", f"l'extra {_clip(repr(name))} contient l'outil de dev {tool!r}")
-        for name, requirements in sorted(extras.items())
+    read = repr(value)
+    if len(read) > _MAX_SHOWN:  # plafond de lecture : ne pas copier une longue valeur
+        read = read[: _MAX_SHOWN - 1] + "…"
+    shown = "absent" if value is None else f"= {read}"
+    return [f"{label} {shown}, attendu {expected!r}"]
+
+
+def _missing(label: str, wanted: Iterable[str], present: Iterable[str]) -> list[str]:
+    """Message listant, triés, les ``wanted`` absents de ``present`` (sinon ``[]``)."""
+    missing = sorted(set(wanted) - set(present))
+    return [f"{label} : {', '.join(missing)}"] if missing else []
+
+
+def _strip(value: object | None) -> object | None:
+    """``value`` sans espaces de bord si c'est une chaîne."""
+    return value.strip() if isinstance(value, str) else value
+
+
+def _key_check(
+    keys: tuple[str, ...],
+    label: str,
+    want: Callable[[Policy], object],
+    clean: Callable[[object | None], object | None] = lambda value: value,
+) -> Rule:
+    """Règle « la clé ``keys`` de pyproject.toml vaut ``want(policy)`` »."""
+
+    def check(files: ProjectFiles, policy: Policy) -> list[str]:
+        value = clean(_dig(_loaded(files.pyproject), *keys))
+        return _expect(label, value, want(policy))
+
+    return check
+
+
+def _r05_src_layout(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-05 : un seul paquet sous ``src/``, déclaré dans la wheel hatch."""
+    packages = files.src_packages
+    if len(packages) != 1:
+        found = ", ".join(packages) or "aucun"
+        return [f"{len(packages)} paquet(s) sous src/ ({found}), attendu 1"]
+    keys = ("tool", "hatch", "build", "targets", "wheel", "packages")
+    value = _dig(_loaded(files.pyproject), *keys)
+    return _expect("packages", value, [f"src/{packages[0]}"])
+
+
+def _requirement_name(requirement: str) -> str | None:
+    """Nom de paquet d'une exigence PEP 508, en minuscules (extras ignorés)."""
+    match = _NAME_RE.match(requirement)
+    return match.group(1).lower() if match else None
+
+
+def _r06_dev_tools_in_groups(files: ProjectFiles, _policy: Policy) -> list[str]:
+    """R-06 : ruff, mypy et pytest vivent dans ``dependency-groups.dev``."""
+    data = _loaded(files.pyproject)
+    extras = _dig(data, "project", "optional-dependencies")
+    findings = [
+        f"l'extra {name!r} contient l'outil de dev {tool!r}"
+        for name, requirements in sorted(
+            extras.items() if isinstance(extras, Mapping) else ()
+        )
         for tool in _DEV_TOOLS
         if tool in {_requirement_name(req) for req in _strings(requirements)}
     ]
-
-
-def _r06_dev_tools_in_groups(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-    """R-06 : ruff, mypy et pytest vivent dans ``dependency-groups.dev``."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    findings = _extras_with_dev_tools(_dig(data, "project", "optional-dependencies"))
     if not isinstance(_dig(data, "dependency-groups", "dev"), list):
-        findings.append(Ecart("R-06", "dependency-groups.dev absent"))
+        findings.append("dependency-groups.dev absent")
     return findings
 
 
-def _pinned(tool: str) -> re.Pattern[str]:
-    """Motif d'une exigence épinglée ``<tool>==<version>`` (version capturée)."""
-    return re.compile(
+def _pin_check(tool: str) -> Rule:
+    """Règle « aucun groupe n'épingle ``tool`` à la version de la politique »."""
+    pinned = re.compile(
         rf"^\s*{re.escape(tool)}\s*==\s*([0-9][^\s;]*)\s*$", re.IGNORECASE
     )
 
+    def check(files: ProjectFiles, policy: Policy) -> list[str]:
+        groups = _dig(_loaded(files.pyproject), "dependency-groups")
+        requirements = [
+            req
+            for group in (groups.values() if isinstance(groups, Mapping) else ())
+            for req in _strings(group)
+        ]
+        expected = policy.tools[tool]
+        for requirement in requirements:
+            match = pinned.match(requirement)
+            if match and match.group(1) == expected:
+                return []
+        read = [req for req in requirements if _requirement_name(req) == tool]
+        wanted = f"attendu '{tool}=={expected}'"
+        if not read:
+            return [f"{tool} absent des dependency-groups, {wanted}"]
+        return [f"{tool} : exigence lue {', '.join(map(repr, read))}, {wanted}"]
 
-def _group_requirements(data: object) -> list[str]:
-    """Exigences (``str`` seulement) de toutes les listes de ``dependency-groups``."""
-    groups = _dig(data, "dependency-groups")
-    if not isinstance(groups, Mapping):
-        return []
-    return [req for group in groups.values() for req in _strings(group)]
-
-
-def _check_pin(
-    files: ProjectFiles, rule: str, tool: str, policy: Policy
-) -> list[Ecart]:
-    """Écart si aucun groupe n'épingle ``tool`` à la version de la politique."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    expected = policy.tools[tool]
-    requirements = _group_requirements(data)
-    pattern = _pinned(tool)
-    for requirement in requirements:
-        match = pattern.match(requirement)
-        if match and match.group(1) == expected:
-            return []
-    read = [req for req in requirements if _requirement_name(req) == tool]
-    wanted = f"attendu '{tool}=={expected}'"
-    if not read:
-        return [Ecart(rule, f"{tool} absent des dependency-groups, {wanted}")]
-    lines = _clip(", ".join(repr(req) for req in read), 120)
-    return [Ecart(rule, f"{tool} : exigence lue {lines}, {wanted}")]
-
-
-def _r07_ruff_pin(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-07 : ruff épinglé ``==`` à la version de la politique."""
-    return _check_pin(files, "R-07", "ruff", policy)
-
-
-def _r08_mypy_pin(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-08 : mypy épinglé ``==`` à la version de la politique."""
-    return _check_pin(files, "R-08", "mypy", policy)
-
-
-def _clip(text: str, limit: int = _MAX_SHOWN) -> str:
-    """Tronque ``text`` à ``limit`` caractères (``…`` en fin si coupé)."""
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def _jobs(ci: object) -> dict[str, Mapping[str, object]]:
-    """Jobs (mappings) de ``ci.yml`` ; ``{}`` si ``jobs`` est inexploitable."""
-    jobs = _dig(ci, "jobs")
-    if not isinstance(jobs, Mapping):
-        return {}
-    return {str(name): job for name, job in jobs.items() if isinstance(job, Mapping)}
+    return check
 
 
 def _iter_steps(
@@ -263,12 +212,12 @@ def _iter_steps(
         ``(nom du job, job, étape)`` ; une étape qui n'est pas un mapping est
         ignorée.
     """
-    for name, job in _jobs(ci).items():
-        steps = job.get("steps")
-        if isinstance(steps, list):
-            for step in steps:
-                if isinstance(step, Mapping):
-                    yield name, job, step
+    jobs = _dig(ci, "jobs")
+    for name, job in jobs.items() if isinstance(jobs, Mapping) else ():
+        steps = _dig(job, "steps")
+        for step in steps if isinstance(steps, list) else ():
+            if isinstance(step, Mapping):
+                yield str(name), job, step
 
 
 def _run_lines(step: Mapping[str, object]) -> list[str]:
@@ -298,7 +247,7 @@ def _commands(line: str) -> list[list[str]]:
 
 def _make_targets(command: list[str]) -> list[str]:
     """Cibles d'une commande ``make …`` (options et affectations ignorées)."""
-    if command[0] not in _MAKE_WORDS:
+    if not command or command[0] not in _MAKE_WORDS:
         return []
     return [tok for tok in command[1:] if not tok.startswith("-") and "=" not in tok]
 
@@ -317,7 +266,7 @@ def _expand(
     seen: frozenset[str],
 ) -> list[_Launch]:
     """Commandes lancées par une ligne, ``make <cible>`` suivi jusqu'à ``depth``."""
-    advisory = advisory or line.rstrip().endswith(_ADVISORY_TAIL)
+    advisory = advisory or line.rstrip().endswith("|| true")
     launches: list[_Launch] = []
     for command in _commands(line):
         launches.append((command, advisory))
@@ -333,67 +282,64 @@ def _expand(
     return launches
 
 
-def _is_true(value: object) -> bool:
-    """``continue-on-error`` actif : booléen ``True`` ou chaîne ``"true"``."""
-    return value is True or value == "true"
-
-
 def _launches(files: ProjectFiles) -> list[_Launch]:
     """Toutes les commandes lancées par les étapes du CI (``make`` suivi)."""
-    data = _loaded(files.ci)
     recipes = _recipes(files.makefile)
     launches: list[_Launch] = []
-    for _name, job, step in _iter_steps(data):
-        flagged = _is_true(job.get("continue-on-error")) or _is_true(
-            step.get("continue-on-error")
+    for _name, job, step in _iter_steps(_loaded(files.ci)):
+        flagged = any(
+            owner.get("continue-on-error") in (True, "true") for owner in (job, step)
         )
         for line in _run_lines(step):
             launches += _expand(line, flagged, recipes, _MAKE_DEPTH, frozenset())
     return launches
 
 
-def _runs(command: list[str], tool: str) -> bool:
-    """La commande contient le jeton ``tool`` (ou un chemin finissant par lui)."""
-    return any(token == tool or token.endswith(f"/{tool}") for token in command)
+def _launch_check(tool: str, ok: Callable[[list[_Launch]], bool], message: str) -> Rule:
+    """Règle sur les lancements de ``tool`` par le CI : présent, puis ``ok``."""
+
+    def check(files: ProjectFiles, _policy: Policy) -> list[str]:
+        launches = [
+            launch
+            for launch in _launches(files)
+            if any(tok == tool or tok.endswith(f"/{tool}") for tok in launch[0])
+        ]
+        if not launches:
+            return [f"aucune étape du CI ne lance {tool}"]
+        return [] if ok(launches) else [message]
+
+    return check
 
 
-def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+def _r09_uv_version(files: ProjectFiles, policy: Policy) -> list[str]:
     """R-09 : chaque étape ``setup-uv`` fixe la version d'uv de la politique."""
-    data = _loaded(files.ci)
-    if data is None:
-        return []
-    findings: list[Ecart] = []
-    found = False
-    for job, _job_data, step in _iter_steps(data):
-        uses = step.get("uses")
-        if not isinstance(uses, str) or "setup-uv" not in uses:
-            continue
-        found = True
-        label = f"{_clip(job)} : setup-uv version"
-        findings += _expect(
-            "R-09", label, _dig(step, "with", "version"), policy.tools["uv"]
+    steps = [
+        (job, step)
+        for job, _job_data, step in _iter_steps(_loaded(files.ci))
+        if isinstance(uses := step.get("uses"), str) and "setup-uv" in uses
+    ]
+    if not steps:
+        return ["aucune étape setup-uv dans le CI"]
+    return [
+        message
+        for job, step in steps
+        for message in _expect(
+            f"{job} : setup-uv version",
+            _dig(step, "with", "version"),
+            policy.tools["uv"],
         )
-    if not found:
-        return [Ecart("R-09", "aucune étape setup-uv dans le CI")]
-    return findings
+    ]
 
 
-def _at_version(lines: list[str]) -> str | None:
-    """Premier ``ruff@…`` ou ``mypy@…`` lu dans ces lignes, ``None`` sinon."""
-    for line in lines:
-        match = _AT_VERSION_RE.search(line)
-        if match:
-            return match.group(0)
-    return None
-
-
-def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-10 : aucun ``ruff@``/``mypy@`` dans le CI, le Makefile ni le hook."""
-    ci, makefile, hook = (_loaded(s) for s in (files.ci, files.makefile, files.hook))
-    if ci is None or makefile is None or hook is None:
-        return []
+    hook = _loaded(files.hook)
     sources = {
-        "ci.yml": [line for _n, _j, st in _iter_steps(ci) for line in _run_lines(st)],
+        "ci.yml": [
+            line
+            for _n, _j, step in _iter_steps(_loaded(files.ci))
+            for line in _run_lines(step)
+        ],
         "Makefile": [
             line for lines in _recipes(files.makefile).values() for line in lines
         ],
@@ -401,119 +347,31 @@ def _r10_no_inline_version(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     }
     findings = []
     for name, lines in sources.items():
-        found = _at_version(lines)
-        if found:
-            shown = _clip(repr(found))
-            message = (
-                f"{shown} lu dans {name} : outil à épingler dans dependency-groups"
+        match = _AT_VERSION_RE.search("\n".join(lines))
+        if match:
+            findings.append(
+                f"{match.group(0)!r} lu dans {name} : "
+                "outil à épingler dans dependency-groups"
             )
-            findings.append(Ecart("R-10", message))
     return findings
 
 
-def _r11_ci_jobs(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+def _r11_ci_jobs(files: ProjectFiles, policy: Policy) -> list[str]:
     """R-11 : les jobs de la politique existent dans ``ci.yml`` (jobs en plus admis)."""
-    data = _loaded(files.ci)
-    if data is None:
-        return []
-    jobs = _dig(data, "jobs")
+    jobs = _dig(_loaded(files.ci), "jobs")
     if not isinstance(jobs, Mapping):
-        return [Ecart("R-11", "aucun job lu (jobs absent ou de type inattendu)")]
-    missing = sorted(set(policy.ci_jobs) - {str(name) for name in jobs})
-    if not missing:
-        return []
-    return [Ecart("R-11", _clip(f"jobs manquants : {', '.join(missing)}", 120))]
+        return ["aucun job lu (jobs absent ou de type inattendu)"]
+    return _missing("jobs manquants", policy.ci_jobs, map(str, jobs))
 
 
-def _flags(files: ProjectFiles, tool: str) -> list[bool]:
-    """Drapeaux advisory de chaque lancement de ``tool`` par le CI."""
-    return [advisory for cmd, advisory in _launches(files) if _runs(cmd, tool)]
-
-
-def _r12_pip_audit_advisory(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-    """R-12 : pip-audit est lancé par le CI, en mode advisory."""
-    if _loaded(files.ci) is None:
-        return []
-    flags = _flags(files, "pip-audit")
-    if not flags:
-        return [Ecart("R-12", "aucune étape du CI ne lance pip-audit")]
-    if not all(flags):
-        return [Ecart("R-12", "pip-audit est bloquant, il doit être advisory")]
-    return []
-
-
-def _r20_bandit_ll(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-    """R-20 : une étape lance bandit avec le jeton ``-ll``."""
-    if _loaded(files.ci) is None or _loaded(files.makefile) is None:
-        return []
-    commands = [cmd for cmd, _adv in _launches(files) if _runs(cmd, "bandit")]
-    if not commands:
-        return [Ecart("R-20", "aucune étape du CI ne lance bandit")]
-    if any("-ll" in cmd for cmd in commands):
-        return []
-    return [Ecart("R-20", "bandit lancé sans le jeton -ll")]
-
-
-def _r13_mypy_blocking(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
-    """R-13 : une étape lance mypy sans mode advisory."""
-    if _loaded(files.ci) is None or _loaded(files.makefile) is None:
-        return []
-    flags = _flags(files, "mypy")
-    if not flags:
-        return [Ecart("R-13", "aucune étape du CI ne lance mypy")]
-    if all(flags):
-        message = "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)"
-        return [Ecart("R-13", message)]
-    return []
-
-
-def _ruff_key(
-    files: ProjectFiles, rule: str, keys: tuple[str, ...], expected: object
-) -> list[Ecart]:
-    """Compare une clé ``tool.ruff.<keys>`` à sa valeur attendue."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    value = _dig(data, "tool", "ruff", *keys)
-    return _expect(rule, ".".join(keys), value, expected)
-
-
-def _expect_flag(rule: str, label: str, value: object) -> list[Ecart]:
-    """Écart si ``value`` n'est pas le booléen ``True``."""
-    if value is True:
-        return []
-    return [Ecart(rule, f"{_found(label, value)}, attendu True")]
-
-
-def _expect_int(rule: str, label: str, value: object, expected: int) -> list[Ecart]:
-    """Comme ``_expect`` pour un entier : un ``bool`` n'est pas un entier."""
-    if isinstance(value, bool) or value != expected:
-        return [Ecart(rule, f"{_found(label, value)}, attendu {expected}")]
-    return []
-
-
-def _r15_ruff_select(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-15 : ``tool.ruff.lint.select`` vaut la sélection de la politique."""
-    return _ruff_key(files, "R-15", ("lint", "select"), list(policy.ruff_select))
-
-
-def _r16_line_length(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+def _r16_line_length(files: ProjectFiles, policy: Policy) -> list[str]:
     """R-16 : longueur de ligne de la politique, ``E501`` jamais ignorée."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    value = _dig(data, "tool", "ruff", "line-length")
-    findings = _expect_int("R-16", "line-length", value, policy.ruff_line_length)
-    if "E501" in _strings(_dig(data, "tool", "ruff", "lint", "ignore")):
-        message = "lint.ignore contient 'E501' (longueur de ligne non contrôlée)"
-        findings.append(Ecart("R-16", message))
+    ruff = _dig(_loaded(files.pyproject), "tool", "ruff")
+    value = _dig(ruff, "line-length")
+    findings = _expect("line-length", value, policy.ruff_line_length)
+    if "E501" in _strings(_dig(ruff, "lint", "ignore")):
+        findings.append("lint.ignore contient 'E501' (longueur de ligne non contrôlée)")
     return findings
-
-
-def _r17_pydocstyle(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-17 : convention pydocstyle de la politique."""
-    keys = ("lint", "pydocstyle", "convention")
-    return _ruff_key(files, "R-17", keys, policy.ruff_convention)
 
 
 def _modules(override: object) -> list[str]:
@@ -522,109 +380,76 @@ def _modules(override: object) -> list[str]:
     return [module] if isinstance(module, str) else _strings(module)
 
 
-def _is_home_lib(module: str, libs: tuple[str, ...]) -> bool:
-    """``module`` est ``lib`` ou ``lib.*`` pour une lib maison."""
-    return any(module in (lib, f"{lib}.*") for lib in libs)
-
-
-def _home_overrides(mypy: object, libs: tuple[str, ...]) -> list[Ecart]:
-    """Un écart R-18 par module maison sous ``ignore_missing_imports``."""
+def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[str]:
+    """R-18 : mypy strict, aucun contournement sur une lib maison."""
+    mypy = _dig(_loaded(files.pyproject), "tool", "mypy")
     overrides = _dig(mypy, "overrides")
-    if not isinstance(overrides, list):
-        return []
-    return [
-        Ecart(
-            "R-18",
-            f"override ignore_missing_imports sur la lib maison {module!r}",
-        )
-        for override in overrides
+    findings = _expect("mypy.strict", _dig(mypy, "strict"), True)  # noqa: FBT003
+    findings += [
+        f"override ignore_missing_imports sur la lib maison {module!r}"
+        for override in (overrides if isinstance(overrides, list) else ())
         if _dig(override, "ignore_missing_imports") is True
         for module in _modules(override)
-        if _is_home_lib(module, libs)
+        if any(module in (lib, f"{lib}.*") for lib in policy.home_libs)
     ]
-
-
-def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[Ecart]:
-    """R-18 : mypy strict, aucun contournement sur une lib maison."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    mypy = _dig(data, "tool", "mypy")
-    findings = _expect_flag("R-18", "mypy.strict", _dig(mypy, "strict"))
-    findings += _home_overrides(mypy, policy.home_libs)
     if _dig(mypy, "disallow_subclassing_any") is False:
-        message = "mypy.disallow_subclassing_any = False interdit"
-        findings.append(Ecart("R-18", message))
+        findings.append("mypy.disallow_subclassing_any = False interdit")
     return findings
 
 
-def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[str]:
     """R-19 : couverture de branches et seuil de la politique."""
-    data = _loaded(files.pyproject)
-    if data is None:
-        return []
-    branch = _dig(data, "tool", "coverage", "run", "branch")
-    floor = _dig(data, "tool", "coverage", "report", "fail_under")
-    findings = _expect_flag("R-19", "coverage.run.branch", branch)
-    label = "coverage.report.fail_under"
-    return findings + _expect_int("R-19", label, floor, policy.coverage_fail_under)
+    cov = _dig(_loaded(files.pyproject), "tool", "coverage")
+    return _expect(
+        "coverage.run.branch",
+        _dig(cov, "run", "branch"),
+        True,  # noqa: FBT003
+    ) + _expect(
+        "coverage.report.fail_under",
+        _dig(cov, "report", "fail_under"),
+        policy.coverage_fail_under,
+    )
 
 
-def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-14 : chaque paquet de ``src/`` livre ``py.typed`` (PEP 561)."""
     return [
-        Ecart("R-14", f"py.typed absent du paquet {_clip(repr(package))}")
+        f"py.typed absent du paquet {package!r}"
         for package in files.src_packages
         if package not in files.typed_packages
     ]
 
 
-def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[str]:
     """R-21 : le Makefile définit toutes les cibles de la politique."""
-    if _loaded(files.makefile) is None:
-        return []
-    missing = sorted(set(policy.makefile_targets) - set(_recipes(files.makefile)))
-    if not missing:
-        return []
-    return [
-        Ecart("R-21", _clip(f"cibles Makefile manquantes : {', '.join(missing)}", 120))
-    ]
+    return _missing(
+        "cibles Makefile manquantes",
+        policy.makefile_targets,
+        _recipes(files.makefile),
+    )
 
 
-def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-23 : le dossier du projet est un dépôt git."""
-    if files.has_git:
-        return []
-    return [Ecart("R-23", "le dossier du projet n'est pas un dépôt git")]
+    return [] if files.has_git else ["le dossier du projet n'est pas un dépôt git"]
 
 
-def _hook_targets(hook: object) -> set[str]:
-    """Cibles ``make`` lancées par les commandes du hook (``exec`` toléré)."""
-    if not isinstance(hook, HookData):
-        return set()
-    targets: set[str] = set()
-    for line in hook.lines:
-        for command in _commands(line):
-            words = command[1:] if command[0] == "exec" else command
-            targets.update(_make_targets(words) if words else [])
-    return targets
-
-
-def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
     """R-22 : hook exécutable qui lance ``make lint`` et ``make test``."""
     data = _loaded(files.hook)
-    if data is None:
-        return []
-    findings: list[Ecart] = []
-    if not isinstance(data, HookData) or not data.executable:
-        findings.append(Ecart("R-22", "le hook pre-commit n'est pas exécutable"))
-    launched = _hook_targets(data)
-    findings += [
-        Ecart("R-22", f"le hook ne lance pas 'make {target}'")
+    hook = data if isinstance(data, HookData) else HookData(False, ())  # noqa: FBT003
+    launched = {
+        target
+        for line in hook.lines
+        for command in _commands(line)
+        for target in _make_targets(command[1:] if command[0] == "exec" else command)
+    }
+    findings = [] if hook.executable else ["le hook pre-commit n'est pas exécutable"]
+    return findings + [
+        f"le hook ne lance pas 'make {target}'"
         for target in _HOOK_TARGETS
         if target not in launched
     ]
-    return findings
 
 
 RULES: tuple[RuleSpec, ...] = (
@@ -632,57 +457,72 @@ RULES: tuple[RuleSpec, ...] = (
         "R-01",
         "F-02",
         "requires-python aligné sur la base commune",
-        ("pyproject",),
-        _r01_requires_python,
+        _PY,
+        _key_check(
+            ("project", "requires-python"),
+            "requires-python",
+            lambda p: p.requires_python,
+            _strip,
+        ),
     ),
     RuleSpec(
         "R-02",
         "F-02",
         "target-version de ruff aligné sur la base commune",
-        ("pyproject",),
-        _r02_ruff_target,
+        _PY,
+        _key_check(
+            ("tool", "ruff", "target-version"),
+            "target-version",
+            lambda p: p.ruff_target,
+        ),
     ),
     RuleSpec(
         "R-03",
         "F-02",
         "python_version de mypy aligné sur la base commune",
-        ("pyproject",),
-        _r03_mypy_python,
+        _PY,
+        _key_check(
+            ("tool", "mypy", "python_version"), "python_version", lambda p: p.python_min
+        ),
     ),
     RuleSpec(
         "R-04",
         "F-03",
         "backend de build de la base commune",
-        ("pyproject",),
-        _r04_build_backend,
+        _PY,
+        _key_check(
+            ("build-system", "build-backend"),
+            "build-backend",
+            lambda p: p.build_backend,
+        ),
     ),
     RuleSpec(
         "R-05",
         "F-03",
         "un seul paquet sous src/, déclaré dans la wheel hatch",
-        ("pyproject",),
+        _PY,
         _r05_src_layout,
     ),
     RuleSpec(
         "R-06",
         "F-03",
         "outils de dev dans dependency-groups.dev, jamais dans un extra",
-        ("pyproject",),
+        _PY,
         _r06_dev_tools_in_groups,
     ),
     RuleSpec(
         "R-07",
         "F-03",
         "ruff épinglé == à la version de la base commune",
-        ("pyproject",),
-        _r07_ruff_pin,
+        _PY,
+        _pin_check("ruff"),
     ),
     RuleSpec(
         "R-08",
         "F-04",
         "mypy épinglé == à la version de la base commune",
-        ("pyproject",),
-        _r08_mypy_pin,
+        _PY,
+        _pin_check("mypy"),
     ),
     RuleSpec(
         "R-09",
@@ -710,14 +550,22 @@ RULES: tuple[RuleSpec, ...] = (
         "F-05",
         "pip-audit lancé par le CI, en mode advisory",
         ("ci",),
-        _r12_pip_audit_advisory,
+        _launch_check(
+            "pip-audit",
+            lambda launches: all(advisory for _cmd, advisory in launches),
+            "pip-audit est bloquant, il doit être advisory",
+        ),
     ),
     RuleSpec(
         "R-13",
         "F-05",
         "mypy lancé par le CI, sans mode advisory",
         ("ci", "makefile"),
-        _r13_mypy_blocking,
+        _launch_check(
+            "mypy",
+            lambda launches: not all(advisory for _cmd, advisory in launches),
+            "mypy n'est lancé qu'en mode advisory (continue-on-error ou || true)",
+        ),
     ),
     RuleSpec(
         "R-14",
@@ -730,35 +578,43 @@ RULES: tuple[RuleSpec, ...] = (
         "R-15",
         "F-08",
         "sélection ruff de la base commune",
-        ("pyproject",),
-        _r15_ruff_select,
+        _PY,
+        _key_check(
+            ("tool", "ruff", "lint", "select"),
+            "lint.select",
+            lambda p: list(p.ruff_select),
+        ),
     ),
     RuleSpec(
         "R-16",
         "F-08",
         "longueur de ligne ruff, E501 jamais ignorée",
-        ("pyproject",),
+        _PY,
         _r16_line_length,
     ),
     RuleSpec(
         "R-17",
         "F-08",
         "convention pydocstyle de la base commune",
-        ("pyproject",),
-        _r17_pydocstyle,
+        _PY,
+        _key_check(
+            ("tool", "ruff", "lint", "pydocstyle", "convention"),
+            "lint.pydocstyle.convention",
+            lambda p: p.ruff_convention,
+        ),
     ),
     RuleSpec(
         "R-18",
         "F-08",
         "mypy strict, sans contournement sur une lib maison",
-        ("pyproject",),
+        _PY,
         _r18_mypy_strict,
     ),
     RuleSpec(
         "R-19",
         "F-08",
         "couverture de branches et seuil de la base commune",
-        ("pyproject",),
+        _PY,
         _r19_coverage,
     ),
     RuleSpec(
@@ -766,7 +622,11 @@ RULES: tuple[RuleSpec, ...] = (
         "F-08",
         "bandit lancé par le CI avec -ll",
         ("ci", "makefile"),
-        _r20_bandit_ll,
+        _launch_check(
+            "bandit",
+            lambda launches: any("-ll" in cmd for cmd, _advisory in launches),
+            "bandit lancé sans le jeton -ll",
+        ),
     ),
     RuleSpec(
         "R-21",

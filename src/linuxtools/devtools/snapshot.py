@@ -11,6 +11,7 @@ le module s'importe sans cet extra.
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,26 +118,26 @@ def _read_text(file: Path) -> str | Absent | Unreadable:
         return Unreadable("UTF-8 invalide")
 
 
-def _load_toml(file: Path) -> FileState:
-    """Lit et analyse un fichier TOML."""
+def _load(file: Path, parse: Callable[[str], FileState]) -> FileState:
+    """Lit ``file`` avec les gardes communes puis l'analyse avec ``parse``."""
     text = _read_text(file)
-    if not isinstance(text, str):
-        return text
+    return parse(text) if isinstance(text, str) else text
+
+
+def _parse_toml(text: str) -> FileState:
+    """Analyse un fichier TOML."""
     try:
         return Loaded(tomllib.loads(text))
     except tomllib.TOMLDecodeError:
         return Unreadable("TOML invalide")
 
 
-def _load_yaml(file: Path) -> FileState:
-    """Lit un fichier YAML avec ``yaml.safe_load`` uniquement.
+def _parse_yaml(text: str) -> FileState:
+    """Analyse un YAML avec ``yaml.safe_load`` uniquement.
 
     Raises:
         MissingExtraError: PyYAML n'est pas installé.
     """
-    text = _read_text(file)
-    if not isinstance(text, str):
-        return text
     try:
         import yaml  # noqa: PLC0415 — extra optionnel conformity
     except ImportError as exc:
@@ -152,19 +153,14 @@ def _load_yaml(file: Path) -> FileState:
     return Loaded(data)
 
 
-def _is_comment(line: str) -> bool:
-    """Indique si une ligne de recette ou de hook est un commentaire."""
-    return line.startswith(("#", "@#"))
-
-
-def _parse_makefile(text: str) -> MakefileData:
+def _parse_makefile(text: str) -> FileState:
     """Extrait les cibles d'un Makefile et leurs recettes sans commentaires."""
     recipes: dict[str, list[str]] = {}
     current: str | None = None
     for line in text.splitlines():
         if line.startswith("\t"):
             stripped = line.strip()
-            if current is not None and stripped and not _is_comment(stripped):
+            if current and stripped and not stripped.startswith(("#", "@#")):
                 recipes[current].append(stripped)
             continue
         if not line.strip():
@@ -173,28 +169,7 @@ def _parse_makefile(text: str) -> MakefileData:
         current = match.group(1) if match else None
         if current is not None:
             recipes.setdefault(current, [])
-    return MakefileData({name: tuple(lines) for name, lines in recipes.items()})
-
-
-def _load_makefile(file: Path) -> FileState:
-    """Lit un Makefile."""
-    text = _read_text(file)
-    if not isinstance(text, str):
-        return text
-    return Loaded(_parse_makefile(text))
-
-
-def _load_hook(file: Path) -> FileState:
-    """Lit le hook pre-commit (exécutable ? lignes hors commentaires)."""
-    text = _read_text(file)
-    if not isinstance(text, str):
-        return text
-    lines = tuple(
-        stripped
-        for stripped in (line.strip() for line in text.splitlines())
-        if stripped and not stripped.startswith("#")
-    )
-    return Loaded(HookData(executable=os.access(file, os.X_OK), lines=lines))
+    return Loaded(MakefileData({name: tuple(cmds) for name, cmds in recipes.items()}))
 
 
 def _src_packages(path: Path) -> tuple[str, ...]:
@@ -227,12 +202,20 @@ def read_project(path: Path) -> ProjectFiles:
         MissingExtraError: PyYAML absent (échec fermé, jamais un faux vert).
     """
     packages = _src_packages(path)
+    hook = path / ".githooks" / "pre-commit"
+
+    def parse_hook(text: str) -> FileState:
+        """Hook : exécutable ? lignes de commande hors commentaires."""
+        stripped = (line.strip() for line in text.splitlines())
+        lines = tuple(line for line in stripped if line and not line.startswith("#"))
+        return Loaded(HookData(executable=os.access(hook, os.X_OK), lines=lines))
+
     return ProjectFiles(
         name=path.name,
-        pyproject=_load_toml(path / "pyproject.toml"),
-        ci=_load_yaml(path / ".forgejo" / "workflows" / "ci.yml"),
-        makefile=_load_makefile(path / "Makefile"),
-        hook=_load_hook(path / ".githooks" / "pre-commit"),
+        pyproject=_load(path / "pyproject.toml", _parse_toml),
+        ci=_load(path / ".forgejo" / "workflows" / "ci.yml", _parse_yaml),
+        makefile=_load(path / "Makefile", _parse_makefile),
+        hook=_load(hook, parse_hook),
         has_git=(path / ".git").exists(),
         src_packages=packages,
         typed_packages=tuple(

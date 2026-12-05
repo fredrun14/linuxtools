@@ -12,19 +12,11 @@ from linuxtools.devtools.policy import Derogation, Policy, PolicyError
 from linuxtools.devtools.rules import RULES, Ecart, RuleSpec
 from linuxtools.devtools.snapshot import (
     Absent,
-    Loaded,
     ProjectFiles,
     Unreadable,
     read_project,
 )
 from linuxtools.logging.base import Logger
-
-_FILES = (
-    ("pyproject", "pyproject.toml"),
-    ("ci", "ci.yml"),
-    ("makefile", "Makefile"),
-    ("hook", "pre-commit"),
-)  # (champ de ProjectFiles, nom affiché)
 
 
 @dataclass(frozen=True)
@@ -67,8 +59,12 @@ def _validate_selection(
 def _root_findings(files: ProjectFiles) -> list[Ecart]:
     """R-00 : un écart par fichier de projet absent ou illisible."""
     findings: list[Ecart] = []
-    for attribute, label in _FILES:
-        state = getattr(files, attribute)
+    for state, label in (
+        (files.pyproject, "pyproject.toml"),
+        (files.ci, "ci.yml"),
+        (files.makefile, "Makefile"),
+        (files.hook, "pre-commit"),
+    ):
         if isinstance(state, Absent):
             findings.append(Ecart("R-00", f"{label} absent"))
         elif isinstance(state, Unreadable):
@@ -86,16 +82,15 @@ def _check_one(
     ecarts = _root_findings(files)
     not_evaluated: list[str] = []
     for rule in rules:
-        if all(isinstance(getattr(files, need), Loaded) for need in rule.needs):
-            ecarts += rule.check(files, policy)
-        else:
+        found = rule.evaluate(files, policy)
+        if found is None:
             not_evaluated.append(rule.id)
+        else:
+            ecarts += found
     reasons = {derogation.rule: derogation.reason for derogation in derogations}
+    fired = {ecart.rule for ecart in ecarts}
     kept = tuple(ecart for ecart in ecarts if ecart.rule not in reasons)
-    waived = tuple(
-        (rule_id, reasons[rule_id])
-        for rule_id in sorted({ecart.rule for ecart in ecarts} & set(reasons))
-    )
+    waived = tuple(sorted(item for item in reasons.items() if item[0] in fired))
     return ProjectReport(files.name, kept, tuple(not_evaluated), waived)
 
 
