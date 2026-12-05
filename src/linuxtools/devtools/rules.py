@@ -27,6 +27,8 @@ _ADVISORY_TAIL = "|| true"
 _MAKE_WORDS = ("make", "$(MAKE)")
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 
+_HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
+
 _Launch = tuple[list[str], bool]  # (jetons de la commande, advisory ?)
 
 
@@ -465,6 +467,166 @@ def _r13_mypy_blocking(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
     return []
 
 
+def _ruff_key(
+    files: ProjectFiles, rule: str, keys: tuple[str, ...], expected: object
+) -> list[Ecart]:
+    """Compare une clé ``tool.ruff.<keys>`` à sa valeur attendue."""
+    data = _loaded(files.pyproject)
+    if data is None:
+        return []
+    value = _dig(data, "tool", "ruff", *keys)
+    return _expect(rule, ".".join(keys), value, expected)
+
+
+def _expect_flag(rule: str, label: str, value: object) -> list[Ecart]:
+    """Écart si ``value`` n'est pas le booléen ``True``."""
+    if value is True:
+        return []
+    return [Ecart(rule, f"{_found(label, value)}, attendu True")]
+
+
+def _expect_int(rule: str, label: str, value: object, expected: int) -> list[Ecart]:
+    """Comme ``_expect`` pour un entier : un ``bool`` n'est pas un entier."""
+    if isinstance(value, bool) or value != expected:
+        return [Ecart(rule, f"{_found(label, value)}, attendu {expected}")]
+    return []
+
+
+def _r15_ruff_select(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-15 : ``tool.ruff.lint.select`` vaut la sélection de la politique."""
+    return _ruff_key(files, "R-15", ("lint", "select"), list(policy.ruff_select))
+
+
+def _r16_line_length(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-16 : longueur de ligne de la politique, ``E501`` jamais ignorée."""
+    data = _loaded(files.pyproject)
+    if data is None:
+        return []
+    value = _dig(data, "tool", "ruff", "line-length")
+    findings = _expect_int("R-16", "line-length", value, policy.ruff_line_length)
+    if "E501" in _strings(_dig(data, "tool", "ruff", "lint", "ignore")):
+        message = "lint.ignore contient 'E501' (longueur de ligne non contrôlée)"
+        findings.append(Ecart("R-16", message))
+    return findings
+
+
+def _r17_pydocstyle(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-17 : convention pydocstyle de la politique."""
+    keys = ("lint", "pydocstyle", "convention")
+    return _ruff_key(files, "R-17", keys, policy.ruff_convention)
+
+
+def _modules(override: object) -> list[str]:
+    """Noms de modules (``str``) d'un override mypy, ``module`` str ou liste."""
+    module = _dig(override, "module")
+    return [module] if isinstance(module, str) else _strings(module)
+
+
+def _is_home_lib(module: str, libs: tuple[str, ...]) -> bool:
+    """``module`` est ``lib`` ou ``lib.*`` pour une lib maison."""
+    return any(module in (lib, f"{lib}.*") for lib in libs)
+
+
+def _home_overrides(mypy: object, libs: tuple[str, ...]) -> list[Ecart]:
+    """Un écart R-18 par module maison sous ``ignore_missing_imports``."""
+    overrides = _dig(mypy, "overrides")
+    if not isinstance(overrides, list):
+        return []
+    return [
+        Ecart(
+            "R-18",
+            f"override ignore_missing_imports sur la lib maison {module!r}",
+        )
+        for override in overrides
+        if _dig(override, "ignore_missing_imports") is True
+        for module in _modules(override)
+        if _is_home_lib(module, libs)
+    ]
+
+
+def _r18_mypy_strict(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-18 : mypy strict, aucun contournement sur une lib maison."""
+    data = _loaded(files.pyproject)
+    if data is None:
+        return []
+    mypy = _dig(data, "tool", "mypy")
+    findings = _expect_flag("R-18", "mypy.strict", _dig(mypy, "strict"))
+    findings += _home_overrides(mypy, policy.home_libs)
+    if _dig(mypy, "disallow_subclassing_any") is False:
+        message = "mypy.disallow_subclassing_any = False interdit"
+        findings.append(Ecart("R-18", message))
+    return findings
+
+
+def _r19_coverage(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-19 : couverture de branches et seuil de la politique."""
+    data = _loaded(files.pyproject)
+    if data is None:
+        return []
+    branch = _dig(data, "tool", "coverage", "run", "branch")
+    floor = _dig(data, "tool", "coverage", "report", "fail_under")
+    findings = _expect_flag("R-19", "coverage.run.branch", branch)
+    label = "coverage.report.fail_under"
+    return findings + _expect_int("R-19", label, floor, policy.coverage_fail_under)
+
+
+def _r14_py_typed(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-14 : chaque paquet de ``src/`` livre ``py.typed`` (PEP 561)."""
+    return [
+        Ecart("R-14", f"py.typed absent du paquet {package!r}")
+        for package in files.src_packages
+        if package not in files.typed_packages
+    ]
+
+
+def _r21_makefile_targets(files: ProjectFiles, policy: Policy) -> list[Ecart]:
+    """R-21 : le Makefile définit toutes les cibles de la politique."""
+    if _loaded(files.makefile) is None:
+        return []
+    missing = sorted(set(policy.makefile_targets) - set(_recipes(files.makefile)))
+    if not missing:
+        return []
+    return [
+        Ecart("R-21", _clip(f"cibles Makefile manquantes : {', '.join(missing)}", 120))
+    ]
+
+
+def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-23 : le dossier du projet est un dépôt git."""
+    if files.has_git:
+        return []
+    return [Ecart("R-23", "le dossier du projet n'est pas un dépôt git")]
+
+
+def _hook_targets(hook: object) -> set[str]:
+    """Cibles ``make`` lancées par les commandes du hook (``exec`` toléré)."""
+    if not isinstance(hook, HookData):
+        return set()
+    targets: set[str] = set()
+    for line in hook.lines:
+        for command in _commands(line):
+            words = command[1:] if command[0] == "exec" else command
+            targets.update(_make_targets(words) if words else [])
+    return targets
+
+
+def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[Ecart]:
+    """R-22 : hook exécutable qui lance ``make lint`` et ``make test``."""
+    data = _loaded(files.hook)
+    if data is None:
+        return []
+    findings: list[Ecart] = []
+    if not isinstance(data, HookData) or not data.executable:
+        findings.append(Ecart("R-22", "le hook pre-commit n'est pas exécutable"))
+    launched = _hook_targets(data)
+    findings += [
+        Ecart("R-22", f"le hook ne lance pas 'make {target}'")
+        for target in _HOOK_TARGETS
+        if target not in launched
+    ]
+    return findings
+
+
 RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
         "R-01",
@@ -558,10 +720,73 @@ RULES: tuple[RuleSpec, ...] = (
         _r13_mypy_blocking,
     ),
     RuleSpec(
+        "R-14",
+        "F-06",
+        "py.typed livré par chaque paquet de src/",
+        (),
+        _r14_py_typed,
+    ),
+    RuleSpec(
+        "R-15",
+        "F-08",
+        "sélection ruff de la base commune",
+        ("pyproject",),
+        _r15_ruff_select,
+    ),
+    RuleSpec(
+        "R-16",
+        "F-08",
+        "longueur de ligne ruff, E501 jamais ignorée",
+        ("pyproject",),
+        _r16_line_length,
+    ),
+    RuleSpec(
+        "R-17",
+        "F-08",
+        "convention pydocstyle de la base commune",
+        ("pyproject",),
+        _r17_pydocstyle,
+    ),
+    RuleSpec(
+        "R-18",
+        "F-08",
+        "mypy strict, sans contournement sur une lib maison",
+        ("pyproject",),
+        _r18_mypy_strict,
+    ),
+    RuleSpec(
+        "R-19",
+        "F-08",
+        "couverture de branches et seuil de la base commune",
+        ("pyproject",),
+        _r19_coverage,
+    ),
+    RuleSpec(
         "R-20",
         "F-08",
         "bandit lancé par le CI avec -ll",
         ("ci", "makefile"),
         _r20_bandit_ll,
+    ),
+    RuleSpec(
+        "R-21",
+        "F-08",
+        "cibles Makefile de la base commune",
+        ("makefile",),
+        _r21_makefile_targets,
+    ),
+    RuleSpec(
+        "R-22",
+        "F-08",
+        "hook pre-commit exécutable, lançant make lint et make test",
+        ("hook",),
+        _r22_hook,
+    ),
+    RuleSpec(
+        "R-23",
+        "F-13",
+        "dossier du projet = dépôt git",
+        (),
+        _r23_git_repository,
     ),
 )

@@ -45,6 +45,8 @@ def _project(
     ci: FileState | None = None,
     makefile: FileState | None = None,
     hook: FileState | None = None,
+    typed_packages: tuple[str, ...] | None = None,
+    has_git: bool = True,
 ) -> ProjectFiles:
     """Projet en mémoire ; fichiers absents par défaut."""
     return ProjectFiles(
@@ -53,9 +55,9 @@ def _project(
         ci=Absent() if ci is None else ci,
         makefile=Absent() if makefile is None else makefile,
         hook=Absent() if hook is None else hook,
-        has_git=True,
+        has_git=has_git,
         src_packages=src_packages,
-        typed_packages=src_packages,
+        typed_packages=src_packages if typed_packages is None else typed_packages,
     )
 
 
@@ -647,3 +649,262 @@ def test_r13_tolere_separateurs_en_trop_et_prefixe_arobase_isole() -> None:
     files = _ci({"lint": _job(_step("echo a ;; @ mypy src ;"))})
 
     assert _ecarts("R-13", files) == []
+
+
+def _hook_project(*lines: str, executable: bool = True) -> ProjectFiles:
+    """Projet dont seul le hook est chargé."""
+    return _project(hook=Loaded(HookData(executable=executable, lines=lines)))
+
+
+def test_r22_ne_se_laisse_pas_tromper_par_make_test_unit_en_commentaire() -> None:
+    files = _hook_project("make lint", "make test-unit")
+
+    assert _ecarts("R-22", files) == [Ecart("R-22", "le hook ne lance pas 'make test'")]
+
+
+def test_r22_ecart_si_hook_non_executable() -> None:
+    files = _hook_project("make lint", "make test", executable=False)
+
+    assert _ecarts("R-22", files) == [
+        Ecart("R-22", "le hook pre-commit n'est pas exécutable")
+    ]
+
+
+def test_r22_conforme_avec_exec_make() -> None:
+    files = _hook_project("make lint && make test")
+    assert _ecarts("R-22", files) == []
+    assert _ecarts("R-22", _hook_project("make lint", "exec make test")) == []
+
+
+def test_r22_ecart_sans_make_lint() -> None:
+    files = _hook_project("make test")
+
+    assert _ecarts("R-22", files) == [Ecart("R-22", "le hook ne lance pas 'make lint'")]
+
+
+def test_r22_vide_si_hook_non_charge() -> None:
+    assert _ecarts("R-22", _project()) == []
+
+
+def test_r22_ecart_si_donnees_du_hook_inattendues() -> None:
+    files = _project(hook=Loaded({"x": 1}))
+
+    assert len(_ecarts("R-22", files)) == 3
+
+
+def test_r14_ecart_si_py_typed_absent() -> None:
+    files = _project(src_packages=("a", "b"), typed_packages=("a",))
+
+    assert _ecarts("R-14", files) == [Ecart("R-14", "py.typed absent du paquet 'b'")]
+
+
+def test_r14_conforme() -> None:
+    assert _ecarts("R-14", _project(src_packages=("a",))) == []
+
+
+def test_r14_sans_paquet_src() -> None:
+    assert _ecarts("R-14", _project(src_packages=())) == []
+
+
+def test_r23_ecart_sans_depot_git() -> None:
+    assert _ecarts("R-23", _project(has_git=False)) == [
+        Ecart("R-23", "le dossier du projet n'est pas un dépôt git")
+    ]
+
+
+def test_r23_conforme() -> None:
+    assert _ecarts("R-23", _project()) == []
+
+
+def _makefile(*targets: str) -> ProjectFiles:
+    """Projet dont seul le Makefile est chargé."""
+    recipes: dict[str, tuple[str, ...]] = dict.fromkeys(targets, ())
+    return _project(makefile=Loaded(MakefileData(recipes=recipes)))
+
+
+def test_r21_ecart_liste_les_cibles_manquantes() -> None:
+    assert _ecarts("R-21", _makefile("help", "test")) == [
+        Ecart("R-21", "cibles Makefile manquantes : install, lint")
+    ]
+
+
+def test_r21_conforme() -> None:
+    assert _ecarts("R-21", _makefile("help", "install", "test", "lint", "x")) == []
+
+
+def test_r21_vide_si_makefile_non_charge() -> None:
+    assert _ecarts("R-21", _project()) == []
+
+
+def test_r21_ecart_si_donnees_inattendues() -> None:
+    files = _project(makefile=Loaded({"x": 1}))
+
+    assert _ecarts("R-21", files) == [
+        Ecart("R-21", "cibles Makefile manquantes : help, install, lint, test")
+    ]
+
+
+def _py(tool: dict[str, object]) -> ProjectFiles:
+    """Projet dont le pyproject ne porte que la table ``tool``."""
+    return _project(Loaded({"tool": tool}))
+
+
+def test_r15_conforme() -> None:
+    assert _ecarts("R-15", _py({"ruff": {"lint": {"select": ["ALL"]}}})) == []
+
+
+def test_r15_ecart_si_select_different() -> None:
+    files = _py({"ruff": {"lint": {"select": ["E", "F"]}}})
+
+    assert _ecarts("R-15", files) == [
+        Ecart("R-15", "lint.select = ['E', 'F'], attendu ['ALL']")
+    ]
+
+
+def test_r15_ecart_si_select_absent() -> None:
+    assert _ecarts("R-15", _py({})) == [
+        Ecart("R-15", "lint.select absent, attendu ['ALL']")
+    ]
+
+
+def test_r16_conforme() -> None:
+    files = _py({"ruff": {"line-length": 88, "lint": {"ignore": ["D100"]}}})
+
+    assert _ecarts("R-16", files) == []
+
+
+def test_r16_ecart_si_longueur_differente() -> None:
+    assert _ecarts("R-16", _py({"ruff": {"line-length": 100}})) == [
+        Ecart("R-16", "line-length = 100, attendu 88")
+    ]
+
+
+def test_r16_ecart_si_longueur_booleenne() -> None:
+    assert len(_ecarts("R-16", _py({"ruff": {"line-length": True}}))) == 1
+
+
+def test_r16_ecart_si_e501_ignore() -> None:
+    files = _py({"ruff": {"line-length": 88, "lint": {"ignore": ["E501"]}}})
+
+    assert _ecarts("R-16", files) == [
+        Ecart("R-16", "lint.ignore contient 'E501' (longueur de ligne non contrôlée)")
+    ]
+
+
+def test_r16_ignore_qui_n_est_pas_une_liste_n_est_pas_un_ecart() -> None:
+    files = _py({"ruff": {"line-length": 88, "lint": {"ignore": "E501"}}})
+
+    assert _ecarts("R-16", files) == []
+
+
+def test_r17_conforme() -> None:
+    files = _py({"ruff": {"lint": {"pydocstyle": {"convention": "google"}}}})
+
+    assert _ecarts("R-17", files) == []
+
+
+def test_r17_ecart_si_convention_numpy() -> None:
+    files = _py({"ruff": {"lint": {"pydocstyle": {"convention": "numpy"}}}})
+
+    assert _ecarts("R-17", files) == [
+        Ecart("R-17", "lint.pydocstyle.convention = 'numpy', attendu 'google'")
+    ]
+
+
+def _mypy(**options: object) -> ProjectFiles:
+    """Projet dont la table ``tool.mypy`` vaut ``options`` (strict par défaut)."""
+    return _py({"mypy": {"strict": True, **options}})
+
+
+def test_r18_conforme() -> None:
+    assert _ecarts("R-18", _mypy()) == []
+
+
+def test_r18_ecart_si_strict_faux() -> None:
+    assert _ecarts("R-18", _mypy(strict=False)) == [
+        Ecart("R-18", "mypy.strict = False, attendu True")
+    ]
+
+
+def test_r18_ecart_override_ignore_missing_imports_sur_lib_maison() -> None:
+    overrides = [{"module": "linuxtools.*", "ignore_missing_imports": True}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == [
+        Ecart(
+            "R-18",
+            "override ignore_missing_imports sur la lib maison 'linuxtools.*'",
+        )
+    ]
+
+
+def test_r18_ecart_module_en_liste() -> None:
+    overrides = [{"module": ["x", "webapitools"], "ignore_missing_imports": True}]
+
+    assert len(_ecarts("R-18", _mypy(overrides=overrides))) == 1
+
+
+def test_r18_ecart_disallow_subclassing_any_false() -> None:
+    assert _ecarts("R-18", _mypy(disallow_subclassing_any=False)) == [
+        Ecart("R-18", "mypy.disallow_subclassing_any = False interdit")
+    ]
+
+
+def test_r18_tiers_sans_stubs_admis() -> None:
+    overrides = [{"module": "keyring.*", "ignore_missing_imports": True}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == []
+
+
+def test_r18_override_sans_ignore_missing_imports_sur_lib_maison_admis() -> None:
+    overrides = [{"module": "linuxtools", "ignore_missing_imports": False}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == []
+
+
+def test_r18_ne_leve_pas_sur_overrides_de_type_inattendu() -> None:
+    odd = [3, {"module": 4, "ignore_missing_imports": True}, {"module": [5]}]
+
+    assert _ecarts("R-18", _mypy(overrides=odd)) == []
+    assert _ecarts("R-18", _mypy(overrides="x")) == []
+
+
+def test_r18_lib_maison_au_nom_voisin_n_est_pas_visee() -> None:
+    overrides = [{"module": "linuxtools_extra", "ignore_missing_imports": True}]
+
+    assert _ecarts("R-18", _mypy(overrides=overrides)) == []
+
+
+def _cov(branch: object, fail_under: object) -> ProjectFiles:
+    """Projet avec ``tool.coverage`` renseignée."""
+    return _py(
+        {"coverage": {"run": {"branch": branch}, "report": {"fail_under": fail_under}}}
+    )
+
+
+def test_r19_conforme() -> None:
+    assert _ecarts("R-19", _cov(True, 100)) == []
+
+
+def test_r19_ecart_branch_faux() -> None:
+    assert _ecarts("R-19", _cov(False, 100)) == [
+        Ecart("R-19", "coverage.run.branch = False, attendu True")
+    ]
+
+
+def test_r19_ecart_fail_under_90() -> None:
+    assert _ecarts("R-19", _cov(True, 90)) == [
+        Ecart("R-19", "coverage.report.fail_under = 90, attendu 100")
+    ]
+
+
+def test_r19_ecart_fail_under_booleen() -> None:
+    assert len(_ecarts("R-19", _cov(True, True))) == 1
+
+
+def test_r19_ecart_si_coverage_absente() -> None:
+    assert len(_ecarts("R-19", _py({}))) == 2
+
+
+@pytest.mark.parametrize("rule", ["R-15", "R-16", "R-17", "R-18", "R-19"])
+def test_regles_pyproject_vides_si_pyproject_non_charge(rule: str) -> None:
+    assert _ecarts(rule, _project()) == []
