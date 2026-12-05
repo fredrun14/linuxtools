@@ -14,6 +14,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from linuxtools.devtools.safefile import UnsafeFileError, read_regular_text
 
@@ -102,7 +103,11 @@ def _parse_toml(text: str) -> FileState:
 
 
 def _parse_yaml(text: str) -> FileState:
-    """Analyse un YAML avec ``yaml.safe_load`` uniquement.
+    """Analyse un YAML avec un chargeur sûr qui refuse les alias (``*x``).
+
+    Un alias permet d'amplifier un petit fichier en une structure énorme (le
+    plafond de taille n'y change rien) : il est refusé, les ancres sans alias
+    restent permises.
 
     Raises:
         MissingExtraError: PyYAML n'est pas installé.
@@ -113,10 +118,28 @@ def _parse_yaml(text: str) -> FileState:
         raise MissingExtraError(
             "PyYAML est requis : installer l'extra conformity"
         ) from exc
+
+    class AliasRefused(yaml.YAMLError):
+        """Le document contient un alias."""
+
+    class NoAliasLoader(yaml.SafeLoader):
+        """``SafeLoader`` qui lève ``AliasRefused`` à la lecture d'un alias."""
+
+        def compose_node(self, parent: Any, index: Any) -> Any:  # noqa: ANN401
+            """Refuse les alias, délègue le reste."""
+            if self.check_event(yaml.AliasEvent):
+                raise AliasRefused
+            return super().compose_node(parent, index)
+
+    loader = NoAliasLoader(text)
     try:
-        data = yaml.safe_load(text)
+        data = loader.get_single_data()
+    except AliasRefused:
+        return Unreadable("alias YAML refusé")
     except yaml.YAMLError:
         return Unreadable("YAML invalide")
+    finally:
+        loader.dispose()
     if not isinstance(data, dict):
         return Unreadable("racine YAML inattendue")
     return Loaded(data)

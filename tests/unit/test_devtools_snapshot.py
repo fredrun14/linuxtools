@@ -1,6 +1,7 @@
 """Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
 
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -396,3 +397,50 @@ def test_read_project_erreur_systeme_sur_l_arbre_ne_sort_pas(
 
     assert fichiers.src_packages == ()
     assert fichiers.typed_packages == ()
+
+
+def test_read_project_yaml_alias_simple_est_refuse(tmp_path: Path) -> None:
+    """Un alias YAML (``*x``) est refusé : ``Unreadable``, donc R-00."""
+    _ecrire(tmp_path, _CI, "a: &x 1\nb: *x\n")
+
+    assert read_project(tmp_path).ci == Unreadable("alias YAML refusé")
+
+
+def test_read_project_yaml_amplification_par_alias_est_refusee_vite(
+    tmp_path: Path,
+) -> None:
+    """2000 alias sur les étapes ne se développent pas : refus rapide et borné."""
+    alias = ", ".join(["*s"] * 2000)
+    _ecrire(
+        tmp_path,
+        _CI,
+        f"jobs:\n  j:\n    steps: [&s {{run: x}}, {alias}]\n",
+    )
+    debut = time.perf_counter()
+
+    etat = read_project(tmp_path).ci
+
+    assert etat == Unreadable("alias YAML refusé")
+    assert time.perf_counter() - debut < 2
+
+
+def test_read_project_yaml_amplification_imbriquee_est_refusee(
+    tmp_path: Path,
+) -> None:
+    """Une bombe d'alias imbriquée (« billion laughs ») est refusée sans calcul."""
+    niveaux = ["a: &a0 [x, x, x, x, x, x, x, x, x]"]
+    niveaux.extend(
+        f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 9) + "]" for i in range(1, 12)
+    )
+    _ecrire(tmp_path, _CI, "\n".join(niveaux) + "\n")
+
+    assert read_project(tmp_path).ci == Unreadable("alias YAML refusé")
+
+
+def test_read_project_yaml_ancre_sans_alias_reste_permise(tmp_path: Path) -> None:
+    """Une ancre que rien ne référence n'est pas un alias : lecture normale."""
+    _ecrire(tmp_path, _CI, "jobs:\n  j:\n    steps: [&s {run: x}]\n")
+
+    assert read_project(tmp_path).ci == Loaded(
+        {"jobs": {"j": {"steps": [{"run": "x"}]}}}
+    )
