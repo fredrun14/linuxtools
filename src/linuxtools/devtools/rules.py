@@ -70,7 +70,9 @@ _BUDGET = 200_000  # caractères résolus au plus par projet, tous lancements co
 _SEPARATOR_RE = re.compile(r"[|;&]")  # hors ``&&`` : pipe, ``||``, ``;``, arrière-plan
 _ADVISORY_TAIL_RE = re.compile(r"\s\|\|\s+(?:true|:)$")  # seule fin advisory exacte
 _ADVISORY_LITERALS = ("true", "${{ true }}")  # seuls ``continue-on-error`` advisory
-_SET_PLUS_E_RE = re.compile(r"\bset\s+\+\w*e")
+_SET_PLUS_E_RE = re.compile(r"\bset\s+(?:\+\w*e|\+o\s+errexit)")
+_SET_MINUS_E_RE = re.compile(r"\bset\s+(?:-\w*e|-o\s+errexit)")
+_EXIT_GUARD_RE = re.compile(r"\s\|\|\s+exit\s+[1-9]\d*$")  # ``cmd || exit N``
 _AT_VERSION_RE = re.compile(r"(?<![\w.-])(?:ruff|mypy)@\S*")
 _HOOK_TARGETS = ("lint", "test")  # cibles que le hook doit lancer
 _NEEDS_PYPROJECT = ("pyproject",)
@@ -672,29 +674,44 @@ def _r23_git_repository(files: ProjectFiles, _policy: Policy) -> list[str]:
     return ["le dossier du projet n'est pas un dépôt git"]
 
 
-def _until_exit(lines: Iterable[str]) -> Iterator[str]:
-    """Lignes du hook jusqu'au premier ``exit`` inclus : la suite ne s'exécute pas."""
-    for line in lines:
-        yield line
-        if any(command[0] == "exit" for command in _commands(line)):
-            return
+def _stops_hook(command: list[str]) -> bool:
+    """``exit`` autre qu'un code non nul littéral : la suite ne s'exécute pas."""
+    code = command[1] if len(command) > 1 else ""
+    return command[0] == "exit" and not (code.isdigit() and int(code) > 0)
+
+
+def _hook_targets(hook: HookData, makefile: MakefileData) -> set[str]:
+    """Cibles ``make`` lancées de façon bloquante par le hook.
+
+    Un échec arrête le hook si ``set -e`` est actif (``set +e`` l'annule), si la ligne
+    est une chaîne de ``&&`` ou se termine par ``|| exit N`` (N non nul). Un ``exit``
+    non nul littéral (garde) ne coupe pas l'analyse ; les autres, oui.
+    """
+    errexit = False
+    launched: set[str] = set()
+    for line in hook.lines:
+        errexit = (errexit or _SET_MINUS_E_RE.search(line) is not None) and (
+            _SET_PLUS_E_RE.search(line) is None
+        )
+        body = _EXIT_GUARD_RE.sub("", line)
+        guarded = errexit or body != line or "&&" in body
+        if _line_mode(body, _Mode(blocking=guarded, advisory=False)).blocking:
+            launched |= {
+                target
+                for command in _commands(body)
+                if not _ignores_errors(command, makefile)
+                for target in _make_targets(command)
+            }
+        if any(_stops_hook(command) for command in _commands(line)):
+            break
+    return launched
 
 
 def _r22_hook(files: ProjectFiles, _policy: Policy) -> list[str]:
-    """R-22 : hook exécutable qui lance ``make lint`` et ``make test``."""
+    """R-22 : hook exécutable dont ``make lint`` et ``make test`` arrêtent le hook."""
     data = _loaded(files.hook)
     hook = data if isinstance(data, HookData) else HookData(False, ())  # noqa: FBT003
-    lines = list(_until_exit(hook.lines))
-    outer = _owner_mode(lines)
-    makefile = _makefile(files.makefile)
-    launched = {
-        target
-        for line in lines
-        if _line_mode(line, outer).blocking
-        for command in _commands(line)
-        if not _ignores_errors(command, makefile)
-        for target in _make_targets(command)
-    }
+    launched = _hook_targets(hook, _makefile(files.makefile))
     findings = [] if hook.executable else ["le hook pre-commit n'est pas exécutable"]
     return findings + [
         f"le hook ne lance pas 'make {target}' de façon bloquante"

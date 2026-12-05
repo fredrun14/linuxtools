@@ -31,7 +31,7 @@ _MAKE_VARIABLE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*(\?=|:=|=)\s*([^#
 IGNORES_ERRORS_RE = re.compile(
     r"(?<![\w-])(?:--ignore-errors|--keep-going|-[A-Za-z]*[ik][A-Za-z0-9]*)(?![\w-])"
 )
-_MAKEFLAGS_RE = re.compile(r"^MAKEFLAGS\s*[:+?]*=(.*)")
+_MAKEFLAGS_RE = re.compile(r"^(?:(?:export|override)\s+)*MAKEFLAGS\s*[:+?]*=(.*)")
 _MAX_VARIABLE = 200  # au-delà, la valeur est ignorée (borne l'expansion des règles)
 
 
@@ -175,6 +175,26 @@ def _parse_yaml(text: str) -> FileState:
     return Loaded(data)
 
 
+def _join_continued(text: str) -> list[str]:
+    """Lignes de ``text``, les lignes continuées (antislash final) jointes.
+
+    Un seul passage sur les lignes : aucune regex à blancs répétés (coût quadratique
+    sur un fichier de blancs).
+    """
+    lines = text.split("\n")
+    joined: list[str] = []
+    parts: list[str] = []
+    for number, raw in enumerate(lines, 1):
+        line = raw.lstrip(" \t") if parts else raw
+        if line.endswith("\\") and number < len(lines):
+            parts.append(line[:-1].rstrip(" \t"))
+            continue
+        parts.append(line)
+        joined.append(" ".join(parts))
+        parts = []
+    return joined
+
+
 def _parse_makefile(text: str) -> FileState:
     """Extrait cibles, recettes (sans commentaires) et variables d'un Makefile.
 
@@ -184,7 +204,7 @@ def _parse_makefile(text: str) -> FileState:
     variables: dict[str, str] = {}
     ignores_errors = False
     current: str | None = None
-    for line in re.sub(r"[ \t]*\\\n[ \t]*", " ", text).splitlines():
+    for line in "\n".join(_join_continued(text)).splitlines():
         if line.startswith("\t"):
             stripped = line.strip()
             if current and stripped and not stripped.startswith(("#", "@#")):

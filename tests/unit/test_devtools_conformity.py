@@ -481,12 +481,20 @@ def test_src_en_lien_vers_un_src_sans_py_typed_n_est_pas_conforme(
 
 def test_format_markdown_indique_le_motif_de_chaque_fichier_illisible() -> None:
     rapport = ProjectReport(
-        "a", (), ("R-05", "R-14", "R-23"), (), ("src illisible", ".git illisible")
+        "a",
+        (),
+        ("R-05", "R-07", "R-14", "R-23"),
+        (),
+        (
+            ("R-05", "src illisible"),
+            ("R-14", "src illisible"),
+            ("R-23", ".git illisible"),
+        ),
     )
 
     sortie = format_markdown([rapport])
 
-    expected = "R-05, R-14, R-23 (src illisible, .git illisible)"
+    expected = "R-05, R-14 (src illisible), R-07, R-23 (.git illisible)"
     assert f"| a | - | non évalué : {expected} |" in sortie
     assert f"- a : {expected}" in sortie
 

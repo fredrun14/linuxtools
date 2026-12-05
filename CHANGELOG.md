@@ -11,7 +11,7 @@
   `Projet | Règle | Écart`
   sur stdout, règles non évaluées et dérogations appliquées comprises ; journal sur
   stderr. Sortie 0 (aucun écart et toutes les règles évaluées), 1 (au moins un écart ou
-  une règle non évaluée : jamais un faux « conforme »), 2 (usage, politique invalide
+  une règle non évaluée), 2 (usage, politique invalide
   ou extra absent, sans rapport sur stdout). Un projet n'est « OK » que sans écart ni
   règle non évaluée ; `make check-conformity` ajoute une ligne lisible sur stderr au
   code 1 (T32, T35). Options `--root`, `--policy`,
@@ -31,12 +31,15 @@
   `&&`, sans `|`, `||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`,
   `continue-on-error` ni `set +e`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
   `MAKEFLAGS` équivalent, sans `exit` qui précède le lancement ; les lignes continuées
-  d'une recette sont jointes. Tout autre cas est douteux : écart, jamais un faux
-  « conforme ». R-12 attend l'inverse (pip-audit advisory) et ne reconnaît que
+  d'une recette sont jointes. Tout autre cas est douteux : écart. R-12 attend l'inverse (pip-audit advisory) et ne reconnaît que
   `continue-on-error: true` ou `${{ true }}`, ou une commande finissant par `|| true` /
   `|| :` sans autre séparateur (T36). La ligne « non évalué » indique le motif d'un
   `src` ou d'un `.git` illisible ; aucun projet à contrôler (tous exclus) sort en 2
-  (T37).
+  (T37). Sémantique du hook (R-22) : l'échec doit arrêter le hook (`set -e`,
+  `set -eu`, `-o errexit`, chaîne de `&&` ou `|| exit N`), `set +e` / `set +o errexit`
+  l'annule, un `exit` non nul littéral (garde) ne coupe plus l'analyse ; `MAKEFLAGS`
+  avec `export` / `override` reconnu ; jonction des lignes continuées linéaire ; motif
+  « illisible » donné règle par règle ; README : limites connues (T38).
 - feat(devtools): lecture des fichiers durcie, entrées non fiables comprises : lecteur
   sûr unique (liens symboliques jamais suivis, plafond de taille), `read_project` ne
   lève jamais pour un fichier de projet, un défaut de parseur rend le fichier

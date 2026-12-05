@@ -214,7 +214,7 @@ def projet_conforme() -> Callable[[Path, str], Path]:
             "pyproject.toml": _PYPROJECT.format(nom=nom),
             ".forgejo/workflows/ci.yml": _CI,
             "Makefile": "lint:\n\truff check .\ntest:\n\tpytest\n",
-            ".githooks/pre-commit": "make lint\nmake test\n",
+            ".githooks/pre-commit": "set -e\nmake lint\nmake test\n",
             f"src/{nom}/__init__.py": "",
             f"src/{nom}/py.typed": "",
         }

@@ -29,15 +29,19 @@ class ProjectReport:
     ecarts: tuple[Ecart, ...]  # y compris R-00 ; hors dérogations
     not_evaluated: tuple[str, ...]  # ids de règles dont un fichier requis manque
     waived: tuple[tuple[str, str], ...]  # (id de règle, motif) appliqués
-    causes: tuple[
-        str, ...
-    ] = ()  # motifs des non évaluées sans R-00 : « src illisible »
+    causes: tuple[tuple[str, str], ...] = ()  # (id, motif) : « src illisible »
 
     @property
     def not_evaluated_text(self) -> str:
         """Règles non évaluées et motif : ``R-05, R-14 (src illisible)``."""
-        text = ", ".join(self.not_evaluated)
-        return f"{text} ({', '.join(self.causes)})" if self.causes else text
+        cause = dict(self.causes)
+        groups: dict[str, list[str]] = {}
+        for rule in self.not_evaluated:
+            groups.setdefault(cause.get(rule, ""), []).append(rule)
+        return ", ".join(
+            f"{', '.join(rules)} ({why})" if why else ", ".join(rules)
+            for why, rules in groups.items()
+        )
 
 
 def _validate_selection_and_waivers(
@@ -91,22 +95,23 @@ def _check_one(
     """Évalue les règles d'un projet puis applique ses dérogations."""
     ecarts = _root_findings(files)
     not_evaluated: list[str] = []
+    causes: list[tuple[str, str]] = []
     for rule in rules:
         found = rule.evaluate(files, policy)
         if found is None:
             not_evaluated.append(rule.id)
+            causes += [
+                (rule.id, f"{label} illisible")
+                for need, label in (("src", "src"), ("git", ".git"))
+                if need in rule.needs and isinstance(getattr(files, need), Unreadable)
+            ][:1]
         else:
             ecarts += found
     reasons = {derogation.rule: derogation.reason for derogation in derogations}
     fired = {ecart.rule for ecart in ecarts}
     kept = tuple(ecart for ecart in ecarts if ecart.rule not in reasons)
     waived = tuple(sorted(item for item in reasons.items() if item[0] in fired))
-    causes = tuple(
-        f"{label} illisible"
-        for state, label in ((files.src, "src"), (files.git, ".git"))
-        if isinstance(state, Unreadable)
-    )
-    return ProjectReport(files.name, kept, tuple(not_evaluated), waived, causes)
+    return ProjectReport(files.name, kept, tuple(not_evaluated), waived, tuple(causes))
 
 
 def _guarded_check(

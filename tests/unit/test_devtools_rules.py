@@ -679,7 +679,7 @@ def _hook_project(*lines: str, executable: bool = True) -> ProjectFiles:
 
 
 def test_r22_ne_se_laisse_pas_tromper_par_make_test_unit_en_commentaire() -> None:
-    files = _hook_project("make lint", "make test-unit")
+    files = _hook_project("set -e", "make lint", "make test-unit")
 
     assert _ecarts("R-22", files) == [
         Ecart("R-22", "le hook ne lance pas 'make test' de façon bloquante")
@@ -687,7 +687,7 @@ def test_r22_ne_se_laisse_pas_tromper_par_make_test_unit_en_commentaire() -> Non
 
 
 def test_r22_ecart_si_hook_non_executable() -> None:
-    files = _hook_project("make lint", "make test", executable=False)
+    files = _hook_project("set -e", "make lint", "make test", executable=False)
 
     assert _ecarts("R-22", files) == [
         Ecart("R-22", "le hook pre-commit n'est pas exécutable")
@@ -697,11 +697,11 @@ def test_r22_ecart_si_hook_non_executable() -> None:
 def test_r22_conforme_avec_exec_make() -> None:
     files = _hook_project("make lint && make test")
     assert _ecarts("R-22", files) == []
-    assert _ecarts("R-22", _hook_project("make lint", "exec make test")) == []
+    assert _ecarts("R-22", _hook_project("set -e", "make lint", "exec make test")) == []
 
 
 def test_r22_ecart_sans_make_lint() -> None:
-    files = _hook_project("make test")
+    files = _hook_project("set -e", "make test")
 
     assert _ecarts("R-22", files) == [
         Ecart("R-22", "le hook ne lance pas 'make lint' de façon bloquante")
@@ -1492,7 +1492,7 @@ def test_r13_forme_non_reconnue_comme_bloquante_est_un_ecart(forme: str) -> None
     "ligne", ["make lint || true", "make lint | cat", "make lint; make test"]
 )
 def test_r22_lancement_non_bloquant_est_un_ecart(ligne: str) -> None:
-    files = _hook_project(ligne, "make test")
+    files = _hook_project("set -e", ligne, "make test")
 
     assert [e.rule for e in _ecarts("R-22", files)] == ["R-22"]
 
@@ -1502,8 +1502,14 @@ def test_r22_lancement_non_bloquant_est_un_ecart(ligne: str) -> None:
     [
         ("exit 0", "make lint", "make test"),
         ("set +e", "make lint", "make test"),
-        ("make -i lint", "make test"),
-        ("make lint \\", "make test"),
+        ("set -e", "set +e", "make lint", "make test"),
+        ("set -e", "set +o errexit", "make lint", "make test"),
+        ("make lint", "make test"),
+        ("set -e", "make -i lint", "make test"),
+        ("set -e", "make lint \\", "make test"),
+        ("set -e", "exit", "make lint", "make test"),
+        ("set -e", "exit $CODE", "make lint", "make test"),
+        ("make lint || exit 0", "make test || exit 0"),
     ],
 )
 def test_r22_hook_qui_masque_l_echec_est_un_ecart(lignes: tuple[str, ...]) -> None:
@@ -1512,7 +1518,8 @@ def test_r22_hook_qui_masque_l_echec_est_un_ecart(lignes: tuple[str, ...]) -> No
 
 def test_r22_makefile_qui_ignore_les_erreurs_est_un_ecart() -> None:
     makefile = Loaded(MakefileData({}, ignores_errors=True))
-    files = replace(_hook_project("make lint", "make test"), makefile=makefile)
+    hook = _hook_project("set -e", "make lint", "make test")
+    files = replace(hook, makefile=makefile)
 
     assert {e.rule for e in _ecarts("R-22", files)} == {"R-22"}
 
@@ -1552,3 +1559,51 @@ def test_r13_chaine_de_et_logiques_reste_bloquante() -> None:
     files = _ci({"j": _job(_step("uv sync && uv run mypy src"))})
 
     assert _ecarts("R-13", files) == []
+
+
+# --- Révision 7 : sémantique du hook (F48, F50) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lignes",
+    [
+        ("set -e", "make lint", "make test"),
+        ("set -eu", "make lint", "make test"),
+        ("set -euo pipefail", "make lint", "make test"),
+        ("set -o errexit", "make lint", "make test"),
+        ("make lint && make test",),
+        ("make lint || exit 1", "make test || exit 1"),
+        ("make lint || exit 2", "make test || exit 2"),
+        # garde de sortie non nulle : ne coupe pas l'analyse (hook réel type)
+        (
+            "set -e",
+            "if ! command -v uv >/dev/null 2>&1; then",
+            "echo absent >&2",
+            "exit 1",
+            "fi",
+            "make lint",
+            "make test",
+        ),
+        ("command -v uv || exit 1", "set -e", "make lint", "make test"),
+        ("set -e", "set +e", "set -e", "make lint", "make test"),
+    ],
+)
+def test_r22_hook_dont_l_echec_arrete_le_hook_est_conforme(
+    lignes: tuple[str, ...],
+) -> None:
+    assert _ecarts("R-22", _hook_project(*lignes)) == []
+
+
+def test_r22_hook_sans_set_e_est_un_ecart_sur_les_deux_cibles() -> None:
+    files = _hook_project("make lint", "make test")
+
+    assert _ecarts("R-22", files) == [
+        Ecart("R-22", "le hook ne lance pas 'make lint' de façon bloquante"),
+        Ecart("R-22", "le hook ne lance pas 'make test' de façon bloquante"),
+    ]
+
+
+def test_r13_set_plus_o_errexit_annule_la_forme_bloquante() -> None:
+    files = _ci({"j": _job(_step("set +o errexit\nuv run mypy src"))})
+
+    assert [e.rule for e in _ecarts("R-13", files)] == ["R-13"]

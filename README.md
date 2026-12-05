@@ -3897,15 +3897,26 @@ appellent donc directement** `uv run python -m linuxtools.devtools check-conform
 pour distinguer « écarts » (1) de « erreur » (2).
 
 **Sens des verdicts R-12, R-13 et R-22** : on énumère les formes reconnues, tout le reste
-est douteux et donne un écart (jamais un faux « conforme »). R-13 et R-22 exigent un
+est douteux et donne un écart. R-13 et R-22 exigent un
 lancement **bloquant** de forme reconnue : une commande ou une chaîne de `&&`, sans `|`,
 `||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`, `continue-on-error`
-ni `set +e`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni `MAKEFLAGS` équivalent, et
-(hook) sans `exit` avant le lancement ; les lignes continuées d'une recette sont jointes.
+ni `set +e` / `set +o errexit`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
+`MAKEFLAGS` équivalent (y compris `export` / `override`) ; les lignes continuées d'une
+recette sont jointes. Pour R-22, l'échec doit **arrêter le hook** : `set -e`, `set -eu`
+ou `-o errexit` avant le lancement (annulé par `set +e`), OU une chaîne de `&&`, OU
+`|| exit N` (N non nul) sur la ligne. Un `exit` non nul littéral (garde `command -v uv
+|| exit 1`, `if …; then exit 1; fi`) ne coupe pas l'analyse ; `exit 0`, `exit $VAR` ou
+`exit` seul la coupent.
 R-12 exige l'inverse (pip-audit **advisory**) et ne reconnaît que `continue-on-error:
 true` ou `${{ true }}`, ou une fin `|| true` / `|| :` sans autre séparateur ; toute autre
 expression `${{ … }}` n'est pas reconnue. Un lancement abandonné (ligne trop longue,
 budget d'analyse) est signalé une fois par projet, par R-12.
+
+**Limites connues** (non détectées : le verdict peut être « conforme » à tort) :
+`false && mypy`, `.ONESHELL`, un shell sans `-e` configuré par `defaults.run.shell` ou
+`shell:`, `env: MAKEFLAGS`, `exec make` suivi d'autre chose, `make -C sous-dossier`
+(analysé avec le Makefile racine), un `on:` sans `push`, `bandit -ll || true`,
+`if: false`.
 
 **Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
 trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non

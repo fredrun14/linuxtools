@@ -222,6 +222,9 @@ def test_read_project_makefile_recette_continuee_est_jointe(tmp_path: Path) -> N
         "MAKEFLAGS += -i",
         "MAKEFLAGS := -sk",
         "MAKEFLAGS=--keep-going",
+        "export MAKEFLAGS += -i",
+        "override MAKEFLAGS := -k",
+        "export override MAKEFLAGS=--ignore-errors",
     ],
 )
 def test_read_project_makefile_qui_ignore_les_erreurs_est_signale(
@@ -602,3 +605,26 @@ def test_read_project_yaml_valeur_invalide_est_illisible(
     _ecrire(tmp_path, _CI, contenu)
 
     assert read_project(tmp_path).ci == Unreadable("valeur invalide : ValueError")
+
+
+def test_read_project_makefile_de_1_mio_de_blancs_est_lu_en_temps_lineaire(
+    tmp_path: Path,
+) -> None:
+    """Jonction des lignes continuées linéaire (F51) : pas de regex à blancs."""
+    _ecrire(tmp_path, "Makefile", "tc:\n\tmypy src\n" + " \t" * 524_000)
+
+    debut = time.monotonic()
+    data = read_project(tmp_path).makefile
+    duree = time.monotonic() - debut
+
+    assert isinstance(data, Loaded)
+    assert duree < 2
+
+
+def test_read_project_makefile_joint_les_lignes_continuees(tmp_path: Path) -> None:
+    _ecrire(tmp_path, "Makefile", "tc:\n\tmypy \\\n\t  src  \\\n  --strict\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert data.data.recipes["tc"] == ("mypy src --strict",)
