@@ -126,6 +126,25 @@ def test_check_conformity_args_passes_par_l_environnement(
     ]
 
 
+@pytest.mark.parametrize("cible", ["bump-consumers", "check-conformity"])
+def test_args_n_est_jamais_developpe_par_make(tmp_path: Path, cible: str) -> None:
+    piege = tmp_path / "pwned"
+
+    _, argv = _lancer(tmp_path, "TAG=v1", f"ARGS=$(shell touch {piege}) x", cible=cible)
+
+    assert not piege.exists()
+    assert argv[-4:] == ["$(shell", "touch", f"{piege})", "x"]
+
+
+def test_tag_n_est_jamais_developpe_par_make(tmp_path: Path) -> None:
+    piege = tmp_path / "pwned"
+
+    _, argv = _lancer(tmp_path, f"TAG=$(shell touch {piege})")
+
+    assert not piege.exists()
+    assert argv[-1] == f"$(shell touch {piege})"
+
+
 def _make_n(cible: str) -> str:
     """Commandes que ``make <cible>`` lancerait (``-n`` : rien n'est exécuté)."""
     assert _MAKE is not None
