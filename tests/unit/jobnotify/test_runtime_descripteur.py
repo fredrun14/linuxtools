@@ -72,11 +72,14 @@ def test_load_descriptor_lit_le_descripteur_voisin_du_script(tmp_path: Path) -> 
 def test_load_descriptor_refuse_lien_symbolique(tmp_path: Path) -> None:
     cible = tmp_path / "ailleurs.json"
     cible.write_text(DNF5_JOB.to_descriptor())
+    # Droits sains : seul O_NOFOLLOW doit motiver le refus (umask 002 : 0664).
+    cible.chmod(0o644)
     (tmp_path / f"{SCRIPT}.json").symlink_to(cible)
     recorder = Recorder()
 
     assert load_descriptor(_ctx(tmp_path, recorder)) is None
     assert len(recorder.messages) == 1
+    assert "descripteur absent ou invalide" in recorder.messages[0]
 
 
 @pytest.mark.parametrize("mode", [0o664, 0o646, 0o666, 0o620])
@@ -134,13 +137,15 @@ def test_load_descriptor_refuse_contenu_qui_n_est_pas_un_objet_json(
     fichier = tmp_path / f"{SCRIPT}.json"
     fichier.write_bytes(contenu)
     # Mode explicite : avec un umask 002 (groupe privé), write_bytes crée un
-    # 0660, refusé avant la lecture du JSON, et la branche testée n'est jamais
+    # 0664, refusé avant la lecture du JSON, et la branche testée n'est jamais
     # atteinte (le test passerait à vide).
     fichier.chmod(0o644)
     recorder = Recorder()
 
     assert load_descriptor(_ctx(tmp_path, recorder)) is None
     assert len(recorder.messages) == 1
+    # Le message prouve que le JSON a été lu (et non refusé à l'ouverture).
+    assert "descripteur invalide (schéma ou valeurs)" in recorder.messages[0]
 
 
 def test_load_descriptor_refuse_schema_inconnu(tmp_path: Path) -> None:
