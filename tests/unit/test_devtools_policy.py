@@ -213,6 +213,22 @@ def test_load_policy_refuse_un_toml_invalide(tmp_path: Path) -> None:
         load_policy(_ecrire(tmp_path, "schema = = 1"))
 
 
+def test_load_policy_refuse_une_politique_imbriquee_trop_profondement(
+    tmp_path: Path,
+) -> None:
+    """50 000 niveaux : ``PolicyError`` (sortie 2), pas ``RecursionError``."""
+    contenu = "schema = 1\na = " + "[" * 50_000 + "]" * 50_000
+
+    with pytest.raises(PolicyError, match="illisible"):
+        load_policy(_ecrire(tmp_path, contenu))
+
+
+def test_load_policy_refuse_un_entier_enorme(tmp_path: Path) -> None:
+    """4301 chiffres : ``ValueError`` du parseur traduite en ``PolicyError``."""
+    with pytest.raises(PolicyError, match="illisible"):
+        load_policy(_ecrire(tmp_path, "schema = 1\na = " + "9" * 4301))
+
+
 def test_load_policy_refuse_un_utf8_invalide(tmp_path: Path) -> None:
     chemin = tmp_path / "base-commune.toml"
     chemin.write_bytes(b"\xff\xfe")

@@ -98,6 +98,7 @@ pip install -e .
 pip install -e ".[validation]"   # validation Pydantic
 pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
+pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
 
@@ -3844,6 +3845,96 @@ linuxtools), ÉCHEC (contrôle ou commande en erreur, montée annulée), PUSH
   est un ÉCHEC.
 
 Un vert local ne garantit pas la CI du consommateur : la CI Forgejo reste juge.
+
+### Contrôler la conformité des projets (`check-conformity`)
+
+Autre sous-commande de `linuxtools.devtools` (outil de mainteneur, hors API publique,
+lecture seule) : compare les projets de `~/PycharmProjects` à la base commune décrite
+par une politique TOML (règles R-00 à R-23 : `pyproject.toml`, `ci.yml`, Makefile,
+hook, `py.typed`…). R-00 signale un fichier de projet absent ou illisible.
+
+```bash
+# Tous les projets de la politique
+make check-conformity
+
+# Un seul projet
+make check-conformity ARGS="--only claudetools"
+
+# Équivalent sans make
+uv run python -m linuxtools.devtools check-conformity --policy base-commune.toml
+```
+
+| Option | Rôle |
+|---|---|
+| `--root DIR` | Dossier des dépôts (défaut `~/PycharmProjects`) |
+| `--policy FICHIER` | Politique (défaut `<root>/python-base/base-commune.toml`) |
+| `--only NOM` / `--exclude NOM` | Sélection répétable, mutuellement exclusives |
+
+Le nom du dépôt de la politique par défaut (`python-base`) est **provisoire** : tant
+qu'il n'est pas arrêté, passer `--policy`.
+
+**Politique** (`schema = 1`, schéma fermé : toute clé inconnue, manquante ou mal typée
+est refusée) : tables `python`, `outils` (`ruff`, `mypy`, `uv`, versions `X.Y.Z`),
+`build`, `ruff`, `couverture`, `ci`, `makefile`, `maison` et liste `[[projet]]` (périmètre
+contrôlé). Un projet peut porter des `[[projet.derogation]]` (`regle` = `R-NN`, `motif`
+non vide, sans doublon) : l'écart est alors écarté du verdict mais listé avec son motif.
+**R-00 n'est pas dérogeable** (fichier absent ou illisible, contrôle interrompu) : une
+dérogation qui le vise rend la politique invalide (sortie 2).
+
+**Sortie** : le tableau Markdown `| Projet | Règle | Écart |` (suivi des règles non
+évaluées, des dérogations appliquées et d'une ligne de bilan) va sur stdout ; le
+journal va sur stderr. Un projet n'est « OK » que sans écart **et** sans règle non
+évaluée (sinon la ligne dit `non évalué : R-xx…`, suivie du motif d'un `src` ou d'un
+`.git` illisible : `(src illisible)`). **Codes de sortie de la commande** :
+0 aucun écart ET toutes les règles évaluées, 1 au moins un écart ou une règle non
+évaluée (ce que le contrôle n'a pas pu prouver n'est jamais « conforme »), 2 usage,
+politique invalide, extra absent ou aucun projet à contrôler (`--exclude` de tous ; alors
+rien sur stdout). Via `make
+check-conformity`, make remplace tout échec de la recette par son propre code 2 : seuls
+0 et 2 sont visibles (le code réel figure dans le message « Error 1 » ou « Error 2 » de
+make, et le code 1 ajoute une ligne lisible sur stderr). **La CI et les scripts
+appellent donc directement** `uv run python -m linuxtools.devtools check-conformity`
+pour distinguer « écarts » (1) de « erreur » (2).
+
+**Sens des verdicts R-12, R-13 et R-22** : on énumère les formes reconnues, tout le reste
+est douteux et donne un écart. R-13 et R-22 exigent un
+lancement **bloquant** de forme reconnue : une commande ou une chaîne de `&&`, sans `|`,
+`||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`, `continue-on-error`
+ni `set +e` / `set +o errexit`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
+`MAKEFLAGS` équivalent (y compris `export` / `override`) ; les lignes continuées d'une
+recette sont jointes. Pour R-22, l'échec doit **arrêter le hook** : `set -e`, `set -eu`
+ou `-o errexit` avant le lancement (annulé par `set +e`), OU `|| exit N` (N non nul)
+sur la ligne. Dans une chaîne de `&&`, `&&` n'est pas une garde : seule la **dernière**
+commande compte bloquante (toute la chaîne avec `|| exit N`), pour R-13 comme R-22 ;
+`make lint && make test` seul donne donc un écart pour `lint`. Un `exit` non nul littéral (garde `command -v uv
+|| exit 1`, `if …; then exit 1; fi`) ne coupe pas l'analyse ; `exit 0`, `exit $VAR` ou
+`exit` seul la coupent.
+R-12 exige l'inverse (pip-audit **advisory**) et ne reconnaît que `continue-on-error:
+true` ou `${{ true }}`, ou une fin `|| true` / `|| :` sans autre séparateur ; toute autre
+expression `${{ … }}` n'est pas reconnue. Un lancement abandonné (ligne trop longue,
+budget d'analyse) est signalé une fois par projet, par R-12.
+
+**Limites connues** (non détectées : le verdict peut être « conforme » à tort) :
+`false && mypy`, `.ONESHELL`, un shell sans `-e` configuré par `defaults.run.shell` ou
+`shell:`, `env: MAKEFLAGS`, `exec make` suivi d'autre chose, `make -C sous-dossier`
+(analysé avec le Makefile racine), un `on:` sans `push`, `bandit -ll || true`,
+`if: false`, `if true; then exit 0; fi` (sortie inconditionnelle déguisée).
+
+**Fichiers illisibles et règles non évaluées** : un fichier illisible (lien symbolique,
+trop gros, syntaxe invalide, valeur hors limites…) donne un écart R-00 et rend non
+évaluables les règles qui en dépendent. Un `ci.yml` qui contient un **alias YAML**
+(`*x`) est refusé pour la même raison (l'alias permet d'amplifier un petit fichier) :
+il est illisible (R-00). Un `src/` illisible (droits, lien symbolique) rend R-05 et
+R-14 non évaluables ; un `.git` illisible rend R-23 non évaluable. Un défaut inattendu
+sur un projet donne un écart R-00 « contrôle interrompu : <type> » sans recopier son
+message ; les autres projets sont contrôlés normalement.
+
+**Extra `conformity`** : la lecture des `ci.yml` exige PyYAML, absent par défaut ; sans
+lui la commande sort en 2 plutôt que de rendre un faux vert.
+
+```bash
+pip install -e ".[conformity]"   # avec uv : uv sync --extra conformity
+```
 
 ### Développement Local
 

@@ -108,8 +108,14 @@ bump-consumers:
 
 # Contrôle la conformité des projets à la base commune. Exemple :
 #   make check-conformity ARGS="--only claudetools"
+# Code 1 (écarts ou règles non évaluées) : une ligne lisible sur stderr, le code de
+# la commande et l'échec restent inchangés (make ajoute son « Error 1 »).
 check-conformity:
-	@set -f; uv run python -m linuxtools.devtools check-conformity $$ARGS_BRUT
+	@set -f; uv run python -m linuxtools.devtools check-conformity $$ARGS_BRUT; code=$$?; \
+	if [ $$code -eq 1 ]; then \
+		echo "check-conformity : écarts ou règles non évaluées (code 1)" >&2; \
+	fi; \
+	exit $$code
 
 # Tout lancer
 all: lint test build

@@ -6,6 +6,7 @@ projets sont de vrais dossiers sous ``tmp_path``.
 
 import hashlib
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -154,13 +155,22 @@ def test_check_projects_applique_les_derogations(tmp_path: Path) -> None:
 
 def test_check_projects_derogation_inutile_n_est_pas_listee(tmp_path: Path) -> None:
     _make_project(tmp_path, "demo")
-    entry = ProjectEntry("demo", (Derogation("R-00", "inutile"),))
+    entry = ProjectEntry("demo", (Derogation("R-90", "inutile"),))
+    conforme = RuleSpec("R-90", "F-12", "règle conforme", (), lambda _f, _p: [])
 
     (report,) = check_projects(
-        tmp_path, _policy(entry), rules=[], logger=_MemoryLogger()
+        tmp_path, _policy(entry), rules=[conforme], logger=_MemoryLogger()
     )
 
     assert report.waived == ()
+
+
+def test_check_projects_derogation_a_r00_est_refusee(tmp_path: Path) -> None:
+    """R-00 (fichier absent, illisible, contrôle interrompu) n'est pas dérogeable."""
+    entry = ProjectEntry("demo", (Derogation("R-00", "x"),))
+
+    with pytest.raises(PolicyError, match="R-00 n'est pas dérogeable"):
+        check_projects(tmp_path, _policy(entry), rules=[], logger=_MemoryLogger())
 
 
 def test_check_projects_derogation_vers_regle_inconnue_leve_policy_error(
@@ -265,6 +275,25 @@ def test_exit_code_for_zero_sans_ecart_un_avec_ecart() -> None:
     assert exit_code_for([waived_only, failing]) == 1
 
 
+def test_exit_code_for_regle_non_evaluee_donne_un() -> None:
+    """Jamais un faux « conforme » : une règle non évaluée interdit la sortie 0."""
+    unproven = ProjectReport("a", (), ("R-05",), ())
+
+    assert exit_code_for([unproven]) == 1
+
+
+def test_format_markdown_regle_non_evaluee_n_affiche_pas_ok() -> None:
+    reports = [ProjectReport("a", (), ("R-05", "R-14"), ())]
+
+    sortie = format_markdown(reports)
+
+    assert "| a | - | non évalué : R-05, R-14 |" in sortie
+    assert "OK" not in sortie
+    assert sortie.endswith(
+        "1 projet(s), 0 écart(s), 2 non évaluée(s), 0 dérogation(s)\n"
+    )
+
+
 def _empreinte_arbre(racine: Path) -> str:
     """SHA-256 de (chemin relatif, octets, mode, mtime_ns) de tout l'arbre."""
     digest = hashlib.sha256()
@@ -353,6 +382,34 @@ def test_projet_malforme_n_interrompt_pas_les_autres(
     )  # fmt: skip
 
 
+def test_check_projects_regle_qui_leve_n_interrompt_pas_les_autres(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    """Une règle qui lève sur un projet : R-00 sans le message, les autres suivent."""
+    for nom in ("a", "b"):
+        projet_conforme(tmp_path, nom)
+
+    def piegee(files: ProjectFiles, _policy: Policy) -> list[str]:
+        if files.name == "a":
+            raise ValueError("contenu secret du projet")
+        return []
+
+    regle = RuleSpec("R-91", "F-12", "règle piégée", ("pyproject",), piegee)
+
+    logger = _MemoryLogger()
+
+    reports = check_projects(
+        tmp_path,
+        _policy(ProjectEntry("a"), ProjectEntry("b")),
+        rules=[regle],
+        logger=logger,
+    )
+
+    assert reports[0].ecarts == (Ecart("R-00", "contrôle interrompu : ValueError"),)
+    assert logger.warnings == ["a : contrôle interrompu : ValueError"]
+    assert reports[1] == ProjectReport("b", (), (), ())
+
+
 def test_check_projects_ne_modifie_aucun_fichier(
     tmp_path: Path, projet_conforme: _Fabrique
 ) -> None:
@@ -399,3 +456,75 @@ def test_check_projects_ignore_un_dossier_hors_politique(
     assert [r.project for r in reports] == ["demo"]
     assert logger.infos == ["demo : 0 écart(s)"]
     assert logger.warnings == []
+
+
+def test_src_en_lien_vers_un_src_sans_py_typed_n_est_pas_conforme(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    """Un ``src`` en lien n'est pas lu : R-05 et R-14 non évaluées, sortie non nulle."""
+    base = projet_conforme(tmp_path / "racine", "demo")
+    shutil.rmtree(base / "src")
+    (tmp_path / "dehors" / "demo").mkdir(parents=True)
+    (tmp_path / "dehors" / "demo" / "__init__.py").write_text("", encoding="utf-8")
+    (base / "src").symlink_to(tmp_path / "dehors")
+
+    reports = check_projects(
+        tmp_path / "racine", _policy(ProjectEntry("demo")), logger=_MemoryLogger()
+    )
+
+    assert reports[0].not_evaluated == ("R-05", "R-14")
+    assert "| demo | - | non évalué : R-05, R-14 (src illisible) |" in (
+        format_markdown(reports)
+    )
+    assert exit_code_for(reports) == 1
+
+
+def test_format_markdown_indique_le_motif_de_chaque_fichier_illisible() -> None:
+    rapport = ProjectReport(
+        "a",
+        (),
+        ("R-05", "R-07", "R-14", "R-23"),
+        (),
+        (
+            ("R-05", "src illisible"),
+            ("R-14", "src illisible"),
+            ("R-23", ".git illisible"),
+        ),
+    )
+
+    sortie = format_markdown([rapport])
+
+    expected = "R-05, R-14 (src illisible), R-07, R-23 (.git illisible)"
+    assert f"| a | - | non évalué : {expected} |" in sortie
+    assert f"- a : {expected}" in sortie
+
+
+def test_check_projects_sans_aucun_projet_a_controler_est_refuse(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="aucun projet à contrôler"):
+        check_projects(
+            tmp_path,
+            _policy(ProjectEntry("demo")),
+            exclude=["demo"],
+            logger=_MemoryLogger(),
+        )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
+def test_paquet_illisible_n_est_pas_conforme(
+    tmp_path: Path, projet_conforme: _Fabrique
+) -> None:
+    """``src/pkg`` sans droits : règles non évaluées, jamais « 0 paquet » conforme."""
+    base = projet_conforme(tmp_path, "demo")
+    paquet = base / "src" / "demo"
+    paquet.chmod(0o000)
+    try:
+        reports = check_projects(
+            tmp_path, _policy(ProjectEntry("demo")), logger=_MemoryLogger()
+        )
+    finally:
+        paquet.chmod(0o755)
+
+    assert reports[0].not_evaluated == ("R-05", "R-14")
+    assert exit_code_for(reports) == 1

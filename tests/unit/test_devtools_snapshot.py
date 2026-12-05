@@ -1,7 +1,11 @@
 """Tests de ``linuxtools.devtools.snapshot`` (instantané d'un projet)."""
 
+import os
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -111,7 +115,7 @@ def test_read_project_fichiers_absents(tmp_path: Path) -> None:
     assert fichiers.ci == Absent()
     assert fichiers.makefile == Absent()
     assert fichiers.hook == Absent()
-    assert fichiers.has_git is False
+    assert fichiers.git == Loaded(False)
     assert fichiers.src_packages == ()
     assert fichiers.typed_packages == ()
 
@@ -122,7 +126,7 @@ def test_read_project_dossier_inexistant_donne_tout_absent(tmp_path: Path) -> No
 
     assert fichiers.name == "nulle-part"
     assert fichiers.pyproject == Absent()
-    assert fichiers.has_git is False
+    assert fichiers.git == Loaded(False)
 
 
 def test_read_project_lit_pyproject_et_ci(tmp_path: Path) -> None:
@@ -136,7 +140,7 @@ def test_read_project_lit_pyproject_et_ci(tmp_path: Path) -> None:
     assert fichiers.name == tmp_path.name
     assert fichiers.pyproject == Loaded({"project": {"name": "x"}})
     assert fichiers.ci == Loaded({True: "push", "jobs": {"test": {"steps": []}}})
-    assert fichiers.has_git is True
+    assert fichiers.git == Loaded(True)
 
 
 def test_read_project_makefile_cibles_et_recettes(tmp_path: Path) -> None:
@@ -200,6 +204,49 @@ def test_read_project_makefile_variables_affectations_simples(
             {"UV_RUN": "uv run", "MYPY": "$(UV_RUN) mypy", "PYTHON": "python3"},
         )
     )
+
+
+def test_read_project_makefile_recette_continuee_est_jointe(tmp_path: Path) -> None:
+    _ecrire(tmp_path, "Makefile", "lint:\n\tuv run mypy src \\\n\t  || true\n")
+
+    assert read_project(tmp_path).makefile == Loaded(
+        MakefileData({"lint": ("uv run mypy src || true",)})
+    )
+
+
+@pytest.mark.parametrize(
+    "ligne",
+    [
+        ".IGNORE:",
+        ".IGNORE: tc",
+        "MAKEFLAGS += -i",
+        "MAKEFLAGS := -sk",
+        "MAKEFLAGS=--keep-going",
+        "export MAKEFLAGS += -i",
+        "override MAKEFLAGS := -k",
+        "export override MAKEFLAGS=--ignore-errors",
+    ],
+)
+def test_read_project_makefile_qui_ignore_les_erreurs_est_signale(
+    tmp_path: Path, ligne: str
+) -> None:
+    _ecrire(tmp_path, "Makefile", f"{ligne}\ntc:\n\tmypy src\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert data.data.ignores_errors
+
+
+def test_read_project_makefile_makeflags_sans_i_ni_k_n_ignore_rien(
+    tmp_path: Path,
+) -> None:
+    _ecrire(tmp_path, "Makefile", "MAKEFLAGS += -j4 --no-print-directory\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert not data.data.ignores_errors
 
 
 def test_read_project_makefile_recette_sans_cible_est_ignoree(
@@ -306,6 +353,164 @@ def test_read_project_lien_sur_le_dossier_projet_est_refuse(tmp_path: Path) -> N
     assert fichiers.src_packages == ()
 
 
+def test_read_project_dossiers_en_traversee_seule_restent_lisibles(
+    tmp_path: Path, dossier_en_traversee_seule: Callable[[Path], None]
+) -> None:
+    """``--root`` et dossier de projet sans lecture : ni R-00 ni R-23 faux."""
+    projet = tmp_path / "racine" / "p"
+    _ecrire(projet, "pyproject.toml", "a = 1\n")
+    (projet / ".git").mkdir()
+    dossier_en_traversee_seule(tmp_path / "racine")
+    dossier_en_traversee_seule(projet)
+
+    fichiers = read_project(projet)
+
+    assert fichiers.pyproject == Loaded({"a": 1})
+    assert fichiers.makefile == Absent()
+    assert fichiers.git == Loaded(True)
+
+
+def test_read_project_lien_sur_un_paquet_de_src_n_est_pas_suivi(
+    tmp_path: Path,
+) -> None:
+    """Un paquet ou un ``py.typed`` en lien symbolique n'est ni compté ni typé."""
+    _ecrire(tmp_path / "dehors", "__init__.py", "")
+    _ecrire(tmp_path / "dehors", "py.typed", "")
+    projet = tmp_path / "racine" / "p"
+    _ecrire(projet, "src/vrai/__init__.py", "")
+    (projet / "src" / "lien").symlink_to(tmp_path / "dehors")
+    (projet / "src" / "vrai" / "py.typed").symlink_to(tmp_path / "dehors" / "py.typed")
+
+    fichiers = read_project(projet)
+
+    assert fichiers.src_packages == ("vrai",)
+    assert fichiers.typed_packages == ()
+
+
+def _lstat_refuse(monkeypatch: pytest.MonkeyPatch, nom: str) -> None:
+    """``os.lstat`` lève ``PermissionError`` pour le chemin nommé ``nom``."""
+    reel = os.lstat
+
+    def _refus(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(os.fsdecode(path)).name == nom:
+            raise PermissionError("secret")
+        return reel(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _refus)
+
+
+def test_read_project_erreur_systeme_sur_git_est_non_evaluable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Une ``OSError`` de ``os.lstat`` sur ``.git`` n'est pas « pas de dépôt »."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    _lstat_refuse(monkeypatch, ".git")
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.git == Unreadable("illisible")
+    assert fichiers.src_packages == ("pkg",)
+
+
+def test_read_project_git_lien_pendant_existe_sans_etre_suivi(tmp_path: Path) -> None:
+    """``.git`` testé sans suivre le lien : un lien pendant est présent."""
+    (tmp_path / ".git").symlink_to(tmp_path / "inexistant")
+
+    assert read_project(tmp_path).git == Loaded(True)
+
+
+def test_read_project_git_absent(tmp_path: Path) -> None:
+    """Sans ``.git`` : dépôt absent (``Loaded(False)``), pas une erreur."""
+    assert read_project(tmp_path).git == Loaded(False)
+
+
+def test_read_project_git_n_est_pas_evalue_a_travers_un_lien(tmp_path: Path) -> None:
+    """Dossier de projet en lien : le ``.git`` de la cible n'est pas évalué."""
+    (tmp_path / "dehors" / ".git").mkdir(parents=True)
+    racine = tmp_path / "racine"
+    racine.mkdir()
+    (racine / "p").symlink_to(tmp_path / "dehors")
+
+    assert read_project(racine / "p").git == Unreadable("lien symbolique refusé")
+
+
+@pytest.mark.parametrize("nom", ["src", "pkg", "__init__.py", "py.typed"])
+def test_read_project_erreur_systeme_sur_src_est_non_evaluable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nom: str
+) -> None:
+    """Un test de ``src/`` qui échoue (``OSError``) : ``Unreadable``, pas 0 paquet."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    _ecrire(tmp_path, "src/pkg/py.typed", "")
+    _lstat_refuse(monkeypatch, nom)
+
+    fichiers = read_project(tmp_path)
+
+    assert fichiers.src == Unreadable("illisible")
+    assert fichiers.src_packages == ()
+    assert fichiers.typed_packages == ()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
+def test_read_project_paquet_sans_droits_est_non_evaluable(tmp_path: Path) -> None:
+    """Vrai ``chmod 000`` sur ``src/pkg`` : ``Unreadable``, pas « pas un paquet »."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    paquet = tmp_path / "src" / "pkg"
+    paquet.chmod(0o000)
+    try:
+        fichiers = read_project(tmp_path)
+    finally:
+        paquet.chmod(0o755)
+
+    assert fichiers.src == Unreadable("illisible")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
+def test_read_project_src_sans_lecture_est_non_evaluable(tmp_path: Path) -> None:
+    """Vrai ``chmod 000`` sur ``src/`` : listage impossible, ``Unreadable``."""
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    (tmp_path / "src").chmod(0o000)
+    try:
+        fichiers = read_project(tmp_path)
+    finally:
+        (tmp_path / "src").chmod(0o755)
+
+    assert fichiers.src == Unreadable("illisible")
+
+
+def test_read_project_src_fichier_ou_projet_fichier_vaut_absent(
+    tmp_path: Path,
+) -> None:
+    """``NotADirectoryError`` et dossier manquant valent « absent », pas illisible."""
+    _ecrire(tmp_path / "a", "src", "pas un dossier")
+    fichier = _ecrire(tmp_path, "b", "pas un projet")
+
+    assert read_project(tmp_path / "a").src == Loaded(None)
+    assert read_project(tmp_path / "a").src_packages == ()
+    assert read_project(fichier).src == Loaded(None)
+    assert read_project(fichier).git == Loaded(False)
+
+
+def test_read_project_src_lien_ou_projet_en_lien_est_non_evaluable(
+    tmp_path: Path,
+) -> None:
+    """Un ``src`` ou un projet en lien n'est pas suivi : non évaluable."""
+    _ecrire(tmp_path / "dehors", "src/pkg/__init__.py", "")
+    avec_src_lien = tmp_path / "racine" / "a"
+    avec_src_lien.mkdir(parents=True)
+    (avec_src_lien / "src").symlink_to(tmp_path / "dehors" / "src")
+    (tmp_path / "racine" / "b").symlink_to(tmp_path / "dehors")
+
+    for projet in (avec_src_lien, tmp_path / "racine" / "b"):
+        assert read_project(projet).src == Unreadable("lien symbolique refusé")
+
+
+def test_read_project_src_absent_ou_lisible_est_evalue(tmp_path: Path) -> None:
+    """Sans ``src/`` ou avec ``src/`` lisible : évaluable (0 ou n paquets)."""
+    assert read_project(tmp_path).src == Loaded(None)
+    _ecrire(tmp_path, "src/pkg/__init__.py", "")
+    assert read_project(tmp_path).src == Loaded(None)
+
+
 def test_read_project_toml_imbrique_trop_profond_est_illisible(
     tmp_path: Path,
 ) -> None:
@@ -324,20 +529,102 @@ def test_read_project_yaml_imbrique_trop_profond_est_illisible(
     assert read_project(tmp_path).ci == Unreadable("imbrication trop profonde")
 
 
-@pytest.mark.parametrize("methode", ["iterdir", "is_symlink", "exists", "is_file"])
-def test_read_project_erreur_systeme_sur_l_arbre_ne_sort_pas(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methode: str
+def test_read_project_yaml_alias_simple_est_refuse(tmp_path: Path) -> None:
+    """Un alias YAML (``*x``) est refusé : ``Unreadable``, donc R-00."""
+    _ecrire(tmp_path, _CI, "a: &x 1\nb: *x\n")
+
+    assert read_project(tmp_path).ci == Unreadable("alias YAML refusé")
+
+
+def test_read_project_yaml_amplification_par_alias_est_refusee_vite(
+    tmp_path: Path,
 ) -> None:
-    """Une ``OSError`` sur ``src/`` ou ``.git`` n'interrompt pas la lecture."""
-    _ecrire(tmp_path, "src/pkg/__init__.py", "")
-    _ecrire(tmp_path, "src/pkg/py.typed", "")
+    """2000 alias sur les étapes ne se développent pas : refus rapide et borné."""
+    alias = ", ".join(["*s"] * 2000)
+    _ecrire(
+        tmp_path,
+        _CI,
+        f"jobs:\n  j:\n    steps: [&s {{run: x}}, {alias}]\n",
+    )
+    debut = time.perf_counter()
 
-    def _refus(self: Path) -> bool:
-        raise PermissionError("secret")
+    etat = read_project(tmp_path).ci
 
-    monkeypatch.setattr(Path, methode, _refus)
+    assert etat == Unreadable("alias YAML refusé")
+    assert time.perf_counter() - debut < 2
 
-    fichiers = read_project(tmp_path)
 
-    assert fichiers.src_packages == ()
-    assert fichiers.typed_packages == ()
+def test_read_project_yaml_amplification_imbriquee_est_refusee(
+    tmp_path: Path,
+) -> None:
+    """Une bombe d'alias imbriquée (« billion laughs ») est refusée sans calcul."""
+    niveaux = ["a: &a0 [x, x, x, x, x, x, x, x, x]"]
+    niveaux.extend(
+        f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 9) + "]" for i in range(1, 12)
+    )
+    _ecrire(tmp_path, _CI, "\n".join(niveaux) + "\n")
+
+    assert read_project(tmp_path).ci == Unreadable("alias YAML refusé")
+
+
+def test_read_project_yaml_ancre_sans_alias_reste_permise(tmp_path: Path) -> None:
+    """Une ancre que rien ne référence n'est pas un alias : lecture normale."""
+    _ecrire(tmp_path, _CI, "jobs:\n  j:\n    steps: [&s {run: x}]\n")
+
+    assert read_project(tmp_path).ci == Loaded(
+        {"jobs": {"j": {"steps": [{"run": "x"}]}}}
+    )
+
+
+_ENORME = "9" * 4301  # au-delà de la limite d'``int()`` : ``ValueError``
+
+
+def test_read_project_toml_entier_enorme_est_illisible(tmp_path: Path) -> None:
+    """Un entier de 4301 chiffres lève ``ValueError`` dans le parseur : barrière."""
+    _ecrire(tmp_path, "pyproject.toml", f"x = {_ENORME}\n")
+
+    assert read_project(tmp_path).pyproject == Unreadable(
+        "valeur invalide : ValueError"
+    )
+
+
+@pytest.mark.parametrize(
+    "contenu",
+    [
+        f"x: {_ENORME}\n",
+        "x: 2001-13-45\n",
+        "x: !!int abc\n",
+        "x: !!timestamp 2001-02-30\n",
+    ],
+    ids=["entier-enorme", "date-hors-calendrier", "int-invalide", "timestamp-invalide"],
+)
+def test_read_project_yaml_valeur_invalide_est_illisible(
+    tmp_path: Path, contenu: str
+) -> None:
+    """Une valeur que le constructeur YAML refuse (``ValueError``) : ``Unreadable``."""
+    _ecrire(tmp_path, _CI, contenu)
+
+    assert read_project(tmp_path).ci == Unreadable("valeur invalide : ValueError")
+
+
+def test_read_project_makefile_de_1_mio_de_blancs_est_lu_en_temps_lineaire(
+    tmp_path: Path,
+) -> None:
+    """Jonction des lignes continuées linéaire (F51) : pas de regex à blancs."""
+    _ecrire(tmp_path, "Makefile", "tc:\n\tmypy src\n" + " \t" * 524_000)
+
+    debut = time.monotonic()
+    data = read_project(tmp_path).makefile
+    duree = time.monotonic() - debut
+
+    assert isinstance(data, Loaded)
+    assert duree < 2
+
+
+def test_read_project_makefile_joint_les_lignes_continuees(tmp_path: Path) -> None:
+    _ecrire(tmp_path, "Makefile", "tc:\n\tmypy \\\n\t  src  \\\n  --strict\n")
+
+    data = read_project(tmp_path).makefile
+    assert isinstance(data, Loaded)
+    assert isinstance(data.data, MakefileData)
+    assert data.data.recipes["tc"] == ("mypy src --strict",)

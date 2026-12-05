@@ -15,6 +15,8 @@ from pathlib import Path
 MAX_FILE_BYTES = 1_048_576  # 1 Mio : au-delà, le fichier est refusé
 
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# Dossier : droit de traversée seul (pas de lecture du contenu), lien refusé
+_DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 class UnsafeFileError(Exception):
@@ -26,7 +28,17 @@ class UnsafeFileError(Exception):
         self.reason = reason
 
 
-def _open_below(parent_fd: int, name: str) -> int:
+def _is_symlink(parent_fd: int, name: str) -> bool:
+    """``name`` (dans ``parent_fd``) est-il un lien symbolique ?"""
+    try:
+        return stat.S_ISLNK(
+            os.stat(name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+        )
+    except OSError:
+        return False
+
+
+def _open_below(parent_fd: int, name: str, flags: int) -> int:
     """Ouvre ``name`` dans le dossier ``parent_fd`` sans suivre de lien.
 
     Raises:
@@ -35,9 +47,12 @@ def _open_below(parent_fd: int, name: str) -> int:
         UnsafeFileError: ``name`` est un lien symbolique ou illisible.
     """
     try:
-        return os.open(name, _OPEN_FLAGS, dir_fd=parent_fd)
+        return os.open(name, flags, dir_fd=parent_fd)
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
+        # ``O_DIRECTORY`` + lien donne ENOTDIR : on distingue lien et fichier
+        if exc.errno == errno.ELOOP or (
+            exc.errno == errno.ENOTDIR and _is_symlink(parent_fd, name)
+        ):
             raise UnsafeFileError("lien symbolique refusé") from exc
         if exc.errno in {errno.ENOENT, errno.ENOTDIR}:
             raise FileNotFoundError(name) from exc
@@ -81,10 +96,12 @@ def read_regular_text(path: Path, root: Path, max_bytes: int | None = None) -> s
             illisible ou UTF-8 invalide (motif court, sans contenu).
     """
     limit = MAX_FILE_BYTES if max_bytes is None else max_bytes
-    fd = os.open(root, os.O_RDONLY | os.O_CLOEXEC)
+    fd = os.open(root, _DIR_FLAGS & ~os.O_NOFOLLOW)
     try:
-        for name in path.relative_to(root).parts:
-            child_fd = _open_below(fd, name)
+        names = path.relative_to(root).parts
+        for position, name in enumerate(names, start=1):
+            flags = _OPEN_FLAGS if position == len(names) else _DIR_FLAGS
+            child_fd = _open_below(fd, name, flags)
             os.close(fd)
             fd = child_fd
         info = os.fstat(fd)

@@ -2,6 +2,71 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(devtools): sous-commande `check-conformity` de `linuxtools.devtools` (outil de
+  mainteneur, hors API publique) : contrôle en lecture seule la conformité des projets
+  à la base commune décrite par la politique `base-commune.toml` (schéma fermé,
+  dérogations motivées par projet, R-00 non dérogeable) et rend un tableau Markdown
+  `Projet | Règle | Écart`
+  sur stdout, règles non évaluées et dérogations appliquées comprises ; journal sur
+  stderr. Sortie 0 (aucun écart et toutes les règles évaluées), 1 (au moins un écart ou
+  une règle non évaluée), 2 (usage, politique invalide
+  ou extra absent, sans rapport sur stdout). Un projet n'est « OK » que sans écart ni
+  règle non évaluée ; `make check-conformity` ajoute une ligne lisible sur stderr au
+  code 1 (T32, T35). Options `--root`, `--policy`,
+  `--only` / `--exclude` ; cible `make check-conformity` (T2, T3, T8, T10, T11).
+- feat(devtools): règles R-00 (fichier de projet absent ou illisible) et R-01 à R-23 :
+  `pyproject.toml`, backend de build, épinglage de ruff et mypy, `ci.yml`, `py.typed`,
+  ruff, mypy strict, couverture, bandit, cibles du Makefile, hook `pre-commit`, dépôt
+  git (T4 à T7, T9). R-12, R-13 et R-20 reconnaissent le programme réellement lancé
+  (variables de make résolues, séparateurs, préfixes et options de uv) ; R-18 les modules
+  de la lib maison ; R-05 vérifie le layout quel que soit le backend (T14, T15, T20,
+  T22, T25, T29). Une ligne de commande abandonnée (au-delà de 2000 caractères, brute
+  ou après résolution) ou un budget d'analyse dépassé (200 000 caractères résolus par
+  projet) donne un écart, jamais un silence ; les lancements sont calculés une fois par
+  projet, sous forme compacte, l'écart d'analyse n'étant émis qu'une fois, par R-12
+  (T33, T37). Un lancement n'est **bloquant** (R-13 : mypy, R-22 : `make lint` et
+  `make test` du hook) que sous une forme reconnue : une commande ou une chaîne de
+  `&&`, sans `|`, `||`, `;`, `&`, antislash final ni préfixe `-` de make, sans `if:`,
+  `continue-on-error` ni `set +e`, sans `.IGNORE`, `-i`/`-k`/`--ignore-errors` ni
+  `MAKEFLAGS` équivalent, sans `exit` qui précède le lancement ; les lignes continuées
+  d'une recette sont jointes. Tout autre cas est douteux : écart. R-12 attend l'inverse (pip-audit advisory) et ne reconnaît que
+  `continue-on-error: true` ou `${{ true }}`, ou une commande finissant par `|| true` /
+  `|| :` sans autre séparateur (T36). La ligne « non évalué » indique le motif d'un
+  `src` ou d'un `.git` illisible ; aucun projet à contrôler (tous exclus) sort en 2
+  (T37). Sémantique du hook (R-22) : l'échec doit arrêter le hook (`set -e`,
+  `set -eu`, `-o errexit` ou `|| exit N`), `set +e` / `set +o errexit`
+  l'annule, un `exit` non nul littéral (garde) ne coupe plus l'analyse ; `MAKEFLAGS`
+  avec `export` / `override` reconnu ; jonction des lignes continuées linéaire ; motif
+  « illisible » donné règle par règle ; README : limites connues (T38). Une chaîne de
+  `&&` ne garde que sa dernière commande (R-13 et R-22, règle partagée ; toute la chaîne
+  avec `|| exit N`) ; limite connue `if true; then exit 0; fi` (T39).
+- feat(devtools): lecture des fichiers durcie, entrées non fiables comprises : lecteur
+  sûr unique (liens symboliques jamais suivis, plafond de taille), `read_project` ne
+  lève jamais pour un fichier de projet, un défaut de parseur rend le fichier
+  illisible (R-00), un défaut inattendu sur un projet devient un écart R-00 « contrôle
+  interrompu » sans que les autres projets soient perdus. Un alias YAML rend `ci.yml`
+  illisible (R-00) ; un `src/` ou un `.git` illisible rend les règles concernées (R-05,
+  R-14, R-23) non évaluables au lieu d'un faux constat ; le motif d'un fichier rejeté par
+  son parseur et l'avertissement d'un contrôle interrompu portent le type de l'exception,
+  jamais son message (T12, T13, T21, T26 à T28, T30, T35).
+- feat(devtools): politique plus stricte : dérogation en double, schéma non strict ou
+  trop imbriqué refusés ; sélection `--only` / `--exclude` partagée avec
+  `bump-consumers` (T18, T21, T22) ; une dérogation à R-00 est refusée (T32).
+- feat(devtools): le journal du contrôle part sur stderr, stdout est réduit au tableau
+  (T16).
+- build(devtools): extra optionnel `conformity` (PyYAML, lecture des `ci.yml`), importé
+  à l'exécution seulement ; `types-PyYAML` dans le groupe `dev` (T1).
+- feat(devtools): le nom du dépôt de la politique par défaut (`python-base`) est
+  provisoire, à confirmer ; en attendant, passer `--policy`.
+
+### Corrigé
+
+- fix(devtools): `ARGS` et `TAG` de `make bump-consumers` ne sont plus développés par
+  make (une valeur `$(shell …)` ne s'exécute plus) : le Makefile les retire de
+  l'environnement et n'exporte que leur texte brut (T17).
+
 ## [3.3.0] - 2026-11-28
 
 ### Ajouté
