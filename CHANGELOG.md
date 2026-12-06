@@ -2,6 +2,12 @@
 
 ## [Non publié]
 
+### Corrigé
+
+- fix(devtools): `bump-consumers` expose le venv du bumper en `.venv` dans le worktree
+  temporaire ; un hook `pre-commit` qui lit `.venv/bin/ruff` (via `make lint`) ne
+  faisait plus échouer le bump (`fedora-post-install`).
+
 ## [4.0.0] - 2026-12-06
 
 ### Ajouté

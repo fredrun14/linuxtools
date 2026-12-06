@@ -161,6 +161,7 @@ def _scenario(  # noqa: C901, PLR0915 - fabrique de scénario à options, linéa
         if changelog:
             run.committed_changelog = (run.wt / "CHANGELOG.md").read_text()
         run.commit_env, run.commit_stdin = call.env, call.stdin
+        run.extra["venv_link"] = (run.wt / ".venv").readlink()
 
     ex.on("git", "fetch", rc=fetch_rc, stderr="réseau" if fetch_rc else "")
     ex.on(
@@ -292,6 +293,18 @@ def test_commit_sans_uv_no_sources_compatible_hook_frozen(
     venv = str(run.wt.parent / "venv")
     assert run.commit_env["UV_PROJECT_ENVIRONMENT"] == venv
     assert run.commit_env["VIRTUAL_ENV"] == venv
+
+
+def test_venv_du_bumper_visible_en_dot_venv_pour_le_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _scenario(tmp_path, monkeypatch)
+
+    run.outcome()
+
+    # Lien relevé au moment du commit : c'est là que le hook le lit.
+    assert run.wt is not None
+    assert run.extra["venv_link"] == run.wt.parent / "venv"
 
 
 def test_checks_lances_dans_le_venv_jamais_uv_run(
