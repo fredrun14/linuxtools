@@ -37,7 +37,7 @@ jobs:
       - name: Synchroniser les dépendances (+ groupe dev, tous les extras)
         run: uv sync --all-extras
 
-      - name: Lint (make lint : ruff, format, bandit, mypy)
+      - name: Lint (make lint, soit ruff, format, bandit et mypy)
         run: make lint
 
   test:
