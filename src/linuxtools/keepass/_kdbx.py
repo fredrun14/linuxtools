@@ -32,7 +32,6 @@ _KEY_SIZE = 32
 _SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")  # les deux signatures KeePass
 _SIGNATURE_KDB = bytes.fromhex("03d9a29a65fb4bb5")  # KDB 1.x
 _HEADER_MAC = 2**64 - 1  # indice du HMAC d'en-tête (les blocs : 0, 1, 2...)
-_ARGON2_VERSION = 0x13
 _SALT_SIZE, _STREAM_KEY_SIZE = 32, 64  # octets tirés à chaque `dump`
 _MAJOR = 4  # version majeure prise en charge (4.0 et 4.1)
 # Champs de l'en-tête interne : flux, clé de flux, pièce jointe.
@@ -225,6 +224,7 @@ def _kdf_settings(header: dict[int, bytes]) -> KdfSettings:
         iterations=int.from_bytes(params[b"I"], "little"),
         memory_kib=int.from_bytes(params[b"M"], "little") // 1024,
         parallelism=int.from_bytes(params[b"P"], "little"),
+        version=int.from_bytes(params.get(b"V", b"\x13"), "little"),
     )
 
 
@@ -285,7 +285,7 @@ class KdbxFile:
                 (0x04, b"P", kdf.parallelism.to_bytes(4, "little")),
                 (0x05, b"M", (kdf.memory_kib * 1024).to_bytes(8, "little")),
                 (0x05, b"I", kdf.iterations.to_bytes(8, "little")),
-                (0x04, b"V", _ARGON2_VERSION.to_bytes(4, "little")),
+                (0x04, b"V", kdf.version.to_bytes(4, "little")),
             ]
         header = {
             _CIPHER: cipher_uuid,
@@ -465,7 +465,7 @@ def load(data: bytes, key: bytes) -> KdbxFile:
         raise CorruptedDatabaseError("en-tête altéré")
     try:
         cipher_key, hmac_base = _derive(key, header)
-    except (ValueError, HashingError):
+    except (ValueError, HashingError):  # sel de taille invalide
         raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
     if not hmac.compare_digest(_mac(hmac_base, _HEADER_MAC, data[:end]), checks[32:]):
         raise CredentialsError("identifiants incorrects ou en-tête altéré")

@@ -1,5 +1,6 @@
 """Primitives cryptographiques du module keepass (vecteurs autonomes)."""
 
+import dataclasses
 import hashlib
 from typing import Any
 
@@ -24,12 +25,28 @@ from linuxtools.keepass.exceptions import UnsupportedFormatError
         {"algorithm": KdfAlgorithm.ARGON2D, "iterations": 0},
         {"algorithm": KdfAlgorithm.ARGON2ID, "parallelism": 0},
         {"algorithm": KdfAlgorithm.AES_KDF, "iterations": 0},
+        # Bornes hautes de l'avenant de conception (F02)
+        {"algorithm": KdfAlgorithm.ARGON2ID, "iterations": 10_001},
+        {"algorithm": KdfAlgorithm.ARGON2ID, "memory_kib": 4 * 1024 * 1024 + 1},
+        {"algorithm": KdfAlgorithm.ARGON2ID, "parallelism": 257, "memory_kib": 2**21},
+        {"algorithm": KdfAlgorithm.AES_KDF, "iterations": 1_000_000_001},
+        {"algorithm": KdfAlgorithm.ARGON2ID, "version": 0x12},
     ],
 )
 def test_kdfsettings_hors_bornes_leve_valueerror(champs: dict[str, Any]) -> None:
     # Act / Assert
     with pytest.raises(ValueError, match="hors bornes"):
         KdfSettings(**champs)
+
+
+def test_kdfsettings_bornes_hautes_incluses_acceptees() -> None:
+    KdfSettings(
+        algorithm=KdfAlgorithm.ARGON2ID,
+        iterations=10_000,
+        memory_kib=4 * 1024 * 1024,
+        parallelism=256,
+    )
+    KdfSettings(algorithm=KdfAlgorithm.AES_KDF, iterations=1_000_000_000)
 
 
 def test_kdfsettings_argon2_memoire_inferieure_a_8_fois_parallelism() -> None:
@@ -151,6 +168,20 @@ def test_kdfs_derive_vecteurs_externes(
     # Assert
     assert KDFS[uuid].algorithm is algorithme
     assert derivee.hex() == attendu
+
+
+def test_kdfs_argon2_version_10_differe_de_13() -> None:
+    # Le vecteur externe de la version 1.3 est vérifié plus haut : la 1.0 doit
+    # donner une autre sortie, sinon la version serait ignorée.
+    cle, sel = hashlib.sha256(b"password").digest(), b"saltsaltsalt1234"
+    v13 = KdfSettings(
+        algorithm=KdfAlgorithm.ARGON2ID, iterations=2, memory_kib=64, parallelism=2
+    )
+    v10 = dataclasses.replace(v13, version=0x10)
+
+    assert KDFS[_UUID_ARGON2ID].derive(cle, sel, v10) != KDFS[_UUID_ARGON2ID].derive(
+        cle, sel, v13
+    )
 
 
 def test_kdfs_aes_kdf_deux_uuid() -> None:

@@ -269,15 +269,23 @@ _ARGON2D = bytes.fromhex("ef636ddf8c29444b91f7a9a403e30a0c")
 
 
 def _argon2(
-    *, sel: bytes = bytes(32), memoire: int = 65_536, extra: bytes = b""
+    *,
+    sel: bytes = bytes(32),
+    memoire: int = 65_536,
+    iterations: int = 1,
+    voies: int = 1,
+    version: int | None = None,
+    extra: bytes = b"",
 ) -> list[tuple[int, bytes, bytes]]:
     params = [
         (0x42, b"$UUID", _ARGON2D),
         (0x42, b"S", sel),
-        (0x04, b"P", struct.pack("<I", 1)),
+        (0x04, b"P", struct.pack("<I", voies)),
         (0x05, b"M", struct.pack("<Q", memoire)),
-        (0x05, b"I", struct.pack("<Q", 1)),
+        (0x05, b"I", struct.pack("<Q", iterations)),
     ]
+    if version is not None:
+        params.append((0x04, b"V", struct.pack("<I", version)))
     return [*params, (0x42, extra, b"x")] if extra else params
 
 
@@ -285,6 +293,30 @@ def _argon2(
 def test_load_argon2_secret_ou_ad_leve_unsupportedformat(nom: bytes) -> None:
     with pytest.raises(UnsupportedFormatError, match="non pris en charge"):
         load(_forge(kdf=_argon2(extra=nom)), _CLE)
+
+
+@pytest.mark.parametrize(
+    "kdf",
+    [
+        _argon2(memoire=2**63),  # Argon2 : mémoire hostile (octets)
+        _argon2(iterations=2**40),  # Argon2 : passes hostiles
+        _argon2(voies=2**20),  # Argon2 : voies hostiles
+        _argon2(version=0x12),  # Argon2 : version inconnue
+        kdf_aes(tours=2**40),  # AES-KDF : tours hostiles
+    ],
+)
+def test_load_parametres_kdf_hostiles_refuses_avant_derivation(
+    kdf: list[tuple[int, bytes, bytes]],
+) -> None:
+    # Le refus doit être immédiat : une dérivation de ces coûts ne finirait pas
+    with pytest.raises(CorruptedDatabaseError, match="dérivation"):
+        load(_forge(kdf=kdf), _CLE)
+
+
+def test_load_argon2_version_10_est_acceptee_jusqu_au_controle_hmac() -> None:
+    # Version 1.0 connue : la dérivation a lieu, la clé fausse est donc détectée
+    with pytest.raises(CredentialsError):
+        load(_forge(kdf=_argon2(memoire=65_536, version=0x10)), _CLE)
 
 
 def test_load_argon2_sel_trop_court_leve_corrupteddatabase() -> None:

@@ -13,6 +13,12 @@ from linuxtools.keepass.exceptions import UnsupportedFormatError
 
 _ARGON2 = ("Argon2d", "Argon2id")
 _MIN_MEMORY_KIB = 8  # minimum d'Argon2 (RFC 9106)
+_ARGON2_VERSIONS = (0x10, 0x13)  # versions 1.0 et 1.3 d'Argon2
+# Bornes hautes contre un paramètre hostile (DoS CPU et mémoire avant tout HMAC)
+MAX_ARGON2_ITERATIONS = 10_000
+MAX_ARGON2_MEMORY_KIB = 4 * 1024 * 1024  # 4 Gio
+MAX_ARGON2_PARALLELISM = 256
+MAX_AES_KDF_ROUNDS = 1_000_000_000
 
 
 class Cipher(StrEnum):
@@ -36,9 +42,11 @@ class KdfSettings:
 
     Attributes:
         algorithm: Fonction de dérivation.
-        iterations: Passes (Argon2) ou tours (AES-KDF), au moins 1.
-        memory_kib: Mémoire en Kio (Argon2 seul), au moins 8.
-        parallelism: Voies (Argon2 seul), au moins 1.
+        iterations: Passes (Argon2, au plus 10 000) ou tours (AES-KDF, au plus
+            10^9), au moins 1.
+        memory_kib: Mémoire en Kio (Argon2 seul), de 8 à 4 Gio.
+        parallelism: Voies (Argon2 seul), de 1 à 256.
+        version: Version d'Argon2 (0x10 ou 0x13), ignorée par l'AES-KDF.
 
     Raises:
         ValueError: Si un paramètre est hors bornes.
@@ -48,18 +56,22 @@ class KdfSettings:
     iterations: int = 10
     memory_kib: int = 65_536
     parallelism: int = 2
+    version: int = 0x13
 
     def __post_init__(self) -> None:
         """Refuse les paramètres hors bornes."""
-        argon2 = self.algorithm in _ARGON2
-        if self.iterations < 1 or (
-            argon2
-            and (
-                self.parallelism < 1
-                # argon2-cffi exige une mémoire >= 8 x voies (RFC 9106)
-                or self.memory_kib < max(_MIN_MEMORY_KIB, 8 * self.parallelism)
+        if self.algorithm is KdfAlgorithm.AES_KDF:
+            valid = 1 <= self.iterations <= MAX_AES_KDF_ROUNDS
+        else:
+            # argon2-cffi exige une mémoire >= 8 x voies (RFC 9106)
+            min_memory = max(_MIN_MEMORY_KIB, 8 * self.parallelism)
+            valid = (
+                1 <= self.iterations <= MAX_ARGON2_ITERATIONS
+                and 1 <= self.parallelism <= MAX_ARGON2_PARALLELISM
+                and min_memory <= self.memory_kib <= MAX_ARGON2_MEMORY_KIB
+                and self.version in _ARGON2_VERSIONS
             )
-        ):
+        if not valid:
             msg = "Paramètres de dérivation de clé hors bornes"
             raise ValueError(msg)
 
@@ -139,7 +151,7 @@ class KdfSpec:
 
 
 def _argon2(kind: Type) -> Callable[..., bytes]:
-    """Construit la dérivation Argon2 (version 1.3) du type demandé."""
+    """Construit la dérivation Argon2 du type demandé (version des paramètres)."""
 
     def derive(
         key: bytes,
@@ -160,6 +172,7 @@ def _argon2(kind: Type) -> Callable[..., bytes]:
             parallelism=settings.parallelism,
             hash_len=32,
             type=kind,
+            version=settings.version,
         )
 
     return derive
