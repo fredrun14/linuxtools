@@ -750,8 +750,10 @@ class TestExportModeSources:
         assert (target_dir / "install.sh").exists()
         assert os.access(target_dir / "install.sh", os.X_OK)
         assert report.warnings == (
-            "linuxtools non détecté — installation éditable "
-            "requise pour l'auto-détection.",
+            (
+                "linuxtools non détecté — installation éditable "
+                "requise pour l'auto-détection."
+            ),
         )
 
     @pytest.mark.parametrize("artefact", _ARTEFACTS_DEV)

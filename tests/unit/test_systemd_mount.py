@@ -367,8 +367,10 @@ class TestInstallMountUnit:
         assert mock_logger.messages == [
             (
                 "ERROR",
-                "Permission refusée pour créer /mnt/point-protege. "
-                "Exécution en tant que root requise.",
+                (
+                    "Permission refusée pour créer /mnt/point-protege. "
+                    "Exécution en tant que root requise."
+                ),
             )
         ]
         assert mock_systemd.reload_called is False

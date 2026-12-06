@@ -254,8 +254,10 @@ def test_rewrite_pin_refuse_pin_seulement_en_commentaire() -> None:
     "copie",
     [
         "# linuxtools @ git+https://git.ricfasohel.fr/fred/linuxtools.git@v2.10.0\n",
-        '[tool.autre]\nnote = "linuxtools @ git+https://git.ricfasohel.fr/'
-        'fred/linuxtools.git@v2.10.0"\n',
+        (
+            '[tool.autre]\nnote = "linuxtools @ git+https://git.ricfasohel.fr/'
+            'fred/linuxtools.git@v2.10.0"\n'
+        ),
     ],
     ids=["commentaire", "table-tool"],
 )

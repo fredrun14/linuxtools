@@ -291,8 +291,10 @@ class Deployer:
         """
         if backup_path is not None and not rolled_back:
             return (
-                "⚠ Rollback ÉCHOUÉ — venv laissé en l'état, "
-                f"backup conservé : {backup_path}",
+                (
+                    "⚠ Rollback ÉCHOUÉ — venv laissé en l'état, "
+                    f"backup conservé : {backup_path}"
+                ),
             )
         return ()
 
@@ -320,8 +322,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "target_executor non configuré alors que "
-                    "config.config_deploy est renseigné.",
+                    (
+                        "target_executor non configuré alors que "
+                        "config.config_deploy est renseigné."
+                    ),
                 ),
             )
         if self._config_deployer is None:
@@ -331,8 +335,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "ConfigDeployer non configuré alors que "
-                    "config.config_deploy est renseigné.",
+                    (
+                        "ConfigDeployer non configuré alors que "
+                        "config.config_deploy est renseigné."
+                    ),
                 ),
             )
         if config.config_deploy is None:
@@ -374,8 +380,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "target_executor non configuré alors que "
-                    "config.secrets est renseigné.",
+                    (
+                        "target_executor non configuré alors que "
+                        "config.secrets est renseigné."
+                    ),
                 ),
             )
         if self._secrets_provisioner is None:
@@ -385,8 +393,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "SecretsProvisioner non configuré alors que "
-                    "config.secrets est renseigné.",
+                    (
+                        "SecretsProvisioner non configuré alors que "
+                        "config.secrets est renseigné."
+                    ),
                 ),
             )
         if config.secrets is None:
@@ -431,8 +441,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "target_executor non configuré alors que "
-                    "config.timer_deploy est renseigné.",
+                    (
+                        "target_executor non configuré alors que "
+                        "config.timer_deploy est renseigné."
+                    ),
                 ),
             )
         if self._timer_deployer is None:
@@ -442,8 +454,10 @@ class Deployer:
                 checks=checks,
                 messages=(
                     *messages,
-                    "TimerDeployer non configuré alors que "
-                    "config.timer_deploy est renseigné.",
+                    (
+                        "TimerDeployer non configuré alors que "
+                        "config.timer_deploy est renseigné."
+                    ),
                 ),
             )
         if config.timer_deploy is None:
@@ -525,8 +539,10 @@ class Deployer:
         if config.recreate_venv:
             messages = (
                 *messages,
-                "recreate_venv ignoré en mode atomic_swap "
-                "(chaque version est neuve par construction).",
+                (
+                    "recreate_venv ignoré en mode atomic_swap "
+                    "(chaque version est neuve par construction)."
+                ),
             )
 
         def verify(version_path: Path) -> tuple[CheckResult, ...]:

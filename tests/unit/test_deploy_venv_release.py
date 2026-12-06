@@ -932,8 +932,10 @@ class TestVenvReleaserRelease:
         assert outcome.success is False
         assert outcome.phase_reached == DeployPhase.INSTALL
         assert outcome.messages == (
-            "état incohérent : lien détecté sans cible pour /opt/app/venv "
-            "— refus avant build.",
+            (
+                "état incohérent : lien détecté sans cible pour /opt/app/venv "
+                "— refus avant build."
+            ),
         )
         verify.assert_not_called()
 
@@ -1031,8 +1033,10 @@ class TestVenvReleaserRelease:
         assert outcome.success is False
         assert outcome.phase_reached == DeployPhase.INSTALL
         assert outcome.messages == (
-            "venv_path existe mais n'est ni un lien ni un répertoire "
-            "— refus avant build.",
+            (
+                "venv_path existe mais n'est ni un lien ni un répertoire "
+                "— refus avant build."
+            ),
         )
         verify.assert_not_called()
 
