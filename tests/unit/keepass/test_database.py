@@ -302,3 +302,37 @@ def test_api_publique_exportee_par_le_paquet() -> None:
     assert keepass.Database is Database
     assert sorted(keepass.__all__) == keepass.__all__
     assert all(hasattr(keepass, nom) for nom in keepass.__all__)
+
+
+def test_create_nom_hors_xml_leve_valueerror_sans_valeur() -> None:
+    with pytest.raises(ValueError, match=r"XML 1\.0") as erreur:
+        Database.create(password="pw", name="S-SECRET\x01")
+
+    assert "S-SECRET" not in str(erreur.value)
+
+
+def test_create_nom_avec_caracteres_speciaux_conserve() -> None:
+    nom = "A&B <\"x\"> 'y'"
+
+    base = Database.create(password="pw", name=nom, kdf=_RAPIDE)
+
+    relue = Database.from_bytes(base.to_bytes(), password="pw")
+    assert relue._kdbx.tree.findtext("Meta/DatabaseName") == nom
+
+
+def test_save_apres_ecriture_refusee_ne_remplace_pas_une_base_saine(
+    tmp_path: Path,
+) -> None:
+    chemin = tmp_path / "base.kdbx"
+    base = Database.create(password="pw", kdf=_RAPIDE)
+    base.root.add_entry("saine")
+    base.save(chemin)
+    with pytest.raises(ValueError, match=r"XML 1\.0"):
+        base.root.add_entry("mauvaise\x01")
+    with pytest.raises(ValueError, match=r"XML 1\.0"):
+        base.root.find_entries(title="saine")[0].set_custom_property("k\x02", "v")
+
+    base.save()
+
+    relue = Database.open(chemin, password="pw")
+    assert [e.title for e in relue.root.entries] == ["saine"]

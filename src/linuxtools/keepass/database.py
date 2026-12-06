@@ -11,7 +11,6 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Self, TypedDict, Unpack
-from xml.sax.saxutils import escape
 
 from linuxtools.keepass._crypto import Cipher, KdfSettings
 from linuxtools.keepass._kdbx import (
@@ -21,7 +20,12 @@ from linuxtools.keepass._kdbx import (
     load,
     parse_xml,
 )
-from linuxtools.keepass._nodes import Group, check_fields, new_group_element
+from linuxtools.keepass._nodes import (
+    Group,
+    check_fields,
+    checked_text,
+    new_group_element,
+)
 from linuxtools.keepass.exceptions import CorruptedDatabaseError, KeePassError
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
@@ -29,7 +33,7 @@ from linuxtools.logging.console_logger import ConsoleLogger
 _NEW_FILE_MODE = 0o600
 _NO_PATH = "<mémoire>"
 _NEW_META = """<KeePassFile><Meta>
-<Generator>linuxtools</Generator><DatabaseName>{name}</DatabaseName>
+<Generator>linuxtools</Generator><DatabaseName/>
 <DatabaseDescription/>
 <MemoryProtection><ProtectTitle>False</ProtectTitle>
 <ProtectUserName>False</ProtectUserName><ProtectPassword>True</ProtectPassword>
@@ -105,13 +109,16 @@ class Database:
             La base, non enregistrée.
 
         Raises:
-            ValueError: ni mot de passe ni fichier-clé.
+            ValueError: ni mot de passe ni fichier-clé, ou nom hors XML 1.0.
             TypeError: option inconnue.
         """
         check_fields(options, CreateOptions.__annotations__)
         key = composite_key(password=password, keyfile=keyfile)
-        name = escape(options.get("name", ""))
-        tree = parse_xml(_NEW_META.format(name=name).encode())
+        tree = parse_xml(_NEW_META.encode())
+        # Le nom est affecté au nœud : le sérialiseur échappe, rien n'est formaté
+        tree.findall("Meta/DatabaseName")[0].text = checked_text(
+            options.get("name", "")
+        )
         ET.SubElement(tree, "Root").append(new_group_element("Root"))
         kdbx = KdbxFile.new(
             options.get("cipher", Cipher.AES256),

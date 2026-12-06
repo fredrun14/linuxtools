@@ -225,3 +225,72 @@ def test_delete_cree_deletedobjects_et_ignore_l_historique(arbre: ET.Element) ->
 def test_delete_racine_leve(arbre: ET.Element) -> None:
     with pytest.raises(ValueError, match="racine"):
         _groupe(arbre, "Racine").delete()
+
+
+_INTERDITS = ["\x00", "\x01", "\x0b", "\x1f", "\ud800", "￾", "￿"]
+_SECRET = "S-SECRET"
+_POINTS = [
+    "update-titre",
+    "update-mdp",
+    "update-mdp-apres-valide",
+    "perso-valeur",
+    "perso-cle",
+    "add-entry-titre",
+    "add-entry-champ",
+    "group-update-nom",
+    "group-update-notes",
+    "add-group-nom",
+    "add-group-notes",
+]
+
+
+def _ecritures(arbre: ET.Element) -> dict[str, Callable[[str], object]]:
+    """Chaque point d'entrée qui écrit un texte, avec la valeur à contrôler."""
+    entree, racine = _entree(arbre, "site"), _groupe(arbre, "Racine")
+    return {
+        "update-titre": lambda v: entree.update(title=v),
+        "update-mdp": lambda v: entree.update(password=v),
+        "update-mdp-apres-valide": lambda v: entree.update(username="ok", notes=v),
+        "perso-valeur": lambda v: entree.set_custom_property("k", v),
+        "perso-cle": lambda v: entree.set_custom_property(v, "x"),
+        "add-entry-titre": racine.add_entry,
+        "add-entry-champ": lambda v: racine.add_entry("t", url=v),
+        "group-update-nom": lambda v: racine.update(name=v),
+        "group-update-notes": lambda v: racine.update(notes=v),
+        "add-group-nom": racine.add_group,
+        "add-group-notes": lambda v: racine.add_group("g", notes=v),
+    }
+
+
+@pytest.mark.parametrize("interdit", _INTERDITS)
+@pytest.mark.parametrize("point", _POINTS)
+def test_ecriture_caractere_hors_xml_leve_sans_valeur_ni_trace(
+    arbre: ET.Element, point: str, interdit: str
+) -> None:
+    avant = ET.tostring(arbre)
+    ecrire = _ecritures(arbre)[point]
+
+    with pytest.raises(ValueError, match=r"XML 1\.0") as erreur:
+        ecrire(_SECRET + interdit)
+
+    assert _SECRET not in str(erreur.value)
+    assert ET.tostring(arbre) == avant
+
+
+def test_ecriture_caracteres_xml_valides_acceptes(arbre: ET.Element) -> None:
+    entree = _entree(arbre, "site")
+    texte = "tab\t nl\n cr\r \xe9 \U0001f600 \ud7ff \ue000 \ufffd"
+
+    entree.update(title=texte)
+
+    assert entree.title == texte
+
+
+def test_update_valeur_non_texte_leve_typeerror(arbre: ET.Element) -> None:
+    entree = _entree(arbre, "site")
+    update: Callable[..., None] = entree.update
+
+    with pytest.raises(TypeError):
+        update(password=None)
+
+    assert entree.password == "s3cret"

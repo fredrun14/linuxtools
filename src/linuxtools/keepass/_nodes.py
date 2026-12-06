@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Self, TypedDict, Unpack
+from typing import Any, Self, TypedDict, Unpack, cast
 from uuid import UUID, uuid4
 
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
@@ -25,6 +25,8 @@ _STRING_KEYS = {
 _RESERVED_KEYS = frozenset(_STRING_KEYS.values())
 _GROUP_KEYS = {"name": "Name", "notes": "Notes"}
 _TAG_SEPARATORS = re.compile(r"[;,]")
+# Tout caractère hors de la production `Char` de XML 1.0.
+_NOT_XML_CHAR = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _EPOCH = datetime(1, 1, 1, tzinfo=UTC)
 _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
@@ -138,10 +140,28 @@ def _child(element: ET.Element, tag: str) -> ET.Element:
     return found if found is not None else ET.SubElement(element, tag)
 
 
+def checked_text(text: str) -> str:
+    """Point de contrôle unique des textes écrits dans le document.
+
+    Args:
+        text: texte à écrire.
+
+    Returns:
+        `text`, inchangé.
+
+    Raises:
+        ValueError: caractère hors XML 1.0 (message sans la valeur).
+    """
+    if _NOT_XML_CHAR.search(text):
+        msg = "caractère interdit en XML 1.0 dans un texte à écrire"
+        raise ValueError(msg)
+    return text
+
+
 def _text_element(tag: str, text: str) -> ET.Element:
-    """Élément `tag` portant `text`."""
+    """Élément `tag` portant `text` (contrôlé)."""
     element = ET.Element(tag)
-    element.text = text
+    element.text = checked_text(text)
     return element
 
 
@@ -374,6 +394,8 @@ class Entry(_Node):
 
     def _set_string(self, key: str, value: str, *, protect: bool) -> None:
         """Écrit le `String` `key` (créé avant `AutoType` et `History`)."""
+        checked_text(key)
+        checked_text(value)
         string = next(
             (s for s in self._element.findall("String") if s.findtext("Key") == key),
             None,
@@ -408,9 +430,11 @@ class Entry(_Node):
             TypeError: champ inconnu.
         """
         check_fields(fields, EntryUpdate.__annotations__)
-        for attr, value in fields.items():
-            key = _STRING_KEYS[attr]
-            self._set_string(key, str(value), protect=self._is_protected(key))
+        # Tout est contrôlé avant la première écriture : pas de mise à jour partielle
+        texts = cast("Mapping[str, str]", fields)
+        values = {_STRING_KEYS[a]: checked_text(v) for a, v in texts.items()}
+        for key, value in values.items():
+            self._set_string(key, value, protect=self._is_protected(key))
 
     def set_custom_property(
         self, key: str, value: str, *, protect: bool = False
@@ -519,8 +543,10 @@ class Group(_Node):
             TypeError: champ inconnu.
         """
         check_fields(fields, GroupUpdate.__annotations__)
-        for attr, value in fields.items():
-            _child(self._element, _GROUP_KEYS[attr]).text = str(value)
+        texts = cast("Mapping[str, str]", fields)
+        values = {_GROUP_KEYS[a]: checked_text(v) for a, v in texts.items()}
+        for tag, value in values.items():
+            _child(self._element, tag).text = value
         self._stamp("LastModificationTime")
 
     def add_entry(self, title: str, **fields: Unpack[EntryFields]) -> Entry:
@@ -543,7 +569,7 @@ class Group(_Node):
                 _text_element("DataTransferObfuscation", "0"),
             ]
         )
-        element = ET.SubElement(self._element, "Entry")
+        element = ET.Element("Entry")
         element.extend(
             [
                 _text_element("UUID", base64.b64encode(uuid4().bytes).decode()),
@@ -555,6 +581,7 @@ class Group(_Node):
         )
         entry = Entry(self._root, element)
         entry.update(title=title, **fields)
+        self._element.append(element)
         return entry
 
     def add_group(self, name: str, **fields: Unpack[GroupFields]) -> Self:
@@ -571,9 +598,9 @@ class Group(_Node):
             TypeError: champ inconnu.
         """
         element = new_group_element(name)
-        self._element.append(element)
         group = type(self)(self._root, element)
         group.update(**fields)
+        self._element.append(element)
         return group
 
     def _scan(self, *, recursive: bool) -> Iterator[ET.Element]:
