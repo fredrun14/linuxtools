@@ -2,6 +2,24 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(keepass): module `linuxtools.keepass` **en cours** (lot 1, pas encore d'API
+  publique : `__all__` est vide) — codec KDBX 4 bas niveau : lecture (`load`) et
+  écriture (`dump`, `KdbxFile.new`) ; chiffrements AES-256 et ChaCha20 ; dérivation
+  AES-KDF, Argon2d et Argon2id ; clé composite mot de passe et/ou fichier-clé (binaire,
+  hexadécimal, XML v1 et v2) ; extra `keepass` (`pycryptodomex`, `argon2-cffi`) ;
+  exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+  `UnsupportedFormatError` (T1 à T8).
+- feat(keepass): KDBX 3 et Twofish refusés (`UnsupportedFormatError`) avant toute
+  dérivation de clé (T1 à T8).
+
+### Sécurité
+
+- fix(keepass): bornes de coût des paramètres KDF (Argon2 : 10 000 passes, 4 Gio, 256
+  voies ; AES-KDF : 10^9 tours), contrôlées avant toute dérivation ; version Argon2
+  lue et honorée ; fichier-clé XML avec DOCTYPE haché tel quel (F01 à F04).
+
 ### Corrigé
 
 - fix(devtools): `bump-consumers` expose le venv du bumper en `.venv` dans le worktree

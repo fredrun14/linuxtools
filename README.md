@@ -37,6 +37,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module notification](#-module-notification)
 - [Module vaults](#-module-vaults)
 - [Module jobnotify](#-module-jobnotify)
+- [Module keepass (en cours)](#-module-keepass-en-cours)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -3496,6 +3497,33 @@ L'installeur en scope `user` refuse de tourner en root.
 
 `show_environment` et `show_property` sont publiques (héritées par
 `UserSystemdExecutor`) : elles servent l'installeur mais restent utilisables seules.
+
+---
+
+## 🔓 Module `keepass` (en cours)
+
+Lecture et écriture des bases KeePass **KDBX 4**. Module en construction : le lot 1
+livre le codec bas niveau, sans API publique exportée.
+
+```bash
+pip install 'linuxtools[keepass]'   # pycryptodomex + argon2-cffi
+```
+
+Importer `linuxtools.keepass` sans l'extra lève `ModuleNotFoundError` avec cette
+commande d'installation.
+
+**Périmètre** : AES-256 et ChaCha20 ; AES-KDF, Argon2d et Argon2id ; mot de passe
+et/ou fichier-clé. KDBX 3 et Twofish sont refusés (`UnsupportedFormatError`). Les
+paramètres KDF hostiles sont refusés avant toute dérivation (Argon2 : 10 000 passes,
+4 Gio, 256 voies ; AES-KDF : 10^9 tours).
+
+**Limites** :
+
+- KDBX 4 seulement.
+- L'API haut niveau `Database` arrive au lot 2.
+- Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
+  (aucune base de référence produite par KeePassXC).
+- Fixtures et couverture : `tests/fixtures/keepass/README.md`.
 
 ---
 
