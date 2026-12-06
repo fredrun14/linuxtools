@@ -4,8 +4,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from linuxtools.keepass._kdbx import parse_xml
-from linuxtools.keepass.exceptions import CorruptedDatabaseError
+from linuxtools.keepass._kdbx import DtdRefusedError, parse_xml
 
 _BOMBE = (
     b'<?xml version="1.0"?><!DOCTYPE b [<!ENTITY a "aaaaaaaaaa">'
@@ -16,18 +15,18 @@ _BOMBE = (
 
 def test_parse_xml_dtd_interne_refusee() -> None:
     donnees = b'<!DOCTYPE r [<!ENTITY x "y">]><r>&x;</r>'
-    with pytest.raises(CorruptedDatabaseError):
+    with pytest.raises(DtdRefusedError):
         parse_xml(donnees)
 
 
 def test_parse_xml_dtd_systeme_refusee() -> None:
     donnees = b'<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><r>&x;</r>'
-    with pytest.raises(CorruptedDatabaseError):
+    with pytest.raises(DtdRefusedError):
         parse_xml(donnees)
 
 
 def test_parse_xml_bombe_entites_refusee() -> None:
-    with pytest.raises(CorruptedDatabaseError):
+    with pytest.raises(DtdRefusedError):
         parse_xml(_BOMBE)
 
 

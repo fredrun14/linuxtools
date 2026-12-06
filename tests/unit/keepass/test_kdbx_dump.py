@@ -12,6 +12,7 @@ from linuxtools.keepass._crypto import CIPHERS, Cipher, KdfAlgorithm, KdfSetting
 from linuxtools.keepass._kdbx import (
     KdbxFile,
     _derive,
+    _kdf_from_header,
     _kdf_params,
     _read_blocks,
     _read_header,
@@ -53,7 +54,7 @@ def _empreinte(
 def _tirages(octets: bytes) -> list[bytes]:
     """Graine, IV, sel de la KDF et clé du flux interne d'une base écrite par `dump`."""
     _, header, fin = _read_header(octets)
-    cle_chiffrement, base_hmac = _derive(_CLE, header)
+    cle_chiffrement, base_hmac = _derive(_CLE, header, _kdf_from_header(header))
     chiffre = _read_blocks(octets, fin + 64, base_hmac)
     clair = CIPHERS[header[2]].decrypt(cle_chiffrement, header[7], chiffre)
     _, cle_flux, _, _ = _read_inner(zlib.decompress(clair, wbits=31))

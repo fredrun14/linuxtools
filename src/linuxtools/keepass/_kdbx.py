@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from argon2.exceptions import HashingError
 
 from linuxtools.keepass._crypto import (
+    ARGON2_VERSION_13,
     CIPHERS,
     KDFS,
     REFUSED,
@@ -32,12 +33,18 @@ _KEY_SIZE = 32
 _SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")  # les deux signatures KeePass
 _SIGNATURE_KDB = bytes.fromhex("03d9a29a65fb4bb5")  # KDB 1.x
 _HEADER_MAC = 2**64 - 1  # indice du HMAC d'en-tête (les blocs : 0, 1, 2...)
-_SALT_SIZE, _STREAM_KEY_SIZE = 32, 64  # octets tirés à chaque `dump`
+_SALT_SIZE = 32  # octets tirés à chaque `dump`
+_STREAM_KEY_SIZE = 64
 _MAJOR = 4  # version majeure prise en charge (4.0 et 4.1)
 # Champs de l'en-tête interne : flux, clé de flux, pièce jointe.
 _STREAM_ID, _STREAM_KEY, _BINARY = 1, 2, 3
 # Champs de l'en-tête externe : chiffrement, compression, graine, IV, paramètres KDF.
 _CIPHER, _COMPRESSION, _SEED, _IV, _KDF = 2, 3, 4, 7, 11
+_KDF_INVALID = "paramètres de dérivation invalides"
+
+
+class DtdRefusedError(ET.ParseError):
+    """Le document XML déclare une DTD (refusée)."""
 
 
 class _RefusingTarget(ET.TreeBuilder):
@@ -47,9 +54,9 @@ class _RefusingTarget(ET.TreeBuilder):
         """Refuse la DTD (entités internes, externes, bombes d'entités).
 
         Raises:
-            CorruptedDatabaseError: toujours.
+            DtdRefusedError: toujours.
         """
-        raise CorruptedDatabaseError("XML refusé : DTD non autorisée")
+        raise DtdRefusedError("XML refusé : DTD non autorisée")
 
 
 def parse_xml(data: bytes) -> ET.Element:
@@ -64,7 +71,7 @@ def parse_xml(data: bytes) -> ET.Element:
         L'élément racine, commentaires compris.
 
     Raises:
-        CorruptedDatabaseError: le document déclare une DTD.
+        DtdRefusedError: le document déclare une DTD.
         ET.ParseError: le document est mal formé.
     """
     parser = ET.XMLParser(target=_RefusingTarget(insert_comments=True))  # noqa: S314  # nosec B314
@@ -83,7 +90,7 @@ def _xml_keyfile_key(keyfile: bytes) -> bytes | None:
     """
     try:
         root = parse_xml(keyfile)
-    except (ET.ParseError, CorruptedDatabaseError):
+    except ET.ParseError:
         return None  # XML mal formé ou avec DTD : fichier quelconque, haché tel quel
     data = root.find("Key/Data")
     version = root.findtext("Meta/Version", default="")
@@ -171,9 +178,14 @@ def _read_fields(buf: bytes, pos: int) -> tuple[list[tuple[int, bytes]], int]:
         fields.append((ident[0], value))
 
 
+def _sized(value: bytes) -> bytes:
+    """Préfixe une valeur de sa longueur sur 4 octets."""
+    return len(value).to_bytes(4, "little") + value
+
+
 def _write_field(ident: int, value: bytes) -> bytes:
     """Encode un champ (id, longueur sur 4 octets, valeur)."""
-    return bytes([ident]) + len(value).to_bytes(4, "little") + value
+    return bytes([ident]) + _sized(value)
 
 
 def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
@@ -199,11 +211,7 @@ def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
 def _write_variant(entries: list[tuple[int, bytes, bytes]]) -> bytes:
     """Encode un VariantDictionary (version 1.0)."""
     body = b"".join(
-        bytes([kind])
-        + len(name).to_bytes(4, "little")
-        + name
-        + len(value).to_bytes(4, "little")
-        + value
+        b"".join([bytes([kind]), _sized(name), _sized(value)])
         for kind, name, value in entries
     )
     return b"\x00\x01" + body + b"\x00"
@@ -214,25 +222,37 @@ def _kdf_params(header: dict[int, bytes]) -> dict[bytes, bytes]:
     return {name: value for _, name, value in _read_variant(header[_KDF])}
 
 
-def _kdf_settings(params: dict[bytes, bytes]) -> KdfSettings:
-    """Paramètres de la KDF (la mémoire y est en octets).
+def _kdf_from_header(header: dict[int, bytes]) -> KdfSettings:
+    """Paramètres de la KDF validés, lus dans l'en-tête (mémoire en octets).
 
     Raises:
-        KeyError: paramètre ou KDF absent.
-        ValueError: paramètre hors bornes.
+        UnsupportedFormatError: fonction de dérivation inconnue.
+        CorruptedDatabaseError: paramètre ou sel absent, ou hors bornes.
     """
+    params = _kdf_params(header)
+    if params.get(b"$UUID") not in KDFS:
+        raise UnsupportedFormatError("fonction de dérivation inconnue")
     algorithm = KDFS[params[b"$UUID"]].algorithm
-    if algorithm is KdfAlgorithm.AES_KDF:
-        return KdfSettings(
-            algorithm=algorithm, iterations=int.from_bytes(params[b"R"], "little")
-        )
-    return KdfSettings(
-        algorithm=algorithm,
-        iterations=int.from_bytes(params[b"I"], "little"),
-        memory_kib=int.from_bytes(params[b"M"], "little") // 1024,
-        parallelism=int.from_bytes(params[b"P"], "little"),
-        version=int.from_bytes(params.get(b"V", b"\x13"), "little"),
-    )
+    try:
+        if algorithm is KdfAlgorithm.AES_KDF:
+            settings = KdfSettings(
+                algorithm=algorithm, iterations=int.from_bytes(params[b"R"], "little")
+            )
+        else:
+            settings = KdfSettings(
+                algorithm=algorithm,
+                iterations=int.from_bytes(params[b"I"], "little"),
+                memory_kib=int.from_bytes(params[b"M"], "little") // 1024,
+                parallelism=int.from_bytes(params[b"P"], "little"),
+                version=int.from_bytes(
+                    params.get(b"V", ARGON2_VERSION_13.to_bytes(4, "little")), "little"
+                ),
+            )
+    except (KeyError, ValueError):
+        settings = None
+    if settings is None or b"S" not in params:  # le sel est requis (aucune KDF sans)
+        raise CorruptedDatabaseError(_KDF_INVALID)
+    return settings
 
 
 def _protected_values(tree: ET.Element) -> Iterator[ET.Element]:
@@ -266,7 +286,7 @@ class KdbxFile:
     @property
     def kdf(self) -> KdfSettings:
         """Paramètres de dérivation de clé, lus dans l'en-tête."""
-        return _kdf_settings(_kdf_params(self.header))
+        return _kdf_from_header(self.header)
 
     @classmethod
     def new(cls, cipher: Cipher, kdf: KdfSettings, tree: ET.Element) -> "KdbxFile":
@@ -305,11 +325,11 @@ class KdbxFile:
 
 
 def _check_header(header: dict[int, bytes]) -> None:
-    """Refuse chiffrement, compression ou KDF non pris en charge ; champs requis.
+    """Refuse chiffrement ou compression non pris en charge ; champs requis.
 
     Raises:
         UnsupportedFormatError: algorithme refusé ou inconnu.
-        CorruptedDatabaseError: champ requis absent ou paramètre invalide.
+        CorruptedDatabaseError: champ requis absent ou IV invalide.
     """
     cipher = header.get(_CIPHER, b"")
     if cipher in REFUSED:
@@ -324,23 +344,15 @@ def _check_header(header: dict[int, bytes]) -> None:
         raise CorruptedDatabaseError("IV invalide")
     if int.from_bytes(header[_COMPRESSION], "little") not in {0, 1}:
         raise UnsupportedFormatError("compression inconnue")
-    params = _kdf_params(header)
-    if params.get(b"$UUID") not in KDFS:
-        raise UnsupportedFormatError("fonction de dérivation inconnue")
-    try:
-        _kdf_settings(params)
-        _ = params[b"S"]  # sel ou graine de la KDF
-    except (KeyError, ValueError):
-        raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
 
 
-def _derive(key: bytes, header: dict[int, bytes]) -> tuple[bytes, bytes]:
+def _derive(
+    key: bytes, header: dict[int, bytes], kdf: KdfSettings
+) -> tuple[bytes, bytes]:
     """Dérive la clé de chiffrement et la base des clés HMAC (SHA-512)."""
     params = _kdf_params(header)
     extra = {n: params[k] for n, k in (("secret", b"K"), ("ad", b"A")) if k in params}
-    transformed = KDFS[params[b"$UUID"]].derive(
-        key, params[b"S"], _kdf_settings(params), **extra
-    )
+    transformed = KDFS[params[b"$UUID"]].derive(key, params[b"S"], kdf, **extra)
     base = header[_SEED] + transformed
     return hashlib.sha256(base).digest(), hashlib.sha512(base + b"\x01").digest()
 
@@ -353,8 +365,12 @@ def _mac(hmac_base: bytes, index: int, data: bytes) -> bytes:
 
 def _block_mac(hmac_base: bytes, index: int, payload: bytes) -> bytes:
     """HMAC d'un bloc de données (indice, taille puis contenu)."""
-    head = index.to_bytes(8, "little") + len(payload).to_bytes(4, "little")
-    return _mac(hmac_base, index, head + payload)
+    return _mac(hmac_base, index, index.to_bytes(8, "little") + _sized(payload))
+
+
+def _write_block(hmac_base: bytes, index: int, payload: bytes) -> bytes:
+    """Encode un bloc de données (HMAC, taille puis contenu)."""
+    return _block_mac(hmac_base, index, payload) + _sized(payload)
 
 
 def _read_blocks(data: bytes, pos: int, hmac_base: bytes) -> bytes:
@@ -468,14 +484,16 @@ def load(data: bytes, key: bytes) -> KdbxFile:
     """
     version, header, end = _read_header(data)
     _check_header(header)
+    kdf = _kdf_from_header(header)
     checks, pos = _take(data, end, 64)
-    if hashlib.sha256(data[:end]).digest() != checks[:32]:
+    header_bytes = data[:end]
+    if hashlib.sha256(header_bytes).digest() != checks[:32]:
         raise CorruptedDatabaseError("en-tête altéré")
     try:
-        cipher_key, hmac_base = _derive(key, header)
-    except (ValueError, HashingError):  # sel de taille invalide
-        raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
-    if not hmac.compare_digest(_mac(hmac_base, _HEADER_MAC, data[:end]), checks[32:]):
+        cipher_key, hmac_base = _derive(key, header, kdf)
+    except (ValueError, HashingError):  # sel hors tailles admises (AES ou Argon2)
+        raise CorruptedDatabaseError(_KDF_INVALID) from None
+    if not hmac.compare_digest(_mac(hmac_base, _HEADER_MAC, header_bytes), checks[32:]):
         raise CredentialsError("identifiants incorrects ou en-tête altéré")
     ciphertext = _read_blocks(data, pos, hmac_base)
     try:
@@ -538,24 +556,26 @@ def dump(kdbx: KdbxFile, key: bytes) -> bytes:
     tree = copy.deepcopy(kdbx.tree)
     for value in _protected_values(tree):
         value.text = base64.b64encode(stream((value.text or "").encode())).decode()
-    plain = (
-        _write_field(_STREAM_ID, kdbx.stream_id.to_bytes(4, "little"))
-        + _write_field(_STREAM_KEY, stream_key)
-        + b"".join(_write_field(_BINARY, b) for b in kdbx.binaries)
-        + _write_field(0, b"")
-        + ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+    plain = b"".join(
+        [
+            _write_field(_STREAM_ID, kdbx.stream_id.to_bytes(4, "little")),
+            _write_field(_STREAM_KEY, stream_key),
+            *(_write_field(_BINARY, b) for b in kdbx.binaries),
+            _write_field(0, b""),
+            ET.tostring(tree, encoding="utf-8", xml_declaration=True),
+        ]
     )
     if int.from_bytes(header[_COMPRESSION], "little"):
         plain = gzip.compress(plain, mtime=0)
-    cipher_key, hmac_base = _derive(key, header)
+    cipher_key, hmac_base = _derive(key, header, kdbx.kdf)
     packed = _pack(header, kdbx.version)
-    out = packed + hashlib.sha256(packed).digest()
-    out += _mac(hmac_base, _HEADER_MAC, packed)
     # Un seul bloc de données, puis le bloc vide de fin
-    for index, block in enumerate((spec.encrypt(cipher_key, header[_IV], plain), b"")):
-        out += (
-            _block_mac(hmac_base, index, block)
-            + len(block).to_bytes(4, "little")
-            + block
-        )
-    return out
+    blocks = (spec.encrypt(cipher_key, header[_IV], plain), b"")
+    return b"".join(
+        [
+            packed,
+            hashlib.sha256(packed).digest(),
+            _mac(hmac_base, _HEADER_MAC, packed),
+            *(_write_block(hmac_base, i, b) for i, b in enumerate(blocks)),
+        ]
+    )

@@ -229,6 +229,13 @@ def test_load_xml_interne_mal_forme_leve_corrupteddatabase() -> None:
         load(_forge(b"<KeePassFile>"), _CLE)
 
 
+def test_load_dtd_dans_l_xml_de_base_leve_corrupteddatabase() -> None:
+    xml = b'<!DOCTYPE r [<!ENTITY x "y">]><KeePassFile>&x;</KeePassFile>'
+
+    with pytest.raises(CorruptedDatabaseError, match="XML"):
+        load(_forge(xml), _CLE)
+
+
 @pytest.mark.parametrize(
     ("champs", "message"),
     [

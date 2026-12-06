@@ -12,9 +12,9 @@ from Cryptodome.Util.Padding import pad, unpad
 
 from linuxtools.keepass.exceptions import UnsupportedFormatError
 
-_ARGON2 = ("Argon2d", "Argon2id")
 _MIN_MEMORY_KIB = 8  # minimum d'Argon2 (RFC 9106)
-_ARGON2_VERSIONS = (0x10, 0x13)  # versions 1.0 et 1.3 d'Argon2
+ARGON2_VERSION_13 = 0x13  # version 1.3 d'Argon2, celle par défaut
+_ARGON2_VERSIONS = (0x10, ARGON2_VERSION_13)  # versions 1.0 et 1.3
 # Bornes hautes contre un paramètre hostile (DoS CPU et mémoire avant tout HMAC)
 MAX_ARGON2_ITERATIONS = 10_000
 MAX_ARGON2_MEMORY_KIB = 4 * 1024 * 1024  # 4 Gio
@@ -57,7 +57,7 @@ class KdfSettings:
     iterations: int = 10
     memory_kib: int = 65_536
     parallelism: int = 2
-    version: int = 0x13
+    version: int = ARGON2_VERSION_13
 
     def __post_init__(self) -> None:
         """Refuse les paramètres hors bornes."""
