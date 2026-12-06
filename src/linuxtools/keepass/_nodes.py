@@ -281,6 +281,24 @@ def find_recycle_bin(root: ET.Element) -> "Group | None":
     return None if found is None else Group(root, found)
 
 
+def write_meta(root: ET.Element, tag: str, text: str, changed: str) -> None:
+    """Écrit `Meta/<tag>` et date `Meta/<changed>` à l'instant courant.
+
+    Args:
+        root: élément racine du document (`KeePassFile`).
+        tag: balise de `Meta` à écrire.
+        text: valeur (contrôlée, avant toute modification).
+        changed: balise de `Meta` portant la date de modification.
+
+    Raises:
+        ValueError: `text` contient un caractère hors XML 1.0.
+    """
+    value = checked_text(text)
+    meta = _child(root, "Meta")
+    _child(meta, tag).text = value
+    _child(meta, changed).text = _ticks(_now())
+
+
 def _walk(element: ET.Element) -> Iterator[ET.Element]:
     """L'élément puis tous ses `Group` et `Entry` descendants (hors historique)."""
     yield element

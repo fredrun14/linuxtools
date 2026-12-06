@@ -28,6 +28,7 @@ from linuxtools.keepass._nodes import (
     checked_text,
     find_recycle_bin,
     new_group_element,
+    write_meta,
 )
 from linuxtools.keepass.exceptions import CorruptedDatabaseError, KeePassError
 from linuxtools.logging.base import Logger
@@ -336,6 +337,35 @@ class Database:
         if isinstance(result, UUID):
             return result.hex.upper()
         return self._deref(result, depth - 1)
+
+    @property
+    def name(self) -> str:
+        """Nom de la base (modifiable, avec `DatabaseNameChanged`)."""
+        return self._kdbx.tree.findtext("Meta/DatabaseName", "")
+
+    @name.setter
+    def name(self, value: str) -> None:
+        write_meta(self._kdbx.tree, "DatabaseName", value, "DatabaseNameChanged")
+
+    @property
+    def description(self) -> str:
+        """Description de la base (modifiable, avec `DatabaseDescriptionChanged`)."""
+        return self._kdbx.tree.findtext("Meta/DatabaseDescription", "")
+
+    @description.setter
+    def description(self, value: str) -> None:
+        write_meta(
+            self._kdbx.tree, "DatabaseDescription", value, "DatabaseDescriptionChanged"
+        )
+
+    @property
+    def recycle_bin_enabled(self) -> bool:
+        """Corbeille activée (modifiable, avec `SettingsChanged`)."""
+        return self._kdbx.tree.findtext("Meta/RecycleBinEnabled", "True") == "True"
+
+    @recycle_bin_enabled.setter
+    def recycle_bin_enabled(self, value: bool) -> None:
+        write_meta(self._kdbx.tree, "RecycleBinEnabled", str(value), "SettingsChanged")
 
     @property
     def cipher(self) -> Cipher:
