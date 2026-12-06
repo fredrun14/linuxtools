@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "linuxtools"
-version = "4.0.0"
+version = "4.1.0"
 description = "Bibliothèque utilitaire Python pour systèmes Linux"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -58,6 +58,11 @@ network = [
 # lit les `ci.yml`. Importé à l'exécution, jamais à l'import du package.
 conformity = [
     "pyyaml>=6.0",
+]
+# Module `linuxtools.keepass` (bases KDBX 4) : primitives cryptographiques.
+keepass = [
+    "pycryptodomex>=3.23",
+    "argon2-cffi>=23.1",
 ]
 
 # =============================================================================

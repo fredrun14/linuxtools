@@ -2,7 +2,65 @@
 
 ## [Non publié]
 
+## [4.1.0] - 2026-12-06
+
+### Ajouté
+
+- feat(keepass): module `linuxtools.keepass` (extra `keepass`) — codec KDBX 4 bas
+  niveau : lecture (`load`) et écriture (`dump`, `KdbxFile.new`) ; chiffrements AES-256 et ChaCha20 ; dérivation
+  AES-KDF, Argon2d et Argon2id ; clé composite mot de passe et/ou fichier-clé (binaire,
+  hexadécimal, XML v1 et v2) ; extra `keepass` (`pycryptodomex`, `argon2-cffi`) ;
+  exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+  `UnsupportedFormatError` (T1 à T8).
+- feat(keepass): KDBX 3 et Twofish refusés (`UnsupportedFormatError`) avant toute
+  dérivation de clé (T1 à T8).
+- feat(keepass): API publique du lot 2, exportée par `linuxtools.keepass` (`__all__`) :
+  `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
+  `recycle_bin`), `Group` et `Entry` (lecture, `update`, champs personnalisés, `add_entry`,
+  `add_group`, `move_to`, `delete`, `find_entries`, `find_groups`, `group_at`, sans XPath),
+  `AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions (T9 à T12).
+- feat(keepass): `Database.save()` atomique : sérialisation complète avant toute
+  ouverture, temporaire du dossier cible, mode conservé (sinon 0600), `os.replace`, `fsync`
+  du fichier et du dossier, lien symbolique conservé, temporaire supprimé sur exception ;
+  chemin retenu en absolu (T12, F33).
+- test(keepass): intégration KeePassXC (`keepassxc-cli`) : base écrite par le module
+  relue par KeePassXC et inversement ; job d'intégration de la CI (T13, F24).
+- feat(keepass): historique des entrées (une version par mutation, borné par
+  `HistoryMaxItems`, vues en lecture seule), corbeille (`trash()`,
+  `Database.empty_recycle_bin()`), écriture des tags, des icônes et de la saisie
+  automatique (T14 à T16, F31, F34).
+- feat(keepass): `Database.deref(texte)` résout les références
+  `{REF:<T|U|P|A|N|I>@<T|U|P|A|N|I>:<texte>}` (recherche exacte depuis la racine,
+  première entrée trouvée, imbrication bornée à 10 niveaux ; référence non résolue
+  laissée telle quelle) (T17) ; recherche corbeille comprise (F39) ; au plus 1000
+  résolutions par appel et sortie d'au plus 1 Mio, au-delà la référence en cours est
+  laissée telle quelle (F38).
+- feat(keepass): `Database.name`, `description` et `recycle_bin_enabled`
+  modifiables, avec leurs dates `…Changed` ; `cipher` et `kdf` en lecture seule (T18).
+- test(keepass): aller-retour par fonction (écrire, `to_bytes`, `from_bytes`, relire)
+  sur la fixture KeePassXC riche, pièces jointes conservées octet pour octet (T19, A-09).
+- test(keepass): test d'acceptation A-11 sur copies de bases réelles
+  (`tests/integration/test_keepass_acceptation.py`, T20) : **à lancer à la main par
+  l'utilisateur avant le tag**, jamais par `make test` ni la CI ; non exécuté à ce jour.
+
+### Sécurité
+
+- fix(keepass): tout texte écrit (champs standards et personnalisés, nom de groupe,
+  nom de base, `create(name=...)`) est contrôlé en un point unique : un caractère hors
+  XML 1.0 lève `ValueError` sans la valeur, avant toute modification, et `save()` ne
+  remplace donc jamais une base saine par une base illisible (F19).
+
+- fix(keepass): bornes de coût des paramètres KDF (Argon2 : 10 000 passes, 4 Gio, 256
+  voies ; AES-KDF : 10^9 tours), contrôlées avant toute dérivation ; version Argon2
+  lue et honorée ; fichier-clé XML avec DOCTYPE haché tel quel (F01 à F04).
+
 ### Corrigé
+
+- fix(keepass): icône booléenne et booléens non `bool` refusés (`TypeError`) à
+  l'écriture (F36, F37) ; `HistoryMaxItems` validé avant toute écriture, `update()` sans
+  champ sans effet (ni version ni date), tag bordé d'espaces refusé (F41 à F43) ;
+  `trash()` d'un nœud déjà dans la corbeille ou contenant la corbeille : `ValueError`
+  (F44, F45).
 
 - fix(devtools): `bump-consumers` expose le venv du bumper en `.venv` dans le worktree
   temporaire ; un hook `pre-commit` qui lit `.venv/bin/ruff` (via `make lint`) ne

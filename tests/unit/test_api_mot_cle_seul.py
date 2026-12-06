@@ -68,8 +68,11 @@ _PAQUET = "linuxtools"
 
 # Extras optionnels dont l'absence est tolérée (noms d'import) : webapitools
 # (extra ``network``), pydantic (``validation``), dotenv et keyring
-# (``credentials``). Tout autre import tiers manquant est une faute, pas un extra.
-_EXTRAS_CONNUS = frozenset({"webapitools", "pydantic", "dotenv", "keyring"})
+# (``credentials``), Cryptodome et argon2 (``keepass``). Tout autre import tiers
+# manquant est une faute, pas un extra.
+_EXTRAS_CONNUS = frozenset(
+    {"webapitools", "pydantic", "dotenv", "keyring", "Cryptodome", "argon2"}
+)
 
 
 def _est_extra_absent(exc: BaseException) -> bool:

@@ -114,6 +114,16 @@ jobs:
       - name: Synchroniser les dépendances (+ groupe dev, tous les extras)
         run: uv sync --all-extras
 
+      # keepassxc-cli requis par tests/integration/test_keepass_keepassxc.py
+      # (en CI son absence fait échouer le test, il n'est pas sauté).
+      - name: Installer keepassxc
+        run: |
+          set -euo pipefail
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO env DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y --no-install-recommends keepassxc
+
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov
 

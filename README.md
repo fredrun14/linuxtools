@@ -37,6 +37,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module notification](#-module-notification)
 - [Module vaults](#-module-vaults)
 - [Module jobnotify](#-module-jobnotify)
+- [Module keepass](#-module-keepass)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -60,6 +61,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **🔔 Notifications** — API Python multi-canaux (desktop, Gotify, Telegram, email SMTP, journald) avec comptes rendus d'exécution et chaîne best-effort, plus le générateur bash `notify-send` (spec freedesktop.org — GNOME, KDE Plasma, XFCE...)
 - **✅ Validation** — Validation de chemins (existence, permissions, world-writable) et données avec support optionnel Pydantic
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
+- **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
 - **🔑 Secrets** — `CredentialChain` : env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -99,6 +101,7 @@ pip install -e ".[validation]"   # validation Pydantic
 pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
 pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
+pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (module keepass)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
 
@@ -3496,6 +3499,72 @@ L'installeur en scope `user` refuse de tourner en root.
 
 `show_environment` et `show_property` sont publiques (héritées par
 `UserSystemdExecutor`) : elles servent l'installeur mais restent utilisables seules.
+
+---
+
+## 🔓 Module `keepass`
+
+Lecture et écriture des bases KeePass **KDBX 4** (licence MIT, écrit depuis la
+spécification du format, sans reprise de code tiers).
+
+```bash
+pip install 'linuxtools[keepass]'   # pycryptodomex + argon2-cffi
+```
+
+Importer `linuxtools.keepass` sans l'extra lève `ModuleNotFoundError` avec cette
+commande d'installation.
+
+**Périmètre** : AES-256 et ChaCha20 ; AES-KDF, Argon2d et Argon2id ; mot de passe
+et/ou fichier-clé. KDBX 3 et Twofish sont refusés (`UnsupportedFormatError`). Les
+paramètres KDF hostiles sont refusés avant toute dérivation (Argon2 : 10 000 passes,
+4 Gio, 256 voies ; AES-KDF : 10^9 tours).
+
+**Utilisation** :
+
+```python
+from pathlib import Path
+from linuxtools.keepass import Database
+
+base = Database.create(password="secret", name="Ma base")
+site = base.root.add_group("Web").add_entry("exemple", username="alice", password="x")
+site.set_custom_property("api", "jeton", protect=True)
+base.save(Path("base.kdbx"))        # atomique, mode conservé (sinon 0600)
+
+base = Database.open(Path("base.kdbx"), password="secret")
+trouvees = base.root.find_entries(title="exemple")   # égalité ou re.Pattern, sans XPath
+
+trouvees[0].update(password="y")        # une mutation = une version d'historique
+base.deref("{REF:P@T:exemple}")         # résout une référence : mot de passe de « exemple »
+base.name = "Autre nom"                 # métadonnées : name, description, recycle_bin_enabled
+trouvees[0].trash()                     # vers la corbeille (créée à la demande)
+```
+
+API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
+`recycle_bin`, `empty_recycle_bin`, `deref`, `name`, `description`,
+`recycle_bin_enabled`, `cipher` et `kdf` en lecture seule), `Group`, `Entry`,
+`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+`UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
+(sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
+collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
+`trash()` d'un nœud déjà dans la corbeille lève `ValueError`, comme un tag bordé d'espaces
+ou un booléen mal typé (icône, `AutoType.enabled`, `recycle_bin_enabled`).
+Interopérabilité vérifiée avec `keepassxc-cli` (`tests/integration/`).
+Acceptation A-11 (relecture et réécriture sans perte de **copies** de vos bases réelles) :
+`tests/integration/test_keepass_acceptation.py`, **à lancer à la main** avant publication
+(mode d'emploi en tête du fichier) ; elle n'a pas encore été exécutée.
+
+**Limites** :
+
+- KDBX 4 seulement.
+- `save()` ne conserve pas le propriétaire ni le groupe du fichier remplacé.
+- `deref` cherche aussi dans la corbeille (comme KeePassXC) ; une référence non résolue
+  reste telle quelle. Travail borné : 1000 résolutions par appel, sortie d'au plus 1 Mio,
+  au-delà la référence en cours est laissée telle quelle.
+- `HistoryMaxItems` borne l'historique, `HistoryMaxSize` n'est pas appliqué ; chiffrement
+  et KDF sont fixés à la création.
+- Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
+  (aucune base de référence produite par KeePassXC).
+- Fixtures et couverture : `tests/fixtures/keepass/README.md`.
 
 ---
 
