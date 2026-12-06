@@ -199,12 +199,13 @@ def _tags_text(tags: Collection[str]) -> str:
 
     Raises:
         TypeError: `tags` est une `str`.
-        ValueError: tag vide, contenant `;` ou `,`, ou hors XML 1.0.
+        ValueError: tag vide, à espace de tête ou de queue (relu sans), contenant
+            `;` ou `,`, ou hors XML 1.0.
     """
     _refuse_str(tags, "tags")
     for tag in tags:
-        if not tag.strip() or _TAG_SEPARATORS.search(tag):
-            msg = "tag vide ou contenant « ; » ou « , »"
+        if not tag or tag != tag.strip() or _TAG_SEPARATORS.search(tag):
+            msg = "tag vide, bordé d'espaces ou contenant « ; » ou « , »"
             raise ValueError(msg)
     return checked_text(";".join(tags))
 
@@ -651,6 +652,8 @@ class Entry(_Node):
             TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
+        if not values:
+            return
         self._record_version()
         self._write(values)
 
@@ -690,14 +693,15 @@ class Entry(_Node):
         `Meta/HistoryMaxItems` : -1 illimité, 10 (défaut de KeePassXC) si absent.
 
         Raises:
-            ValueError: le nœud est une version de l'historique.
+            ValueError: le nœud est une version de l'historique, ou
+                `HistoryMaxItems` n'est pas un entier (avant toute écriture).
         """
         self._require_live()
+        limit = int(self._root.findtext("Meta/HistoryMaxItems", "10"))
         history = _child(self._element, "History")
         version = ET.Element("Entry")
         version.extend(copy.deepcopy(c) for c in self._element if c.tag != "History")
         history.append(version)
-        limit = int(self._root.findtext("Meta/HistoryMaxItems", "10"))
         if limit >= 0:
             del history[: max(len(history) - limit, 0)]
 
@@ -826,12 +830,14 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu ou icône booléenne.
         """
-        for attr, value in _prepared(fields, _GROUP_PREPARE).items():
+        values = _prepared(fields, _GROUP_PREPARE)
+        for attr, value in values.items():
             if attr == "icon":
                 self._write_icon(value)
             else:
                 _child(self._element, _GROUP_KEYS[attr]).text = value
-        self._stamp("LastModificationTime")
+        if values:
+            self._stamp("LastModificationTime")
 
     def add_entry(self, title: str, **fields: Unpack[EntryFields]) -> Entry:
         """Ajoute une entrée.

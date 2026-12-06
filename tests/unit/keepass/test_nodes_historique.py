@@ -2,9 +2,11 @@
 
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import pytest
 
+from linuxtools.keepass import _nodes
 from linuxtools.keepass._nodes import Entry, Group
 
 
@@ -16,6 +18,22 @@ def _entree(arbre: ET.Element, titre: str) -> Entry:
         for e in Group(arbre, g).entries
         if e.title == titre
     )
+
+
+def test_update_sans_champ_ne_change_rien(
+    arbre: ET.Element, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entree, groupe = _entree(arbre, "autre"), _entree(arbre, "autre").parent
+    assert groupe is not None
+    avant = ET.tostring(arbre)
+    # Horloge changée : une date réécrite ferait diverger le XML
+    monkeypatch.setattr(_nodes, "_now", lambda: datetime(2030, 1, 1, tzinfo=UTC))
+
+    entree.update()
+    groupe.update()
+
+    assert ET.tostring(arbre) == avant
+    assert entree.history == []
 
 
 def test_update_ajoute_une_version(arbre: ET.Element) -> None:
@@ -34,6 +52,29 @@ def _fixer_max(arbre: ET.Element, valeur: str) -> None:
     maxi = arbre.find("Meta/HistoryMaxItems")
     assert maxi is not None
     maxi.text = valeur
+
+
+_MUTATIONS: dict[str, Callable[[Entry], None]] = {
+    "update": lambda e: e.update(url="u"),
+    "set_custom_property": lambda e: e.set_custom_property("k", "v"),
+    "delete_custom_property": lambda e: e.delete_custom_property("a"),
+}
+
+
+@pytest.mark.parametrize("mutation", _MUTATIONS.values(), ids=_MUTATIONS)
+@pytest.mark.parametrize("valeur", ["abc", "", "1.5"])
+def test_history_max_items_invalide_leve_sans_rien_modifier(
+    arbre: ET.Element, mutation: Callable[[Entry], None], valeur: str
+) -> None:
+    entree = _entree(arbre, "autre")
+    entree.set_custom_property("a", "1")
+    _fixer_max(arbre, valeur)
+    avant = ET.tostring(arbre)
+
+    with pytest.raises(ValueError, match="invalid literal"):
+        mutation(entree)
+
+    assert ET.tostring(arbre) == avant
 
 
 def test_history_max_items(arbre: ET.Element) -> None:

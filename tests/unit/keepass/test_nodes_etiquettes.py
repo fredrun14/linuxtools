@@ -37,7 +37,7 @@ def test_tags_ecriture_separateur_point_virgule(arbre: ET.Element) -> None:
     assert len(entree.tags) == 0
 
 
-@pytest.mark.parametrize("tag", ["", "  ", "a;b", "a,b", "a\x00"])
+@pytest.mark.parametrize("tag", ["", "  ", " a", "a ", "\tb", "a;b", "a,b", "a\x00"])
 def test_tag_invalide_leve(arbre: ET.Element, tag: str) -> None:
     entree = _entree(arbre, "site")
     avant = ET.tostring(arbre)
