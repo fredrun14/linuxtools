@@ -6,6 +6,7 @@ n'apparaissent dans un `repr`.
 """
 
 import base64
+import copy
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -176,6 +177,20 @@ def check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
         raise TypeError(msg)
 
 
+def _string_values(fields: Mapping[str, object]) -> dict[str, str]:
+    """Champs standard (attribut -> texte) en `String` -> texte contrôlé.
+
+    Tout est contrôlé avant la première écriture : pas de mise à jour partielle.
+
+    Raises:
+        TypeError: champ inconnu.
+        ValueError: texte hors XML 1.0.
+    """
+    check_fields(fields, EntryUpdate.__annotations__)
+    texts = cast("Mapping[str, str]", fields)
+    return {_STRING_KEYS[a]: checked_text(v) for a, v in texts.items()}
+
+
 def _refuse_str(value: object, name: str) -> None:
     """Refuse une `str` là où l'on attend une collection de textes.
 
@@ -259,15 +274,19 @@ class AutoType:
 class _Node:
     """Identité et position d'un nœud (`Entry` ou `Group`) dans le document."""
 
-    def __init__(self, root: ET.Element, element: ET.Element) -> None:
+    def __init__(
+        self, root: ET.Element, element: ET.Element, *, archived: bool = False
+    ) -> None:
         """Crée la vue.
 
         Args:
             root: élément racine du document (`KeePassFile`).
             element: élément `Entry` ou `Group` du nœud.
+            archived: vue d'une version de l'historique (lecture seule).
         """
         self._root = root
         self._element = element
+        self._archived = archived
 
     @property
     def uuid(self) -> UUID:
@@ -296,12 +315,23 @@ class _Node:
         """Met la date `tag` de `Times` à l'instant courant."""
         _child(_child(self._element, "Times"), tag).text = _ticks(_now())
 
+    def _require_live(self) -> None:
+        """Refuse toute mutation d'une version de l'historique.
+
+        Raises:
+            ValueError: le nœud est une vue d'historique.
+        """
+        if self._archived:
+            msg = "version d'historique en lecture seule"
+            raise ValueError(msg)
+
     def _detach(self) -> None:
         """Retire le nœud de son parent.
 
         Raises:
-            ValueError: groupe racine.
+            ValueError: groupe racine, ou version de l'historique.
         """
+        self._require_live()
         if self.parent is None:
             msg = "le groupe racine ne peut pas être retiré"
             raise ValueError(msg)
@@ -354,16 +384,24 @@ class _Node:
         )
         return item
 
-    def __eq__(self, other: object) -> bool:
-        """Deux nœuds sont égaux s'ils ont le même document et le même UUID."""
+    def _identity(self) -> tuple[int, UUID, int | None]:
+        """Document, UUID et, pour une version d'historique, son élément."""
         return (
-            isinstance(other, _Node)
-            and other._root is self._root
-            and other.uuid == self.uuid
+            id(self._root),
+            self.uuid,
+            id(self._element) if self._archived else None,
         )
 
+    def __eq__(self, other: object) -> bool:
+        """Même document et même UUID ; une version d'historique n'égale qu'elle.
+
+        Une version porte l'UUID de l'entrée courante : sans son élément dans
+        l'identité, elle lui serait égale (et `in`, `==` les confondraient).
+        """
+        return isinstance(other, _Node) and other._identity() == self._identity()
+
     def __hash__(self) -> int:
-        return hash((id(self._root), self.uuid))
+        return hash(self._identity())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.uuid})"
@@ -412,9 +450,10 @@ class Entry(_Node):
         return flags.get(f"Protect{key}") == "True"
 
     def _set_string(self, key: str, value: str, *, protect: bool) -> None:
-        """Écrit le `String` `key` (créé avant `AutoType` et `History`)."""
-        checked_text(key)
-        checked_text(value)
+        """Écrit le `String` `key` (créé avant `AutoType` et `History`).
+
+        `key` et `value` sont déjà contrôlés ; l'appelant horodate.
+        """
         string = next(
             (s for s in self._element.findall("String") if s.findtext("Key") == key),
             None,
@@ -437,7 +476,6 @@ class Entry(_Node):
             field.set("Protected", "True")
         else:
             field.attrib.pop("Protected", None)
-        self._stamp("LastModificationTime")
 
     def update(self, **fields: Unpack[EntryUpdate]) -> None:
         """Modifie des champs ; la protection suit `Meta/MemoryProtection`.
@@ -448,12 +486,44 @@ class Entry(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        check_fields(fields, EntryUpdate.__annotations__)
-        # Tout est contrôlé avant la première écriture : pas de mise à jour partielle
-        texts = cast("Mapping[str, str]", fields)
-        values = {_STRING_KEYS[a]: checked_text(v) for a, v in texts.items()}
+        values = _string_values(fields)
+        self._record_version()
+        self._write(values)
+
+    def _write(self, values: Mapping[str, str]) -> None:
+        """Écrit des champs standard déjà contrôlés, puis horodate."""
         for key, value in values.items():
             self._set_string(key, value, protect=self._is_protected(key))
+        self._stamp("LastModificationTime")
+
+    def _record_version(self) -> None:
+        """Archive l'état courant dans `History`, borné par `HistoryMaxItems`.
+
+        `Meta/HistoryMaxItems` : -1 illimité, 10 (défaut de KeePassXC) si absent.
+
+        Raises:
+            ValueError: le nœud est une version de l'historique.
+        """
+        self._require_live()
+        history = _child(self._element, "History")
+        version = ET.Element("Entry")
+        version.extend(copy.deepcopy(c) for c in self._element if c.tag != "History")
+        history.append(version)
+        limit = int(self._root.findtext("Meta/HistoryMaxItems", "10"))
+        if limit >= 0:
+            del history[: max(len(history) - limit, 0)]
+
+    @property
+    def history(self) -> list["Entry"]:
+        """Versions antérieures, de la plus ancienne à la plus récente.
+
+        Ce sont des vues en lecture seule ; `parent` et `path` n'y ont pas de
+        sens.
+        """
+        return [
+            Entry(self._root, e, archived=True)
+            for e in self._element.findall("History/Entry")
+        ]
 
     def set_custom_property(
         self, key: str, value: str, *, protect: bool = False
@@ -467,12 +537,16 @@ class Entry(_Node):
 
         Raises:
             ValueError: clé vide ou réservée (`Title`, `UserName`, `Password`,
-                `URL`, `Notes`).
+                `URL`, `Notes`), texte hors XML 1.0, ou version d'historique.
         """
         if not key or key in _RESERVED_KEYS:
             msg = "clé vide ou réservée"
             raise ValueError(msg)
+        checked_text(key)
+        checked_text(value)
+        self._record_version()
         self._set_string(key, value, protect=protect)
+        self._stamp("LastModificationTime")
 
     def delete_custom_property(self, key: str) -> None:
         """Supprime un champ personnalisé.
@@ -482,9 +556,12 @@ class Entry(_Node):
 
         Raises:
             KeyError: champ personnalisé absent.
+            ValueError: version d'historique.
         """
+        self._require_live()
         for string in self._element.findall("String"):
             if string.findtext("Key") == key and key not in _RESERVED_KEYS:
+                self._record_version()
                 self._element.remove(string)
                 self._stamp("LastModificationTime")
                 return
@@ -581,6 +658,7 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu.
         """
+        values = _string_values({"title": title, **fields})
         auto = ET.Element("AutoType")
         auto.extend(
             [
@@ -599,7 +677,7 @@ class Group(_Node):
             ]
         )
         entry = Entry(self._root, element)
-        entry.update(title=title, **fields)
+        entry._write(values)  # noqa: SLF001 - création : pas de version à archiver
         self._element.append(element)
         return entry
 
