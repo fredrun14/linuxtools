@@ -8,10 +8,11 @@ n'apparaissent dans un `repr`.
 import base64
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Self
-from uuid import UUID
+from datetime import UTC, datetime
+from typing import Self, TypedDict, Unpack
+from uuid import UUID, uuid4
 
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
 _STRING_KEYS = {
@@ -21,7 +22,128 @@ _STRING_KEYS = {
     "url": "URL",
     "notes": "Notes",
 }
+_RESERVED_KEYS = frozenset(_STRING_KEYS.values())
+_GROUP_KEYS = {"name": "Name", "notes": "Notes"}
 _TAG_SEPARATORS = re.compile(r"[;,]")
+_EPOCH = datetime(1, 1, 1, tzinfo=UTC)
+_NO_UUID = base64.b64encode(bytes(16)).decode()
+_DEFAULT_GROUP_ICON = 48
+
+
+class EntryFields(TypedDict, total=False):
+    """Champs d'une nouvelle entrée (`Group.add_entry`)."""
+
+    username: str
+    password: str
+    url: str
+    notes: str
+
+
+class EntryUpdate(EntryFields, total=False):
+    """Champs modifiables d'une entrée (`Entry.update`)."""
+
+    title: str
+
+
+class GroupFields(TypedDict, total=False):
+    """Champs d'un nouveau groupe (`Group.add_group`)."""
+
+    notes: str
+
+
+class GroupUpdate(GroupFields, total=False):
+    """Champs modifiables d'un groupe (`Group.update`)."""
+
+    name: str
+
+
+def _now() -> datetime:
+    """Instant courant (UTC), remplaçable en test."""
+    return datetime.now(UTC)
+
+
+def _ticks(moment: datetime) -> str:
+    """Date au format KDBX 4 : secondes depuis l'an 1, entier 64 bits, base64."""
+    seconds = int((moment - _EPOCH).total_seconds())
+    return base64.b64encode(seconds.to_bytes(8, "little")).decode()
+
+
+def _child(element: ET.Element, tag: str) -> ET.Element:
+    """Sous-élément `tag`, créé s'il est absent."""
+    found = element.find(tag)
+    return found if found is not None else ET.SubElement(element, tag)
+
+
+def _text_element(tag: str, text: str) -> ET.Element:
+    """Élément `tag` portant `text`."""
+    element = ET.Element(tag)
+    element.text = text
+    return element
+
+
+def _check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
+    """Refuse un champ inconnu (message sans valeur).
+
+    Raises:
+        TypeError: champ absent de `allowed`.
+    """
+    if unknown := sorted(set(fields) - set(allowed)):
+        msg = f"champ inconnu : {', '.join(unknown)}"
+        raise TypeError(msg)
+
+
+def _walk(element: ET.Element) -> Iterator[ET.Element]:
+    """L'élément puis tous ses `Group` et `Entry` descendants (hors historique)."""
+    yield element
+    for child in element:
+        if child.tag in {"Group", "Entry"}:
+            yield from _walk(child)
+
+
+def new_group_element(name: str) -> ET.Element:
+    """Crée un élément `Group` vide, avec un nouvel UUID.
+
+    Args:
+        name: nom du groupe.
+
+    Returns:
+        L'élément, à rattacher à son parent.
+    """
+    group = ET.Element("Group")
+    group.extend(
+        [
+            _text_element("UUID", base64.b64encode(uuid4().bytes).decode()),
+            _text_element("Name", name),
+            _text_element("Notes", ""),
+            _text_element("IconID", str(_DEFAULT_GROUP_ICON)),
+            _new_times(),
+            _text_element("IsExpanded", "True"),
+            _text_element("DefaultAutoTypeSequence", ""),
+            _text_element("EnableAutoType", "null"),
+            _text_element("EnableSearching", "null"),
+            _text_element("LastTopVisibleEntry", _NO_UUID),
+        ]
+    )
+    return group
+
+
+def _new_times() -> ET.Element:
+    """Élément `Times` d'un nœud créé à l'instant."""
+    now = _ticks(_now())
+    times = ET.Element("Times")
+    times.extend(
+        _text_element(tag, now)
+        for tag in (
+            "LastModificationTime",
+            "CreationTime",
+            "LastAccessTime",
+            "ExpiryTime",
+            "LocationChanged",
+        )
+    )
+    times.insert(4, _text_element("Expires", "False"))
+    times.insert(5, _text_element("UsageCount", "0"))
+    return times
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,6 +188,68 @@ class _Node:
     def _parent_element(self) -> ET.Element:
         """Élément parent, retrouvé depuis la racine du document."""
         return next(p for p in self._root.iter() if self._element in list(p))
+
+    def _stamp(self, tag: str) -> None:
+        """Met la date `tag` de `Times` à l'instant courant."""
+        _child(_child(self._element, "Times"), tag).text = _ticks(_now())
+
+    def _detach(self) -> None:
+        """Retire le nœud de son parent.
+
+        Raises:
+            ValueError: groupe racine.
+        """
+        if self.parent is None:
+            msg = "le groupe racine ne peut pas être retiré"
+            raise ValueError(msg)
+        self._parent_element().remove(self._element)
+
+    def move_to(self, group: "Group") -> None:
+        """Déplace le nœud dans `group`.
+
+        Args:
+            group: groupe de destination.
+
+        Raises:
+            ValueError: `group` est d'un autre document, ou est le nœud ou l'un
+                de ses descendants.
+        """
+        target = next(
+            (g for g in self._root.iter("Group") if Group(self._root, g) == group),
+            None,
+        )
+        if target is None or any(e is target for e in self._element.iter()):
+            msg = "déplacement impossible : groupe cible étranger ou dans le nœud"
+            raise ValueError(msg)
+        self._detach()
+        target.append(self._element)
+        self._stamp("LocationChanged")
+
+    def delete(self) -> None:
+        """Supprime définitivement le nœud et ses descendants.
+
+        Un `DeletedObject` est ajouté pour le nœud et chacun de ses descendants.
+
+        Raises:
+            ValueError: groupe racine.
+        """
+        self._detach()
+        deleted = _child(_child(self._root, "Root"), "DeletedObjects")
+        when = _ticks(_now())
+        for element in _walk(self._element):
+            deleted.append(self._deleted_object(element, when))
+
+    @staticmethod
+    def _deleted_object(element: ET.Element, when: str) -> ET.Element:
+        """Élément `DeletedObject` de `element`."""
+        item = ET.Element("DeletedObject")
+        item.extend(
+            [
+                _text_element("UUID", element.findtext("UUID", "")),
+                _text_element("DeletionTime", when),
+            ]
+        )
+        return item
 
     def __eq__(self, other: object) -> bool:
         """Deux nœuds sont égaux s'ils ont le même document et le même UUID."""
@@ -118,6 +302,86 @@ class Entry(_Node):
     def notes(self) -> str:
         """Notes."""
         return self._string("Notes")
+
+    def _is_protected(self, key: str) -> bool:
+        """Champ standard protégé selon `Meta/MemoryProtection`."""
+        flags = {c.tag: c.text for c in self._root.iterfind("Meta/MemoryProtection/*")}
+        return flags.get(f"Protect{key}") == "True"
+
+    def _set_string(self, key: str, value: str, *, protect: bool) -> None:
+        """Écrit le `String` `key` (créé avant `AutoType` et `History`)."""
+        string = next(
+            (s for s in self._element.findall("String") if s.findtext("Key") == key),
+            None,
+        )
+        if string is None:
+            string = ET.Element("String")
+            string.append(_text_element("Key", key))
+            anchor = next(
+                (
+                    i
+                    for i, c in enumerate(self._element)
+                    if c.tag in {"AutoType", "History"}
+                ),
+                len(self._element),
+            )
+            self._element.insert(anchor, string)
+        field = _child(string, "Value")
+        field.text = value
+        if protect:
+            field.set("Protected", "True")
+        else:
+            field.attrib.pop("Protected", None)
+        self._stamp("LastModificationTime")
+
+    def update(self, **fields: Unpack[EntryUpdate]) -> None:
+        """Modifie des champs ; la protection suit `Meta/MemoryProtection`.
+
+        Args:
+            **fields: champs à écrire (`EntryUpdate`).
+
+        Raises:
+            TypeError: champ inconnu.
+        """
+        _check_fields(fields, EntryUpdate.__annotations__)
+        for attr, value in fields.items():
+            key = _STRING_KEYS[attr]
+            self._set_string(key, str(value), protect=self._is_protected(key))
+
+    def set_custom_property(
+        self, key: str, value: str, *, protect: bool = False
+    ) -> None:
+        """Crée ou remplace un champ personnalisé.
+
+        Args:
+            key: nom du champ.
+            value: valeur.
+            protect: valeur protégée dans le fichier.
+
+        Raises:
+            ValueError: clé vide ou réservée (`Title`, `UserName`, `Password`,
+                `URL`, `Notes`).
+        """
+        if not key or key in _RESERVED_KEYS:
+            msg = "clé vide ou réservée"
+            raise ValueError(msg)
+        self._set_string(key, value, protect=protect)
+
+    def delete_custom_property(self, key: str) -> None:
+        """Supprime un champ personnalisé.
+
+        Args:
+            key: nom du champ.
+
+        Raises:
+            KeyError: champ personnalisé absent.
+        """
+        for string in self._element.findall("String"):
+            if string.findtext("Key") == key and key not in _RESERVED_KEYS:
+                self._element.remove(string)
+                self._stamp("LastModificationTime")
+                return
+        raise KeyError(key)
 
     @property
     def path(self) -> list[str]:
@@ -180,6 +444,73 @@ class Group(_Node):
     def icon(self) -> int:
         """Numéro de l'icône standard."""
         return int(self._element.findtext("IconID", "0"))
+
+    def update(self, **fields: Unpack[GroupUpdate]) -> None:
+        """Modifie le nom ou les notes.
+
+        Args:
+            **fields: champs à écrire (`GroupUpdate`).
+
+        Raises:
+            TypeError: champ inconnu.
+        """
+        _check_fields(fields, GroupUpdate.__annotations__)
+        for attr, value in fields.items():
+            _child(self._element, _GROUP_KEYS[attr]).text = str(value)
+        self._stamp("LastModificationTime")
+
+    def add_entry(self, title: str, **fields: Unpack[EntryFields]) -> Entry:
+        """Ajoute une entrée.
+
+        Args:
+            title: titre.
+            **fields: autres champs (`EntryFields`).
+
+        Returns:
+            L'entrée créée.
+
+        Raises:
+            TypeError: champ inconnu.
+        """
+        auto = ET.Element("AutoType")
+        auto.extend(
+            [
+                _text_element("Enabled", "True"),
+                _text_element("DataTransferObfuscation", "0"),
+            ]
+        )
+        element = ET.SubElement(self._element, "Entry")
+        element.extend(
+            [
+                _text_element("UUID", base64.b64encode(uuid4().bytes).decode()),
+                _text_element("IconID", "0"),
+                _new_times(),
+                auto,
+                ET.Element("History"),
+            ]
+        )
+        entry = Entry(self._root, element)
+        entry.update(title=title, **fields)
+        return entry
+
+    def add_group(self, name: str, **fields: Unpack[GroupFields]) -> Self:
+        """Ajoute un sous-groupe.
+
+        Args:
+            name: nom.
+            **fields: autres champs (`GroupFields`).
+
+        Returns:
+            Le groupe créé.
+
+        Raises:
+            TypeError: champ inconnu.
+        """
+        element = new_group_element(name)
+        self._element.append(element)
+        group = type(self)(self._root, element)
+        group.update(**fields)
+        return group
 
     @property
     def entries(self) -> list[Entry]:
