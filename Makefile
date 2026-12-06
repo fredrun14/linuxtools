@@ -53,8 +53,7 @@ uninstall:
 test:
 	uv run pytest tests/unit/ -m "not integration"
 
-test-unit:
-	uv run pytest tests/unit/ -m "not integration"
+test-unit: test
 
 test-integration:
 	uv run pytest tests/integration/ -m integration --no-cov
