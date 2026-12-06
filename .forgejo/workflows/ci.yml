@@ -30,7 +30,7 @@ jobs:
         with:
           # Version explicite : évite l'appel à l'API GitHub (« latest »),
           # limité en anonyme sur le runner (HTTP 403 rate limit).
-          version: '0.12.24'
+          version: '0.13.10'
           python-version: '3.12'
           enable-cache: true
 
@@ -71,7 +71,7 @@ jobs:
         with:
           # Version explicite : évite l'appel à l'API GitHub (« latest »),
           # limité en anonyme sur le runner (HTTP 403 rate limit).
-          version: '0.12.24'
+          version: '0.13.10'
           python-version: ${{ matrix.python-version }}
           enable-cache: true
 
@@ -107,7 +107,7 @@ jobs:
         with:
           # Version explicite : évite l'appel à l'API GitHub (« latest »),
           # limité en anonyme sur le runner (HTTP 403 rate limit).
-          version: '0.12.24'
+          version: '0.13.10'
           python-version: '3.12'
           enable-cache: true
 
@@ -136,7 +136,7 @@ jobs:
         with:
           # Version explicite : évite l'appel à l'API GitHub (« latest »),
           # limité en anonyme sur le runner (HTTP 403 rate limit).
-          version: '0.12.24'
+          version: '0.13.10'
           python-version: '3.12'
           enable-cache: true
 
