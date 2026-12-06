@@ -1,6 +1,7 @@
 """Corbeille : `trash()` et `Database.empty_recycle_bin()`."""
 
 import base64
+import xml.etree.ElementTree as ET
 from uuid import UUID
 
 import pytest
@@ -74,6 +75,32 @@ def test_trash_de_la_corbeille_leve() -> None:
 
     with pytest.raises(ValueError, match="corbeille"):
         corbeille.trash()
+
+
+def test_trash_d_un_noeud_deja_a_la_corbeille_leve_sans_rien_deplacer() -> None:
+    base, corbeille, _ = _base_avec_corbeille()
+    sous = corbeille.add_group("sous")
+    profonde = sous.add_entry("profonde")
+    jetee = corbeille.entries[0]
+    avant = ET.tostring(base._kdbx.tree)
+
+    for noeud in (jetee, sous, profonde):
+        with pytest.raises(ValueError, match="déjà dans la corbeille"):
+            noeud.trash()
+
+    assert ET.tostring(base._kdbx.tree) == avant
+
+
+def test_trash_d_un_groupe_contenant_la_corbeille_leve_sans_rien_deplacer() -> None:
+    base, corbeille, _ = _base_avec_corbeille()
+    englobant = base.root.add_group("englobant")
+    corbeille.move_to(englobant)
+    avant = ET.tostring(base._kdbx.tree)
+
+    with pytest.raises(ValueError, match="déplacement impossible"):
+        englobant.trash()
+
+    assert ET.tostring(base._kdbx.tree) == avant
 
 
 def test_trash_racine_ou_version_d_historique_leve_sans_creer_la_corbeille() -> None:

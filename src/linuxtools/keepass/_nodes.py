@@ -34,6 +34,7 @@ _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
 _MAX_ICON = 68
 _ROOT_REMOVAL = "le groupe racine ne peut pas être retiré"
+_MOVE_REFUSED = "déplacement impossible : groupe cible étranger ou dans le nœud"
 
 
 class EntryFields(TypedDict, total=False):
@@ -129,6 +130,11 @@ def _subgroups(
             yield child
             if deep:
                 yield from _subgroups(child, skip, deep=deep)
+
+
+def _contains(outer: ET.Element, inner: ET.Element) -> bool:
+    """`inner` est `outer` ou l'un de ses descendants."""
+    return any(e is inner for e in outer.iter())
 
 
 def _now() -> datetime:
@@ -300,9 +306,14 @@ def find_recycle_bin(root: ET.Element) -> "Group | None":
     Returns:
         Le groupe, ou `None` s'il n'existe pas.
     """
-    uuid = root.findtext("Meta/RecycleBinUUID")
-    found = next((g for g in root.iter("Group") if g.findtext("UUID") == uuid), None)
+    found = _recycle_bin_element(root)
     return None if found is None else Group(root, found)
+
+
+def _recycle_bin_element(root: ET.Element) -> ET.Element | None:
+    """Élément du groupe désigné par `Meta/RecycleBinUUID`, s'il existe."""
+    uuid = root.findtext("Meta/RecycleBinUUID")
+    return next((g for g in root.iter("Group") if g.findtext("UUID") == uuid), None)
 
 
 def write_meta(root: ET.Element, tag: str, text: str, changed: str) -> None:
@@ -456,25 +467,18 @@ class _Node:
             msg = "version d'historique en lecture seule"
             raise ValueError(msg)
 
-    def _require_removable(self) -> None:
-        """Refuse une version de l'historique et le groupe racine.
+    def _removable_parent(self) -> ET.Element:
+        """Élément parent d'un nœud retirable (seul contrôle de la racine).
 
         Raises:
-            ValueError: version de l'historique, ou groupe racine.
+            ValueError: version de l'historique, nœud détaché, ou groupe racine.
         """
-        self._require_live()
-        if self.parent is None:
-            msg = _ROOT_REMOVAL
-            raise ValueError(msg)
-
-    def _detach(self) -> None:
-        """Retire le nœud de son parent (mêmes erreurs que `_require_removable`)."""
         self._require_live()
         parent = self._parent_element()
         if parent.tag != "Group":
             msg = _ROOT_REMOVAL
             raise ValueError(msg)
-        parent.remove(self._element)
+        return parent
 
     def move_to(self, group: "Group") -> None:
         """Déplace le nœud dans `group`.
@@ -490,10 +494,13 @@ class _Node:
             (g for g in self._root.iter("Group") if Group(self._root, g) == group),
             None,
         )
-        if target is None or any(e is target for e in self._element.iter()):
-            msg = "déplacement impossible : groupe cible étranger ou dans le nœud"
-            raise ValueError(msg)
-        self._detach()
+        if target is None or _contains(self._element, target):
+            raise ValueError(_MOVE_REFUSED)
+        self._relocate(self._removable_parent(), target)
+
+    def _relocate(self, parent: ET.Element, target: ET.Element) -> None:
+        """Passe le nœud de `parent` à `target` (déjà contrôlés) et date le geste."""
+        parent.remove(self._element)
         target.append(self._element)
         self._stamp("LocationChanged")
 
@@ -501,20 +508,25 @@ class _Node:
         """Déplace le nœud dans la corbeille, créée si elle n'existe pas encore.
 
         Raises:
-            ValueError: corbeille désactivée, nœud égal à la corbeille, groupe
+            ValueError: corbeille désactivée, nœud déjà dans la corbeille (ou
+                la corbeille elle-même), nœud contenant la corbeille, groupe
                 racine, ou version de l'historique.
         """
-        self._require_removable()
+        parent = self._removable_parent()
         if self._root.findtext("Meta/RecycleBinEnabled", "True") != "True":
             msg = "corbeille désactivée"
             raise ValueError(msg)
-        corbeille = find_recycle_bin(self._root) or self._create_recycle_bin()
-        if self == corbeille:
-            msg = "la corbeille ne peut pas être mise à la corbeille"
+        corbeille = _recycle_bin_element(self._root)
+        if corbeille is None:
+            corbeille = self._create_recycle_bin()
+        if _contains(corbeille, self._element):
+            msg = "déjà dans la corbeille"
             raise ValueError(msg)
-        self.move_to(corbeille)
+        if _contains(self._element, corbeille):
+            raise ValueError(_MOVE_REFUSED)
+        self._relocate(parent, corbeille)
 
-    def _create_recycle_bin(self) -> "Group":
+    def _create_recycle_bin(self) -> ET.Element:
         """Crée le groupe « Corbeille » sous la racine et le désigne dans `Meta`."""
         element = new_group_element("Corbeille")
         for tag, value in (
@@ -527,7 +539,7 @@ class _Node:
         meta = _child(self._root, "Meta")
         _child(meta, "RecycleBinUUID").text = element.findtext("UUID")
         _child(meta, "RecycleBinChanged").text = _ticks(_now())
-        return Group(self._root, element)
+        return element
 
     def delete(self) -> None:
         """Supprime définitivement le nœud et ses descendants.
@@ -537,7 +549,7 @@ class _Node:
         Raises:
             ValueError: groupe racine.
         """
-        self._detach()
+        self._removable_parent().remove(self._element)
         deleted = _child(_child(self._root, "Root"), "DeletedObjects")
         when = _ticks(_now())
         for element in _walk(self._element):
