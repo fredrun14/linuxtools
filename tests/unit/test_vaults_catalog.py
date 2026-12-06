@@ -4,7 +4,6 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -775,17 +774,16 @@ def test_domaines_leve_si_la_source_conventions_contient_un_octet_nul(
         VaultCatalog.load().domaines("pro")
 
 
-_T = TypeVar("_T")
 _LIMITE_S = 5.0
 
 
-def _avec_limite(appel: Callable[[], _T]) -> _T:
+def _avec_limite[T](appel: Callable[[], T]) -> T:
     """Exécute ``appel`` dans un thread ; échoue s'il dépasse la limite.
 
     Un FIFO lu sans précaution fige le processus : le test doit échouer au
     lieu de bloquer la CI.
     """
-    sortie: list[_T] = []
+    sortie: list[T] = []
     erreurs: list[BaseException] = []
 
     def cible() -> None:
