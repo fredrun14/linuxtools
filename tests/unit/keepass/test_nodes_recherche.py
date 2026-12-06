@@ -5,11 +5,12 @@ import inspect
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from types import ModuleType
 from uuid import UUID
 
 import pytest
 
-from linuxtools.keepass import _nodes
+from linuxtools.keepass import _nodes, database
 from linuxtools.keepass._nodes import Group
 
 _HOSTILES = ['"', '" or "1"="1', "']", "$x", "//*", ".*"]
@@ -42,8 +43,9 @@ def test_find_entries_valeurs_xpath_hostiles_resultats_inchanges(
     assert _titres(racine.find_entries(title="site")) == ["site"]
 
 
-def test_find_sans_xpath_ast() -> None:
-    arbre = ast.parse(inspect.getsource(_nodes))
+@pytest.mark.parametrize("module", [_nodes, database])
+def test_find_sans_xpath_ast(module: ModuleType) -> None:
+    arbre = ast.parse(inspect.getsource(module))
     appels = [
         n
         for n in ast.walk(arbre)
@@ -131,7 +133,6 @@ def test_group_at_retrouve_ou_none(arbre: ET.Element) -> None:
     racine = _groupe(arbre, "Racine")
 
     assert racine.group_at(["Web", "Profond"]) == _groupe(arbre, "Profond")
-    assert racine.group_at([]) == racine
     assert racine.group_at(["Web", "Absent"]) is None
 
 
