@@ -24,6 +24,34 @@ def test_import_sans_extra_message_installation(
     assert info.value.name == "Cryptodome"
 
 
+@pytest.mark.parametrize("absent", ["argon2", "Cryptodome"])
+def test_import_garde_dependance_externe_absente(
+    monkeypatch: pytest.MonkeyPatch, absent: str
+) -> None:
+    monkeypatch.setitem(sys.modules, absent, None)
+    monkeypatch.delitem(sys.modules, "linuxtools.keepass", raising=False)
+
+    with pytest.raises(ModuleNotFoundError, match="pip install"):
+        importlib.import_module("linuxtools.keepass")
+
+
+def test_import_module_interne_absent_pas_masque_par_la_garde(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Un import interne en échec garde son erreur : pas de message d'installation."""
+    # Arrange : le module interne est introuvable, les dépendances sont présentes
+    monkeypatch.setitem(sys.modules, "linuxtools.keepass.database", None)
+    monkeypatch.delitem(sys.modules, "linuxtools.keepass", raising=False)
+
+    # Act
+    with pytest.raises(ModuleNotFoundError) as info:
+        importlib.import_module("linuxtools.keepass")
+
+    # Assert
+    assert "pip install" not in str(info.value)
+    assert info.value.name == "linuxtools.keepass.database"
+
+
 def test_import_linuxtools_sans_extra() -> None:
     """`import linuxtools` ne charge pas keepass : seul `linuxtools.keepass` échoue."""
     # Arrange : sous-processus où Cryptodome est introuvable
