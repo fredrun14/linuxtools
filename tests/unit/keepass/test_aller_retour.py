@@ -4,8 +4,10 @@ La base de départ est la fixture KeePassXC riche : groupe `Web`, entrées `site
 (4 versions d'historique, pièce jointe, `{REF}`) et `autre`.
 """
 
+from base64 import b64decode
 from collections.abc import Callable
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -219,6 +221,20 @@ def test_aller_retour_conserve_les_pieces_jointes_octet_pour_octet(
     assert relue._kdbx.binaries == [b"\x01contenu pj\n", gros]
     pieces = _entree(relue, "site")._element.findall("Binary")
     assert [p.findtext("Key") for p in pieces] == ["pj.txt"]
+
+
+def test_aller_retour_conserve_les_deletedobjects(riche: Database, cle: bytes) -> None:
+    supprimee, videe = _entree(riche, "autre"), _entree(riche, "site")
+    uuids = {supprimee.uuid, videe.uuid}
+    supprimee.delete()
+    videe.trash()
+    riche.empty_recycle_bin()
+
+    relue = Database.from_bytes(riche.to_bytes(), keyfile=cle)
+
+    noeuds = relue._kdbx.tree.iterfind("Root/DeletedObjects/DeletedObject/UUID")
+    notes = {UUID(bytes=b64decode(n.text or "")) for n in noeuds}
+    assert uuids <= notes
 
 
 @pytest.mark.slow
