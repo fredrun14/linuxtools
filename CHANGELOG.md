@@ -39,6 +39,9 @@
   modifiables, avec leurs dates `…Changed` ; `cipher` et `kdf` en lecture seule (T18).
 - test(keepass): aller-retour par fonction (écrire, `to_bytes`, `from_bytes`, relire)
   sur la fixture KeePassXC riche, pièces jointes conservées octet pour octet (T19, A-09).
+- test(keepass): test d'acceptation A-11 sur copies de bases réelles
+  (`tests/integration/test_keepass_acceptation.py`, T20) : **à lancer à la main par
+  l'utilisateur avant le tag**, jamais par `make test` ni la CI ; non exécuté à ce jour.
 
 ### Sécurité
 
@@ -52,6 +55,12 @@
   lue et honorée ; fichier-clé XML avec DOCTYPE haché tel quel (F01 à F04).
 
 ### Corrigé
+
+- fix(keepass): icône booléenne et booléens non `bool` refusés (`TypeError`) à
+  l'écriture (F36, F37) ; `HistoryMaxItems` validé avant toute écriture, `update()` sans
+  champ sans effet (ni version ni date), tag bordé d'espaces refusé (F41 à F43) ;
+  `trash()` d'un nœud déjà dans la corbeille ou contenant la corbeille : `ValueError`
+  (F44, F45).
 
 - fix(devtools): `bump-consumers` expose le venv du bumper en `.venv` dans le worktree
   temporaire ; un hook `pre-commit` qui lit `.venv/bin/ruff` (via `make lint`) ne

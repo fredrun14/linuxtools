@@ -3546,7 +3546,12 @@ API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `
 `UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
 (sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
 collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
+`trash()` d'un nœud déjà dans la corbeille lève `ValueError`, comme un tag bordé d'espaces
+ou un booléen mal typé (icône, `AutoType.enabled`, `recycle_bin_enabled`).
 Interopérabilité vérifiée avec `keepassxc-cli` (`tests/integration/`).
+Acceptation A-11 (relecture et réécriture sans perte de **copies** de vos bases réelles) :
+`tests/integration/test_keepass_acceptation.py`, **à lancer à la main** avant publication
+(mode d'emploi en tête du fichier) ; elle n'a pas encore été exécutée.
 
 **Limites** :
 
