@@ -6,11 +6,13 @@ seul. Elle ne garde que la clé composite, pas le mot de passe.
 """
 
 import os
+import re
 import stat
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Self, TypedDict, Unpack
+from uuid import UUID
 
 from linuxtools.keepass._crypto import Cipher, KdfSettings
 from linuxtools.keepass._kdbx import (
@@ -33,6 +35,17 @@ from linuxtools.logging.console_logger import ConsoleLogger
 
 _NEW_FILE_MODE = 0o600
 _NO_PATH = "<mémoire>"
+_REF = re.compile(r"\{REF:([TUPANI])@([TUPANI]):([^}]*)\}")
+# Code de champ d'une référence -> attribut de `Entry`
+_REF_FIELDS = {
+    "T": "title",
+    "U": "username",
+    "P": "password",
+    "A": "url",
+    "N": "notes",
+    "I": "uuid",
+}
+_MAX_REF_DEPTH = 10
 _NEW_META = """<KeePassFile><Meta>
 <Generator>linuxtools</Generator><DatabaseName/>
 <DatabaseDescription/>
@@ -281,6 +294,48 @@ class Database:
             node.delete()
         self._logger.log_info(f"Corbeille vidée : {len(nodes)} élément(s)")
         return len(nodes)
+
+    def deref(self, text: str) -> str:
+        """Résout les références `{REF:<voulu>@<cherché>:<texte>}` d'un texte.
+
+        Les codes de champ sont `T` (titre), `U` (utilisateur), `P` (mot de
+        passe), `A` (adresse), `N` (notes) et `I` (UUID, hexadécimal sans
+        tiret). La recherche est exacte, depuis la racine, et retient la
+        première entrée trouvée. Une référence non résolue (entrée absente,
+        code inconnu, UUID invalide) reste telle quelle ; les références
+        imbriquées sont suivies sur dix niveaux au plus.
+
+        Args:
+            text: texte à résoudre.
+
+        Returns:
+            Le texte, références résolues.
+        """
+        return self._deref(text, _MAX_REF_DEPTH)
+
+    def _deref(self, text: str, depth: int) -> str:
+        """Résout `text` sur `depth` niveaux d'imbrication restants."""
+        if depth == 0:
+            return text
+        return _REF.sub(lambda ref: self._resolved(ref, depth), text)
+
+    def _resolved(self, ref: re.Match[str], depth: int) -> str:
+        """Valeur d'une référence, ou la référence elle-même si non résolue."""
+        wanted, searched, value = ref.groups()
+        try:
+            sought: str | UUID = UUID(value) if searched == "I" else value
+        except ValueError:
+            return ref[0]
+        attr = _REF_FIELDS[searched]
+        entry = next(
+            (e for e in self._root.find_entries() if getattr(e, attr) == sought), None
+        )
+        if entry is None:
+            return ref[0]
+        result: str | UUID = getattr(entry, _REF_FIELDS[wanted])
+        if isinstance(result, UUID):
+            return result.hex.upper()
+        return self._deref(result, depth - 1)
 
     @property
     def cipher(self) -> Cipher:
