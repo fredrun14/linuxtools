@@ -161,3 +161,10 @@ def test_move_to_n_ajoute_pas_de_version(arbre: ET.Element) -> None:
     entree.move_to(_groupes(arbre)[0])
 
     assert entree.history == []
+
+
+def test_vue_historique_hors_du_parcours_parent_leve(arbre: ET.Element) -> None:
+    version = _entree(arbre, "site").history[0]
+
+    with pytest.raises(ValueError, match="détaché"):
+        version.parent  # noqa: B018 - l'accès lève

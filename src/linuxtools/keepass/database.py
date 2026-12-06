@@ -24,6 +24,7 @@ from linuxtools.keepass._nodes import (
     Group,
     check_fields,
     checked_text,
+    find_recycle_bin,
     new_group_element,
 )
 from linuxtools.keepass.exceptions import CorruptedDatabaseError, KeePassError
@@ -265,15 +266,21 @@ class Database:
     @property
     def recycle_bin(self) -> Group | None:
         """Groupe corbeille, `None` s'il n'existe pas encore."""
-        uuid = self._kdbx.tree.findtext("Meta/RecycleBinUUID")
-        return next(
-            (
-                Group(self._kdbx.tree, g)
-                for g in self._kdbx.tree.iter("Group")
-                if g.findtext("UUID") == uuid
-            ),
-            None,
-        )
+        return find_recycle_bin(self._kdbx.tree)
+
+    def empty_recycle_bin(self) -> int:
+        """Supprime définitivement le contenu de la corbeille (elle-même reste).
+
+        Returns:
+            Nombre d'éléments directs supprimés (entrées et sous-groupes) ;
+            leurs descendants le sont aussi, sans être comptés.
+        """
+        corbeille = self.recycle_bin
+        nodes = [] if corbeille is None else [*corbeille.entries, *corbeille.subgroups]
+        for node in nodes:
+            node.delete()
+        self._logger.log_info(f"Corbeille vidée : {len(nodes)} élément(s)")
+        return len(nodes)
 
     @property
     def cipher(self) -> Cipher:

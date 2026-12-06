@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from typing import Any, Self, TypedDict, Unpack, cast
 from uuid import UUID, uuid4
 
@@ -31,6 +32,7 @@ _NOT_XML_CHAR = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010fff
 _EPOCH = datetime(1, 1, 1, tzinfo=UTC)
 _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
+_ROOT_REMOVAL = "le groupe racine ne peut pas être retiré"
 
 
 class EntryFields(TypedDict, total=False):
@@ -202,6 +204,20 @@ def _refuse_str(value: object, name: str) -> None:
         raise TypeError(msg)
 
 
+def find_recycle_bin(root: ET.Element) -> "Group | None":
+    """Groupe désigné par `Meta/RecycleBinUUID`.
+
+    Args:
+        root: élément racine du document (`KeePassFile`).
+
+    Returns:
+        Le groupe, ou `None` s'il n'existe pas.
+    """
+    uuid = root.findtext("Meta/RecycleBinUUID")
+    found = next((g for g in root.iter("Group") if g.findtext("UUID") == uuid), None)
+    return None if found is None else Group(root, found)
+
+
 def _walk(element: ET.Element) -> Iterator[ET.Element]:
     """L'élément puis tous ses `Group` et `Entry` descendants (hors historique)."""
     yield element
@@ -305,7 +321,11 @@ class _Node:
         Raises:
             ValueError: nœud détaché du document (après `delete`).
         """
-        parent = next((p for p in self._root.iter() if self._element in list(p)), None)
+        # Seuls les groupes (et `Root`) contiennent des nœuds : ni champs ni historique
+        containers = chain(self._root.iter("Group"), self._root.iter("Root"))
+        parent = next(
+            (p for p in containers if any(c is self._element for c in p)), None
+        )
         if parent is None:
             msg = "nœud détaché du document"
             raise ValueError(msg)
@@ -325,17 +345,25 @@ class _Node:
             msg = "version d'historique en lecture seule"
             raise ValueError(msg)
 
-    def _detach(self) -> None:
-        """Retire le nœud de son parent.
+    def _require_removable(self) -> None:
+        """Refuse une version de l'historique et le groupe racine.
 
         Raises:
-            ValueError: groupe racine, ou version de l'historique.
+            ValueError: version de l'historique, ou groupe racine.
         """
         self._require_live()
         if self.parent is None:
-            msg = "le groupe racine ne peut pas être retiré"
+            msg = _ROOT_REMOVAL
             raise ValueError(msg)
-        self._parent_element().remove(self._element)
+
+    def _detach(self) -> None:
+        """Retire le nœud de son parent (mêmes erreurs que `_require_removable`)."""
+        self._require_live()
+        parent = self._parent_element()
+        if parent.tag != "Group":
+            msg = _ROOT_REMOVAL
+            raise ValueError(msg)
+        parent.remove(self._element)
 
     def move_to(self, group: "Group") -> None:
         """Déplace le nœud dans `group`.
@@ -357,6 +385,38 @@ class _Node:
         self._detach()
         target.append(self._element)
         self._stamp("LocationChanged")
+
+    def trash(self) -> None:
+        """Déplace le nœud dans la corbeille, créée si elle n'existe pas encore.
+
+        Raises:
+            ValueError: corbeille désactivée, nœud égal à la corbeille, groupe
+                racine, ou version de l'historique.
+        """
+        self._require_removable()
+        if self._root.findtext("Meta/RecycleBinEnabled", "True") != "True":
+            msg = "corbeille désactivée"
+            raise ValueError(msg)
+        corbeille = find_recycle_bin(self._root) or self._create_recycle_bin()
+        if self == corbeille:
+            msg = "la corbeille ne peut pas être mise à la corbeille"
+            raise ValueError(msg)
+        self.move_to(corbeille)
+
+    def _create_recycle_bin(self) -> "Group":
+        """Crée le groupe « Corbeille » sous la racine et le désigne dans `Meta`."""
+        element = new_group_element("Corbeille")
+        for tag, value in (
+            ("IconID", "43"),
+            ("EnableAutoType", "False"),
+            ("EnableSearching", "False"),
+        ):
+            _child(element, tag).text = value
+        self._root.findall("Root/Group")[0].append(element)
+        meta = _child(self._root, "Meta")
+        _child(meta, "RecycleBinUUID").text = element.findtext("UUID")
+        _child(meta, "RecycleBinChanged").text = _ticks(_now())
+        return Group(self._root, element)
 
     def delete(self) -> None:
         """Supprime définitivement le nœud et ses descendants.
@@ -517,8 +577,8 @@ class Entry(_Node):
     def history(self) -> list["Entry"]:
         """Versions antérieures, de la plus ancienne à la plus récente.
 
-        Ce sont des vues en lecture seule ; `parent` et `path` n'y ont pas de
-        sens.
+        Ce sont des vues en lecture seule, hors du parcours du document : `parent`
+        et `path` y lèvent `ValueError`.
         """
         return [
             Entry(self._root, e, archived=True)
