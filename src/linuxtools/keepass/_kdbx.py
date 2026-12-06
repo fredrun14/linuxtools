@@ -1,8 +1,12 @@
 """Codec KDBX 4 : XML sûr, clé composite, lecture et écriture."""
 
+import base64
+import hashlib
 import xml.etree.ElementTree as ET
 
-from linuxtools.keepass.exceptions import CorruptedDatabaseError
+from linuxtools.keepass.exceptions import CorruptedDatabaseError, CredentialsError
+
+_KEY_SIZE = 32
 
 
 class _RefusingTarget(ET.TreeBuilder):
@@ -36,3 +40,62 @@ def parse_xml(data: bytes) -> ET.Element:
     parser.feed(data)
     root: ET.Element = parser.close()
     return root
+
+
+def _xml_keyfile_key(keyfile: bytes) -> bytes | None:
+    """Extrait la clé d'un fichier-clé XML 1.0 ou 2.0, `None` si ce n'en est pas un.
+
+    Raises:
+        CredentialsError: le hachage de contrôle d'un fichier-clé 2.0 est faux.
+    """
+    try:
+        root = parse_xml(keyfile)
+    except ET.ParseError:
+        return None  # XML mal formé : fichier quelconque, haché tel quel
+    data = root.find("Key/Data")
+    version = root.findtext("Meta/Version", default="")
+    if root.tag != "KeyFile" or data is None or not data.text:
+        return None
+    if version.startswith("2"):
+        key = bytes.fromhex("".join(data.text.split()))
+        if hashlib.sha256(key).digest()[:4].hex() != data.get("Hash", "").lower():
+            raise CredentialsError("fichier-clé invalide : contrôle d'intégrité faux")
+        return key
+    return base64.b64decode(data.text)
+
+
+def _keyfile_key(keyfile: bytes) -> bytes:
+    """Extrait la clé de 32 octets d'un fichier-clé."""
+    if (key := _xml_keyfile_key(keyfile)) is not None:
+        return key
+    if len(keyfile) == _KEY_SIZE:
+        return keyfile
+    if len(keyfile) == 2 * _KEY_SIZE:
+        try:
+            return bytes.fromhex(keyfile.decode("ascii"))
+        except ValueError:
+            pass  # pas de l'hexadécimal : traité comme un fichier quelconque
+    return hashlib.sha256(keyfile).digest()
+
+
+def composite_key(*, password: str | None, keyfile: bytes | None) -> bytes:
+    """Calcule la clé composite à partir du mot de passe et/ou du fichier-clé.
+
+    Args:
+        password: mot de passe, ou `None`.
+        keyfile: contenu du fichier-clé, ou `None`.
+
+    Returns:
+        La clé composite de 32 octets.
+
+    Raises:
+        ValueError: ni mot de passe ni fichier-clé.
+    """
+    if password is None and keyfile is None:
+        raise ValueError("au moins un identifiant est requis")
+    parts: list[bytes] = []
+    if password is not None:
+        parts.append(hashlib.sha256(password.encode()).digest())
+    if keyfile is not None:
+        parts.append(_keyfile_key(keyfile))
+    return hashlib.sha256(b"".join(parts)).digest()
