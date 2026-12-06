@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 _RACINE = Path(__file__).resolve().parents[2]
 _MAKE = shutil.which("make")
@@ -185,6 +186,15 @@ def test_ci_et_hook_appellent_make_lint(fichier: str) -> None:
     assert "make lint" in code
     # pas de copie du gate qui dériverait du Makefile
     assert "ruff format" not in code.lower()
+
+
+def test_ci_est_un_yaml_valide_avec_ses_jobs() -> None:
+    # un nom d'étape avec « : » non quoté rendait ci.yml illisible (R-00)
+    texte = (_RACINE / ".forgejo/workflows/ci.yml").read_text(encoding="utf-8")
+
+    jobs = yaml.safe_load(texte)["jobs"]
+
+    assert {"lint", "test"} <= set(jobs)
 
 
 _MESSAGE_CODE_1 = "check-conformity : écarts ou règles non évaluées (code 1)"

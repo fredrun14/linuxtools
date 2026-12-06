@@ -70,7 +70,7 @@
 - build(deps): outillage de la base commune : ruff 0.17.1, mypy 2.3.1, `setup-uv`
   0.13.10 ; `noqa: PLR0917` motivé sur 3 signatures (T3, T4, T5).
 - refactor(devtools): `Makefile` source unique des commandes : `PATHS`, cible `format`,
-  `format-check` absorbée par `lint` (ruff, format, bandit, mypy) ; hook et CI appellent
+  `format-check` absorbée par `lint` (ruff, format, bandit, mypy), `test-unit` alias de `test`, `ci.yml` validé par un test YAML ; hook et CI appellent
   `make lint` et `make test` (T1). Concaténations implicites parenthésées (T2).
 
 ### Corrigé
