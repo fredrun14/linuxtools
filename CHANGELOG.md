@@ -32,7 +32,9 @@
 - feat(keepass): `Database.deref(texte)` résout les références
   `{REF:<T|U|P|A|N|I>@<T|U|P|A|N|I>:<texte>}` (recherche exacte depuis la racine,
   première entrée trouvée, imbrication bornée à 10 niveaux ; référence non résolue
-  laissée telle quelle) (T17).
+  laissée telle quelle) (T17) ; recherche corbeille comprise (F39) ; au plus 1000
+  résolutions par appel et sortie d'au plus 1 Mio, au-delà la référence en cours est
+  laissée telle quelle (F38).
 - feat(keepass): `Database.name`, `description` et `recycle_bin_enabled`
   modifiables, avec leurs dates `…Changed` ; `cipher` et `kdf` en lecture seule (T18).
 - test(keepass): aller-retour par fonction (écrire, `to_bytes`, `from_bytes`, relire)

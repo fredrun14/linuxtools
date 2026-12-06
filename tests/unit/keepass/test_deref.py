@@ -90,11 +90,40 @@ def test_deref_cycle_borne_termine(base: Database) -> None:
 
     resultat = base.deref("{REF:P@T:A}")
 
-    # Profondeur épuisée : la dernière référence est rendue telle quelle
-    assert resultat in {"{REF:P@T:A}", "{REF:P@T:B}"}
+    # Dix niveaux alternent A, B ; le dixième laisse la référence à A, telle quelle
+    assert resultat == "{REF:P@T:A}"
 
 
 def test_deref_auto_reference_termine(base: Database) -> None:
     base.root.add_entry("Soi", password="{REF:P@T:Soi}")
 
     assert base.deref("{REF:P@T:Soi}") == "{REF:P@T:Soi}"
+
+
+def test_deref_cherche_aussi_dans_la_corbeille(base: Database) -> None:
+    base.root.find_entries(title="Cible")[0].trash()
+
+    assert base.deref("{REF:P@T:Cible}") == "s3cret"
+
+
+def test_deref_fan_out_borne_le_nombre_de_resolutions(base: Database) -> None:
+    # 4 niveaux, chacun cite dix fois le suivant : 10 000 « x » sans borne
+    base.root.add_entry("L", password="x")
+    suivant = "L"
+    for niveau in range(3, -1, -1):
+        base.root.add_entry(f"N{niveau}", password=f"{{REF:P@T:{suivant}}}" * 10)
+        suivant = f"N{niveau}"
+
+    resultat = base.deref("{REF:P@T:N0}")
+
+    assert 0 < resultat.count("x") <= 1000
+    assert "{REF:P@T:" in resultat  # le reste est laissé tel quel
+
+
+def test_deref_sortie_bornee_a_1_mio(base: Database) -> None:
+    base.root.add_entry("Gros", password="y" * 600_000)
+
+    resultat = base.deref("{REF:P@T:Gros}{REF:P@T:Gros}")
+
+    # La seconde résolution dépasserait 1 Mio : elle reste telle quelle
+    assert resultat == "y" * 600_000 + "{REF:P@T:Gros}"

@@ -10,6 +10,7 @@ import re
 import stat
 import tempfile
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Self, TypedDict, Unpack
 from uuid import UUID
@@ -48,6 +49,8 @@ _REF_FIELDS = {
     "I": "uuid",
 }
 _MAX_REF_DEPTH = 10
+_MAX_REFS = 1000
+_MAX_OUTPUT = 1024 * 1024
 _NEW_META = """<KeePassFile><Meta>
 <Generator>linuxtools</Generator><DatabaseName/>
 <DatabaseDescription/>
@@ -58,6 +61,14 @@ _NEW_META = """<KeePassFile><Meta>
 <RecycleBinUUID>AAAAAAAAAAAAAAAAAAAAAA==</RecycleBinUUID>
 <HistoryMaxItems>10</HistoryMaxItems><HistoryMaxSize>6291456</HistoryMaxSize>
 </Meta></KeePassFile>"""
+
+
+@dataclass
+class _Budget:
+    """Travail restant d'un appel à `deref` : résolutions et caractères."""
+
+    refs: int
+    chars: int
 
 
 class CreateOptions(TypedDict, total=False):
@@ -302,10 +313,14 @@ class Database:
 
         Les codes de champ sont `T` (titre), `U` (utilisateur), `P` (mot de
         passe), `A` (adresse), `N` (notes) et `I` (UUID, hexadécimal sans
-        tiret). La recherche est exacte, depuis la racine, et retient la
-        première entrée trouvée. Une référence non résolue (entrée absente,
-        code inconnu, UUID invalide) reste telle quelle ; les références
-        imbriquées sont suivies sur dix niveaux au plus.
+        tiret). La recherche est exacte, depuis la racine, corbeille comprise
+        (comme KeePassXC), et retient la première entrée trouvée. Une référence
+        non résolue (entrée absente, code inconnu, UUID invalide) reste telle
+        quelle ; les références imbriquées sont suivies sur dix niveaux au plus.
+
+        Le travail est borné : au plus 1000 résolutions par appel et une sortie
+        d'au plus 1 Mio (un texte d'entrée déjà plus long n'est pas résolu).
+        Au-delà, la référence en cours est laissée telle quelle.
 
         Args:
             text: texte à résoudre.
@@ -313,31 +328,42 @@ class Database:
         Returns:
             Le texte, références résolues.
         """
-        return self._deref(text, _MAX_REF_DEPTH)
+        budget = _Budget(_MAX_REFS, max(_MAX_OUTPUT - len(text), 0))
+        return self._deref(text, _MAX_REF_DEPTH, budget)
 
-    def _deref(self, text: str, depth: int) -> str:
+    def _deref(self, text: str, depth: int, budget: _Budget) -> str:
         """Résout `text` sur `depth` niveaux d'imbrication restants."""
         if depth == 0:
             return text
-        return _REF.sub(lambda ref: self._resolved(ref, depth), text)
+        return _REF.sub(lambda ref: self._resolved(ref, depth, budget), text)
 
-    def _resolved(self, ref: re.Match[str], depth: int) -> str:
+    def _resolved(self, ref: re.Match[str], depth: int, budget: _Budget) -> str:
         """Valeur d'une référence, ou la référence elle-même si non résolue."""
+        if budget.refs == 0:
+            return ref[0]
+        budget.refs -= 1
         wanted, searched, value = ref.groups()
         try:
             sought: str | UUID = UUID(value) if searched == "I" else value
         except ValueError:
             return ref[0]
         attr = _REF_FIELDS[searched]
-        entry = next(
-            (e for e in self._root.find_entries() if getattr(e, attr) == sought), None
-        )
+        corbeille = self.recycle_bin
+        entries = [
+            *self._root.find_entries(),
+            *([] if corbeille is None else corbeille.find_entries()),
+        ]
+        entry = next((e for e in entries if getattr(e, attr) == sought), None)
         if entry is None:
             return ref[0]
         result: str | UUID = getattr(entry, _REF_FIELDS[wanted])
+        found = result.hex.upper() if isinstance(result, UUID) else result
+        if len(found) > budget.chars:
+            return ref[0]
+        budget.chars -= len(found)
         if isinstance(result, UUID):
-            return result.hex.upper()
-        return self._deref(result, depth - 1)
+            return found
+        return self._deref(found, depth - 1, budget)
 
     @property
     def name(self) -> str:

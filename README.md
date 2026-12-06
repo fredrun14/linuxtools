@@ -3552,7 +3552,9 @@ Interopérabilité vérifiée avec `keepassxc-cli` (`tests/integration/`).
 
 - KDBX 4 seulement.
 - `save()` ne conserve pas le propriétaire ni le groupe du fichier remplacé.
-- `deref` ne cherche pas dans la corbeille ; une référence non résolue reste telle quelle.
+- `deref` cherche aussi dans la corbeille (comme KeePassXC) ; une référence non résolue
+  reste telle quelle. Travail borné : 1000 résolutions par appel, sortie d'au plus 1 Mio,
+  au-delà la référence en cours est laissée telle quelle.
 - `HistoryMaxItems` borne l'historique, `HistoryMaxSize` n'est pas appliqué ; chiffrement
   et KDF sont fixés à la création.
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne

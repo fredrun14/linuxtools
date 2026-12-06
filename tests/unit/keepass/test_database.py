@@ -383,3 +383,19 @@ def test_save_chemin_relatif_retenu_en_absolu(
         for e in Database.open(tmp_path / "rel.kdbx", password="pw").root.entries
     ] == ["apres"]
     assert list(ailleurs.iterdir()) == []
+
+
+def test_corbeille_et_deref_ne_journalisent_aucun_secret() -> None:
+    journal = _Espion()
+    base = Database.create(password="S-MDP", kdf=_RAPIDE, logger=journal)
+    base.root.add_entry("S-TITRE", username="S-USER", password="S-VAL")
+    base.root.add_entry("S-AUTRE").trash()
+    journal.messages.clear()
+
+    resolu = base.deref("{REF:P@T:S-TITRE}")
+    base.root.find_entries(title="S-TITRE")[0].trash()
+    base.empty_recycle_bin()
+
+    assert resolu == "S-VAL"
+    # Ni `deref` ni `trash` ne journalisent ; la corbeille vidée, son nombre seul
+    assert journal.messages == ["Corbeille vidée : 2 élément(s)"]
