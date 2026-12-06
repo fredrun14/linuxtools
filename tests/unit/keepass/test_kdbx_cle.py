@@ -97,3 +97,22 @@ def test_composite_key_64_octets_non_hex_hache_le_contenu() -> None:
         "7a13bcd9ce9776cb331f7043df41dd24c0cfa163c5ec22d2ee5b79f7ae35f3b8"
     )
     assert composite_key(password=None, keyfile=b"z" * 64) == attendu
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        (
+            b"<KeyFile><Meta><Version>1.00</Version></Meta>"
+            b"<Key><Data>!!pas-du-base64!!</Data></Key></KeyFile>"
+        ),
+        (
+            b"<KeyFile><Meta><Version>2.0</Version></Meta>"
+            b'<Key><Data Hash="00000000">ZZ</Data></Key></KeyFile>'
+        ),
+    ],
+)
+def test_composite_key_encodage_invalide_leve_credentialserror(xml: bytes) -> None:
+    with pytest.raises(CredentialsError) as exc:
+        composite_key(password=None, keyfile=xml)
+    assert "pas-du-base64" not in str(exc.value)

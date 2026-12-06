@@ -53,7 +53,12 @@ class KdfSettings:
         """Refuse les paramètres hors bornes."""
         argon2 = self.algorithm in _ARGON2
         if self.iterations < 1 or (
-            argon2 and (self.memory_kib < _MIN_MEMORY_KIB or self.parallelism < 1)
+            argon2
+            and (
+                self.parallelism < 1
+                # argon2-cffi exige une mémoire >= 8 x voies (RFC 9106)
+                or self.memory_kib < max(_MIN_MEMORY_KIB, 8 * self.parallelism)
+            )
         ):
             msg = "Paramètres de dérivation de clé hors bornes"
             raise ValueError(msg)

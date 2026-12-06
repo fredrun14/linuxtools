@@ -32,6 +32,12 @@ def test_kdfsettings_hors_bornes_leve_valueerror(champs: dict[str, Any]) -> None
         KdfSettings(**champs)
 
 
+def test_kdfsettings_argon2_memoire_inferieure_a_8_fois_parallelism() -> None:
+    # Act / Assert : exigence d'argon2-cffi, mémoire >= 8 x voies
+    with pytest.raises(ValueError, match="hors bornes"):
+        KdfSettings(algorithm=KdfAlgorithm.ARGON2ID, memory_kib=8, parallelism=2)
+
+
 _UUID_AES = bytes.fromhex("31c1f2e6bf714350be5805216afc5aff")
 _UUID_CHACHA = bytes.fromhex("d6038a2b8b6f4cb5a524339a31dbb59a")
 _UUID_TWOFISH = bytes.fromhex("ad68f29f576f4bb9a36ad47af965346c")
@@ -154,7 +160,7 @@ def test_kdfs_aes_kdf_deux_uuid() -> None:
 @pytest.mark.parametrize("extra", [{"secret": b"k"}, {"ad": b"a"}])
 def test_argon2_secret_ou_ad_refuse(extra: dict[str, bytes]) -> None:
     # Arrange
-    settings = KdfSettings(algorithm=KdfAlgorithm.ARGON2ID, iterations=1, memory_kib=8)
+    settings = KdfSettings(algorithm=KdfAlgorithm.ARGON2ID, iterations=1, memory_kib=16)
 
     # Act / Assert
     with pytest.raises(UnsupportedFormatError, match="Argon2"):

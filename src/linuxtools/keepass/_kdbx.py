@@ -46,7 +46,8 @@ def _xml_keyfile_key(keyfile: bytes) -> bytes | None:
     """Extrait la clé d'un fichier-clé XML 1.0 ou 2.0, `None` si ce n'en est pas un.
 
     Raises:
-        CredentialsError: le hachage de contrôle d'un fichier-clé 2.0 est faux.
+        CredentialsError: encodage illisible (base64 ou hexadécimal) ou hachage
+            de contrôle faux (2.0).
     """
     try:
         root = parse_xml(keyfile)
@@ -56,12 +57,25 @@ def _xml_keyfile_key(keyfile: bytes) -> bytes | None:
     version = root.findtext("Meta/Version", default="")
     if root.tag != "KeyFile" or data is None or not data.text:
         return None
+    try:
+        return _decode_key(data.text, version, data.get("Hash", ""))
+    except ValueError:  # binascii.Error en dérive ; message sans le contenu
+        raise CredentialsError("fichier-clé invalide : encodage illisible") from None
+
+
+def _decode_key(text: str, version: str, check: str) -> bytes:
+    """Décode la clé d'un fichier-clé XML (hex en 2.0, base64 en 1.0).
+
+    Raises:
+        ValueError: encodage invalide.
+        CredentialsError: hachage de contrôle faux (2.0).
+    """
     if version.startswith("2"):
-        key = bytes.fromhex("".join(data.text.split()))
-        if hashlib.sha256(key).digest()[:4].hex() != data.get("Hash", "").lower():
+        key = bytes.fromhex("".join(text.split()))
+        if hashlib.sha256(key).digest()[:4].hex() != check.lower():
             raise CredentialsError("fichier-clé invalide : contrôle d'intégrité faux")
         return key
-    return base64.b64decode(data.text)
+    return base64.b64decode(text)
 
 
 def _keyfile_key(keyfile: bytes) -> bytes:
