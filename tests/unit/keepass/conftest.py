@@ -1,14 +1,19 @@
 """Fixtures et en-têtes forgés du module keepass (aucun code amont)."""
 
+import base64
 import gzip
 import hashlib
 import hmac
 import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import pad
+
+from linuxtools.keepass._kdbx import parse_xml
 
 _DOSSIER = Path(__file__).resolve().parents[2] / "fixtures" / "keepass"
 _SIG1 = bytes.fromhex("03d9a29a")
@@ -133,3 +138,58 @@ def forge_kdbx4(
 def dossier_fixtures() -> Path:
     """Dossier des bases KeePassXC factices (mdp `test` ; clé seule pour B)."""
     return _DOSSIER
+
+
+def uuid_b64(n: int) -> str:
+    """UUID factice numéro `n`, tel qu'écrit dans le XML (base64 de 16 octets)."""
+    return base64.b64encode(UUID(int=n).bytes).decode()
+
+
+def _string(cle: str, valeur: str, *, protege: bool = False) -> str:
+    """Un `String` d'entrée KeePass."""
+    attr = ' Protected="True"' if protege else ""
+    return f"<String><Key>{cle}</Key><Value{attr}>{valeur}</Value></String>"
+
+
+_ARBRE = f"""<KeePassFile>
+<Meta>
+ <MemoryProtection><ProtectTitle>False</ProtectTitle>
+  <ProtectUserName>False</ProtectUserName><ProtectPassword>True</ProtectPassword>
+  <ProtectURL>False</ProtectURL><ProtectNotes>False</ProtectNotes></MemoryProtection>
+ <RecycleBinEnabled>True</RecycleBinEnabled>
+ <RecycleBinUUID>{uuid_b64(4)}</RecycleBinUUID>
+ <HistoryMaxItems>10</HistoryMaxItems>
+</Meta>
+<Root>
+ <Group><UUID>{uuid_b64(1)}</UUID><Name>Racine</Name><Notes>n-racine</Notes>
+  <IconID>48</IconID>
+  <Entry><UUID>{uuid_b64(10)}</UUID><IconID>3</IconID><Tags>a;b</Tags>
+   {_string("Title", "site")}{_string("UserName", "alice")}
+   {_string("Password", "s3cret", protege=True)}
+   {_string("URL", "https://example.org")}{_string("Notes", "une note")}
+   {_string("Perso", "valeur")}
+   <AutoType><Enabled>True</Enabled><DefaultSequence>{{USERNAME}}</DefaultSequence>
+    <Association><Window>w1</Window><KeystrokeSequence>k1</KeystrokeSequence>
+    </Association></AutoType>
+   <History><Entry><UUID>{uuid_b64(10)}</UUID>{_string("Title", "ancien")}</Entry>
+   </History>
+  </Entry>
+  <Group><UUID>{uuid_b64(2)}</UUID><Name>Web</Name><Notes/><IconID>1</IconID>
+   <Entry><UUID>{uuid_b64(11)}</UUID>{_string("Title", "autre")}
+    {_string("UserName", "bob")}</Entry>
+   <Group><UUID>{uuid_b64(3)}</UUID><Name>Profond</Name>
+    <Entry><UUID>{uuid_b64(13)}</UUID>{_string("Title", "fond")}</Entry>
+   </Group>
+  </Group>
+  <Group><UUID>{uuid_b64(4)}</UUID><Name>Corbeille</Name>
+   <Entry><UUID>{uuid_b64(12)}</UUID>{_string("Title", "vieux")}</Entry>
+  </Group>
+ </Group>
+</Root>
+</KeePassFile>"""
+
+
+@pytest.fixture
+def arbre() -> ET.Element:
+    """Petit document KeePass en mémoire : 4 groupes, 4 entrées, un historique."""
+    return parse_xml(_ARBRE.encode())
