@@ -2,6 +2,7 @@
 
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -74,6 +75,21 @@ def test_icon_hors_plage_leve(arbre: ET.Element, icone: int) -> None:
     assert (entree.icon, groupe.icon) == (3, 1)
 
 
+@pytest.mark.parametrize("icone", [True, False])
+def test_icon_booleen_refuse(arbre: ET.Element, icone: bool) -> None:
+    entree, groupe = _entree(arbre, "site"), _groupe(arbre, "Web")
+    avant = ET.tostring(arbre)
+
+    with pytest.raises(TypeError, match="icône"):
+        entree.update(icon=icone)
+    with pytest.raises(TypeError, match="icône"):
+        groupe.update(icon=icone)
+    with pytest.raises(TypeError, match="icône"):
+        groupe.add_entry("e", icon=icone)
+
+    assert ET.tostring(arbre) == avant
+
+
 def test_icon_retire_custom_icon(arbre: ET.Element) -> None:
     entree, groupe = _entree(arbre, "site"), _groupe(arbre, "Web")
     for noeud in (entree, groupe):
@@ -122,6 +138,17 @@ def test_autotype_cree_la_balise_manquante_avant_history(arbre: ET.Element) -> N
     noms = [c.tag for c in entree._element]
     assert noms.index("AutoType") < noms.index("History")
     assert entree.autotype == AutoType(sequence="s")
+
+
+@pytest.mark.parametrize("enabled", [1, 0, "True", None])
+def test_autotype_enabled_non_booleen_leve(arbre: ET.Element, enabled: Any) -> None:
+    entree = _entree(arbre, "site")
+    avant = ET.tostring(arbre)
+
+    with pytest.raises(TypeError, match="booléen"):
+        entree.update(autotype=AutoType(enabled=enabled))
+
+    assert ET.tostring(arbre) == avant
 
 
 def test_autotype_texte_hors_xml_leve(arbre: ET.Element) -> None:

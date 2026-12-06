@@ -1,6 +1,7 @@
 """Métadonnées de la base : nom, description, corbeille ; chiffrement et KDF fixes."""
 
 from datetime import UTC, datetime
+from typing import Any, cast
 
 import pytest
 
@@ -50,6 +51,19 @@ def test_metadata_recycle_bin_enabled_modifie_et_horodate(base: Database) -> Non
     assert meta.findtext("Meta/SettingsChanged") == _DATE_FIGEE
     with pytest.raises(ValueError, match="désactivée"):
         base.root.add_entry("x").trash()
+
+
+@pytest.mark.parametrize("valeur", [1, 0, "True", None])
+def test_metadata_recycle_bin_enabled_non_booleen_leve(
+    base: Database, valeur: object
+) -> None:
+    souple = cast("Any", base)  # contourne le typage : l'appelant peut se tromper
+
+    with pytest.raises(TypeError, match="booléen"):
+        souple.recycle_bin_enabled = valeur
+
+    assert base.recycle_bin_enabled is True
+    assert base._kdbx.tree.find("Meta/SettingsChanged") is None
 
 
 def test_metadata_texte_hors_xml_leve_sans_rien_changer(base: Database) -> None:

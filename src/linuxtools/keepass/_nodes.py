@@ -209,12 +209,34 @@ def _tags_text(tags: Collection[str]) -> str:
     return checked_text(";".join(tags))
 
 
+def checked_bool(value: object) -> bool:
+    """Contrôle d'un booléen à écrire (`str(1)` donnerait `1`, refusé par KeePassXC).
+
+    Args:
+        value: valeur à écrire.
+
+    Returns:
+        `value`, inchangé.
+
+    Raises:
+        TypeError: `value` n'est pas un `bool`.
+    """
+    if not isinstance(value, bool):
+        msg = "un booléen est attendu"
+        raise TypeError(msg)
+    return value
+
+
 def _icon_number(icon: int) -> int:
     """Numéro d'icône standard.
 
     Raises:
+        TypeError: `icon` est un booléen (sous-classe d'`int`).
         ValueError: hors de 0 à 68.
     """
+    if isinstance(icon, bool):
+        msg = "icône : un entier est attendu, pas un booléen"
+        raise TypeError(msg)
     if not 0 <= icon <= _MAX_ICON:
         msg = f"icône hors de 0 à {_MAX_ICON}"
         raise ValueError(msg)
@@ -222,7 +244,8 @@ def _icon_number(icon: int) -> int:
 
 
 def _checked_autotype(auto: "AutoType") -> "AutoType":
-    """Saisie automatique dont tous les textes sont contrôlés."""
+    """Saisie automatique dont les textes et le booléen sont contrôlés."""
+    checked_bool(auto.enabled)
     checked_text(auto.sequence)
     for window, keys in auto.associations:
         checked_text(window)
@@ -249,7 +272,7 @@ def _prepared(
     """Champs contrôlés selon `table` : pas de mise à jour partielle ensuite.
 
     Raises:
-        TypeError: champ inconnu.
+        TypeError: champ inconnu, ou booléen attendu.
         ValueError: valeur refusée.
     """
     check_fields(fields, table)
@@ -625,7 +648,7 @@ class Entry(_Node):
             **fields: champs à écrire (`EntryUpdate`).
 
         Raises:
-            TypeError: champ inconnu.
+            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
         self._record_version()
@@ -801,7 +824,7 @@ class Group(_Node):
             **fields: champs à écrire (`GroupUpdate`).
 
         Raises:
-            TypeError: champ inconnu.
+            TypeError: champ inconnu ou icône booléenne.
         """
         for attr, value in _prepared(fields, _GROUP_PREPARE).items():
             if attr == "icon":
@@ -821,7 +844,7 @@ class Group(_Node):
             L'entrée créée.
 
         Raises:
-            TypeError: champ inconnu.
+            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
         """
         values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)
         auto = ET.Element("AutoType")
@@ -857,7 +880,7 @@ class Group(_Node):
             Le groupe créé.
 
         Raises:
-            TypeError: champ inconnu.
+            TypeError: champ inconnu ou icône booléenne.
         """
         element = new_group_element(name)
         group = type(self)(self._root, element)

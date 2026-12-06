@@ -25,6 +25,7 @@ from linuxtools.keepass._kdbx import (
 from linuxtools.keepass._nodes import (
     Group,
     check_fields,
+    checked_bool,
     checked_text,
     find_recycle_bin,
     new_group_element,
@@ -360,12 +361,21 @@ class Database:
 
     @property
     def recycle_bin_enabled(self) -> bool:
-        """Corbeille activée (modifiable, avec `SettingsChanged`)."""
+        """Corbeille activée (modifiable, avec `SettingsChanged`).
+
+        Raises:
+            TypeError: à l'écriture, valeur qui n'est pas un `bool`.
+        """
         return self._kdbx.tree.findtext("Meta/RecycleBinEnabled", "True") == "True"
 
     @recycle_bin_enabled.setter
     def recycle_bin_enabled(self, value: bool) -> None:
-        write_meta(self._kdbx.tree, "RecycleBinEnabled", str(value), "SettingsChanged")
+        write_meta(
+            self._kdbx.tree,
+            "RecycleBinEnabled",
+            str(checked_bool(value)),
+            "SettingsChanged",
+        )
 
     @property
     def cipher(self) -> Cipher:
