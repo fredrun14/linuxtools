@@ -59,6 +59,11 @@ network = [
 conformity = [
     "pyyaml>=6.0",
 ]
+# Module `linuxtools.keepass` (bases KDBX 4) : primitives cryptographiques.
+keepass = [
+    "pycryptodomex>=3.23",
+    "argon2-cffi>=23.1",
+]
 
 # =============================================================================
 # OUTILLAGE DE DÉVELOPPEMENT — PEP 735 (jamais publié dans le wheel)
