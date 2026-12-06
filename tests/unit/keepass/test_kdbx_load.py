@@ -253,6 +253,7 @@ def test_load_kdf_inconnue_leve_unsupportedformat() -> None:
         ({7: None}, None),  # IV absent
         ({7: b"court"}, None),  # IV de mauvaise taille
         ({}, kdf_aes()[:1]),  # tours AES-KDF absents
+        ({}, kdf_aes()[:2]),  # sel absent
         ({}, kdf_aes(sel=b"court")),  # sel de mauvaise taille
         ({}, kdf_aes(tours=0)),  # hors bornes
     ],

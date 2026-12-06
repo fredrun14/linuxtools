@@ -1,8 +1,11 @@
 """Codec KDBX 4 : XML sûr, clé composite, lecture et écriture."""
 
 import base64
+import copy
+import gzip
 import hashlib
 import hmac
+import secrets
 import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Callable, Iterator
@@ -29,6 +32,8 @@ _KEY_SIZE = 32
 _SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")  # les deux signatures KeePass
 _SIGNATURE_KDB = bytes.fromhex("03d9a29a65fb4bb5")  # KDB 1.x
 _HEADER_MAC = 2**64 - 1  # indice du HMAC d'en-tête (les blocs : 0, 1, 2...)
+_ARGON2_VERSION = 0x13
+_SALT_SIZE, _STREAM_KEY_SIZE = 32, 64  # octets tirés à chaque `dump`
 _MAJOR = 4  # version majeure prise en charge (4.0 et 4.1)
 # Champs de l'en-tête interne : flux, clé de flux, pièce jointe.
 _STREAM_ID, _STREAM_KEY, _BINARY = 1, 2, 3
@@ -166,6 +171,11 @@ def _read_fields(buf: bytes, pos: int) -> tuple[list[tuple[int, bytes]], int]:
         fields.append((ident[0], value))
 
 
+def _write_field(ident: int, value: bytes) -> bytes:
+    """Encode un champ (id, longueur sur 4 octets, valeur)."""
+    return bytes([ident]) + len(value).to_bytes(4, "little") + value
+
+
 def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
     """Lit un VariantDictionary en (type, nom, valeur brute), ordre conservé."""
     entries: list[tuple[int, bytes, bytes]] = []
@@ -177,6 +187,19 @@ def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
         name, pos = _take_sized(data, pos)
         value, pos = _take_sized(data, pos)
         entries.append((kind[0], name, value))
+
+
+def _write_variant(entries: list[tuple[int, bytes, bytes]]) -> bytes:
+    """Encode un VariantDictionary (version 1.0)."""
+    body = b"".join(
+        bytes([kind])
+        + len(name).to_bytes(4, "little")
+        + name
+        + len(value).to_bytes(4, "little")
+        + value
+        for kind, name, value in entries
+    )
+    return b"\x00\x01" + body + b"\x00"
 
 
 def _kdf_params(header: dict[int, bytes]) -> dict[bytes, bytes]:
@@ -238,6 +261,41 @@ class KdbxFile:
         """Paramètres de dérivation de clé, lus dans l'en-tête."""
         return _kdf_settings(self.header)
 
+    @classmethod
+    def new(cls, cipher: Cipher, kdf: KdfSettings, tree: ET.Element) -> "KdbxFile":
+        """Crée une base KDBX 4.0 (gzip, flux ChaCha20) ; graine, IV et sel vides.
+
+        `dump` tire les valeurs aléatoires à chaque écriture.
+
+        Args:
+            cipher: chiffrement de base.
+            kdf: paramètres de dérivation de clé.
+            tree: document XML.
+
+        Returns:
+            La base, prête pour `dump`.
+        """
+        cipher_uuid = next(u for u, c in CIPHERS.items() if c.cipher == cipher)
+        kdf_uuid = next(u for u, k in KDFS.items() if k.algorithm == kdf.algorithm)
+        params = [(0x42, b"$UUID", kdf_uuid), (0x42, b"S", b"")]
+        if kdf.algorithm is KdfAlgorithm.AES_KDF:
+            params.append((0x05, b"R", kdf.iterations.to_bytes(8, "little")))
+        else:
+            params += [
+                (0x04, b"P", kdf.parallelism.to_bytes(4, "little")),
+                (0x05, b"M", (kdf.memory_kib * 1024).to_bytes(8, "little")),
+                (0x05, b"I", kdf.iterations.to_bytes(8, "little")),
+                (0x04, b"V", _ARGON2_VERSION.to_bytes(4, "little")),
+            ]
+        header = {
+            _CIPHER: cipher_uuid,
+            _COMPRESSION: (1).to_bytes(4, "little"),
+            _SEED: b"",
+            _IV: b"",
+            _KDF: _write_variant(params),
+        }
+        return cls((4, 0), header, 3, [], tree)
+
 
 def _check_header(header: dict[int, bytes]) -> None:
     """Refuse chiffrement, compression ou KDF non pris en charge ; champs requis.
@@ -263,6 +321,7 @@ def _check_header(header: dict[int, bytes]) -> None:
         raise UnsupportedFormatError("fonction de dérivation inconnue")
     try:
         _kdf_settings(header)
+        _ = _kdf_params(header)[b"S"]  # sel ou graine de la KDF
     except (KeyError, ValueError):
         raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
 
@@ -426,3 +485,69 @@ def load(data: bytes, key: bytes) -> KdbxFile:
         raise CorruptedDatabaseError("XML interne illisible") from None
     _decrypt_values(tree, STREAMS[stream_id](stream_key))
     return KdbxFile(version, header, stream_id, binaries, tree)
+
+
+def _pack(header: dict[int, bytes], version: tuple[int, int]) -> bytes:
+    """Sérialise signature, version et champs de l'en-tête externe."""
+    major, minor = version
+    fields = b"".join(_write_field(i, v) for i, v in header.items())
+    return (
+        _SIGNATURE
+        + minor.to_bytes(2, "little")
+        + major.to_bytes(2, "little")
+        + fields
+        + _write_field(0, b"\r\n\r\n")
+    )
+
+
+def dump(kdbx: KdbxFile, key: bytes) -> bytes:
+    """Encode une base en KDBX 4, sur une copie de l'arbre.
+
+    Graine, IV, sel de la KDF et clé du flux interne sont tirés par
+    `secrets.token_bytes` à chaque appel (jamais de nonce réutilisé) ; le reste de
+    l'en-tête, la version et les pièces jointes sont réécrits à l'identique.
+
+    Args:
+        kdbx: base à écrire (valeurs protégées en clair).
+        key: clé composite (`composite_key`).
+
+    Returns:
+        Le contenu du fichier.
+    """
+    spec = CIPHERS[kdbx.header[_CIPHER]]
+    params = [
+        (kind, name, secrets.token_bytes(_SALT_SIZE) if name == b"S" else value)
+        for kind, name, value in _read_variant(kdbx.header[_KDF])
+    ]
+    header = {
+        **kdbx.header,
+        _SEED: secrets.token_bytes(_SALT_SIZE),
+        _IV: secrets.token_bytes(spec.iv_size),
+        _KDF: _write_variant(params),
+    }
+    stream_key = secrets.token_bytes(_STREAM_KEY_SIZE)
+    stream = STREAMS[kdbx.stream_id](stream_key)
+    tree = copy.deepcopy(kdbx.tree)
+    for value in _protected_values(tree):
+        value.text = base64.b64encode(stream((value.text or "").encode())).decode()
+    plain = (
+        _write_field(_STREAM_ID, kdbx.stream_id.to_bytes(4, "little"))
+        + _write_field(_STREAM_KEY, stream_key)
+        + b"".join(_write_field(_BINARY, b) for b in kdbx.binaries)
+        + _write_field(0, b"")
+        + ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+    )
+    if int.from_bytes(header[_COMPRESSION], "little"):
+        plain = gzip.compress(plain, mtime=0)
+    cipher_key, hmac_base = _derive(key, header)
+    packed = _pack(header, kdbx.version)
+    out = packed + hashlib.sha256(packed).digest()
+    out += _mac(hmac_base, _HEADER_MAC, packed)
+    # Un seul bloc de données, puis le bloc vide de fin
+    for index, block in enumerate((spec.encrypt(cipher_key, header[_IV], plain), b"")):
+        out += (
+            _block_mac(hmac_base, index, block)
+            + len(block).to_bytes(4, "little")
+            + block
+        )
+    return out
