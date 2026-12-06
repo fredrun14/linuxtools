@@ -2,9 +2,11 @@
 
 ## [Non publié]
 
+## [4.1.0] - 2026-12-06
+
 ### Ajouté
 
-- feat(keepass): module `linuxtools.keepass` **en cours** (lot 1) — codec KDBX 4 bas
+- feat(keepass): module `linuxtools.keepass` (extra `keepass`) — codec KDBX 4 bas
   niveau : lecture (`load`) et écriture (`dump`, `KdbxFile.new`) ; chiffrements AES-256 et ChaCha20 ; dérivation
   AES-KDF, Argon2d et Argon2id ; clé composite mot de passe et/ou fichier-clé (binaire,
   hexadécimal, XML v1 et v2) ; extra `keepass` (`pycryptodomex`, `argon2-cffi`) ;
@@ -23,6 +25,18 @@
   chemin retenu en absolu (T12, F33).
 - test(keepass): intégration KeePassXC (`keepassxc-cli`) : base écrite par le module
   relue par KeePassXC et inversement ; job d'intégration de la CI (T13, F24).
+- feat(keepass): historique des entrées (une version par mutation, borné par
+  `HistoryMaxItems`, vues en lecture seule), corbeille (`trash()`,
+  `Database.empty_recycle_bin()`), écriture des tags, des icônes et de la saisie
+  automatique (T14 à T16, F31, F34).
+- feat(keepass): `Database.deref(texte)` résout les références
+  `{REF:<T|U|P|A|N|I>@<T|U|P|A|N|I>:<texte>}` (recherche exacte depuis la racine,
+  première entrée trouvée, imbrication bornée à 10 niveaux ; référence non résolue
+  laissée telle quelle) (T17).
+- feat(keepass): `Database.name`, `description` et `recycle_bin_enabled`
+  modifiables, avec leurs dates `…Changed` ; `cipher` et `kdf` en lecture seule (T18).
+- test(keepass): aller-retour par fonction (écrire, `to_bytes`, `from_bytes`, relire)
+  sur la fixture KeePassXC riche, pièces jointes conservées octet pour octet (T19, A-09).
 
 ### Sécurité
 

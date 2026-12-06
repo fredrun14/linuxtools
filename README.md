@@ -37,7 +37,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module notification](#-module-notification)
 - [Module vaults](#-module-vaults)
 - [Module jobnotify](#-module-jobnotify)
-- [Module keepass (en cours)](#-module-keepass-en-cours)
+- [Module keepass](#-module-keepass)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -61,6 +61,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **🔔 Notifications** — API Python multi-canaux (desktop, Gotify, Telegram, email SMTP, journald) avec comptes rendus d'exécution et chaîne best-effort, plus le générateur bash `notify-send` (spec freedesktop.org — GNOME, KDE Plasma, XFCE...)
 - **✅ Validation** — Validation de chemins (existence, permissions, world-writable) et données avec support optionnel Pydantic
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
+- **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
 - **🔑 Secrets** — `CredentialChain` : env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -100,6 +101,7 @@ pip install -e ".[validation]"   # validation Pydantic
 pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
 pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
+pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (module keepass)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
 
@@ -3500,10 +3502,10 @@ L'installeur en scope `user` refuse de tourner en root.
 
 ---
 
-## 🔓 Module `keepass` (en cours)
+## 🔓 Module `keepass`
 
-Lecture et écriture des bases KeePass **KDBX 4**. Module en construction : les lots 1
-(codec) et 2 (API `Database`, `Group`, `Entry`) sont livrés.
+Lecture et écriture des bases KeePass **KDBX 4** (licence MIT, écrit depuis la
+spécification du format, sans reprise de code tiers).
 
 ```bash
 pip install 'linuxtools[keepass]'   # pycryptodomex + argon2-cffi
@@ -3530,11 +3532,17 @@ base.save(Path("base.kdbx"))        # atomique, mode conservé (sinon 0600)
 
 base = Database.open(Path("base.kdbx"), password="secret")
 trouvees = base.root.find_entries(title="exemple")   # égalité ou re.Pattern, sans XPath
+
+trouvees[0].update(password="y")        # une mutation = une version d'historique
+base.deref("{REF:P@T:exemple}")         # résout une référence : mot de passe de « exemple »
+base.name = "Autre nom"                 # métadonnées : name, description, recycle_bin_enabled
+trouvees[0].trash()                     # vers la corbeille (créée à la demande)
 ```
 
 API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
-`recycle_bin`), `Group`, `Entry`, `AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings`
-et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+`recycle_bin`, `empty_recycle_bin`, `deref`, `name`, `description`,
+`recycle_bin_enabled`, `cipher` et `kdf` en lecture seule), `Group`, `Entry`,
+`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
 `UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
 (sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
 collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
@@ -3544,6 +3552,9 @@ Interopérabilité vérifiée avec `keepassxc-cli` (`tests/integration/`).
 
 - KDBX 4 seulement.
 - `save()` ne conserve pas le propriétaire ni le groupe du fichier remplacé.
+- `deref` ne cherche pas dans la corbeille ; une référence non résolue reste telle quelle.
+- `HistoryMaxItems` borne l'historique, `HistoryMaxSize` n'est pas appliqué ; chiffrement
+  et KDF sont fixés à la création.
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
   (aucune base de référence produite par KeePassXC).
 - Fixtures et couverture : `tests/fixtures/keepass/README.md`.
