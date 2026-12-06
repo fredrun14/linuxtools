@@ -159,29 +159,32 @@ def _make_n(cible: str) -> str:
     return result.stdout
 
 
-def test_gate_de_format_unique_couvre_src_et_tests() -> None:
-    commandes = _make_n("format-check")
-
-    assert "ruff format --check src/ tests/" in commandes
-
-
-def test_make_lint_passe_par_le_gate_de_format() -> None:
+def test_lint_porte_un_seul_gate_de_format() -> None:
     commandes = _make_n("lint")
 
-    assert commandes.count("ruff format --check") == 1
-    assert "ruff format --check src/ tests/" in commandes
+    assert commandes.count("ruff format --check src/ tests/") == 1
+
+
+def test_format_corrige_le_meme_perimetre_que_lint() -> None:
+    commandes = _make_n("format")
+
+    assert "ruff check --fix src/ tests/" in commandes
+    assert "ruff format src/ tests/" in commandes
 
 
 @pytest.mark.parametrize(
     "fichier", [".forgejo/workflows/ci.yml", ".githooks/pre-commit"]
 )
-def test_ci_et_hook_appellent_le_gate_du_makefile(fichier: str) -> None:
+def test_ci_et_hook_appellent_make_lint(fichier: str) -> None:
     texte = (_RACINE / fichier).read_text(encoding="utf-8")
 
-    assert "make format-check" in texte
-    # pas de copie du gate qui dériverait du Makefile (commentaires exclus)
-    code = [ligne for ligne in texte.splitlines() if not ligne.lstrip().startswith("#")]
-    assert "ruff format" not in "\n".join(code).lower()
+    # commentaires exclus : seul le code compte
+    code = "\n".join(
+        ligne for ligne in texte.splitlines() if not ligne.lstrip().startswith("#")
+    )
+    assert "make lint" in code
+    # pas de copie du gate qui dériverait du Makefile
+    assert "ruff format" not in code.lower()
 
 
 _MESSAGE_CODE_1 = "check-conformity : écarts ou règles non évaluées (code 1)"
