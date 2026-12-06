@@ -396,6 +396,19 @@ def test_dry_run_sans_journal_fichier(
     assert not logs.exists()
 
 
+def test_dry_run_open_prs_annonce_la_pr_dans_le_plan(
+    tmp_path: Path,
+    projets: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _repos(projets, "a")
+
+    code = _lancer(_base(projets), tmp_path, "--dry-run", "--open-prs", "v2.11.1")
+
+    assert code == 0
+    assert "PR : ouverte vers" in capsys.readouterr().out
+
+
 def test_execution_reelle_ecrit_un_journal(
     tmp_path: Path,
     projets: Path,
@@ -421,10 +434,23 @@ def test_options_par_defaut_et_no_push(tmp_path: Path) -> None:
     explicite = _args(commande, tmp_path, "--no-push", "--only", "a", "v2.11.1")
 
     assert defaut.no_push is False
+    assert defaut.open_prs is False
     assert defaut.dry_run is False
     assert defaut.co_author == "Claude Sonnet 5.5 <noreply@anthropic.com>"
     assert explicite.no_push is True
     assert explicite.only == ["a"]
+
+
+def test_open_prs_est_une_option_explicite(tmp_path: Path) -> None:
+    commande = _commande(ScriptedExecutor(), tmp_path)
+
+    assert _args(commande, tmp_path, "--open-prs", "v2.11.1").open_prs is True
+
+
+def test_open_prs_incompatible_avec_no_push(tmp_path: Path) -> None:
+    code = _lancer(ScriptedExecutor(), tmp_path, "--open-prs", "--no-push", "v2.11.1")
+
+    assert code == 2
 
 
 def test_racine_par_defaut_dans_le_home() -> None:

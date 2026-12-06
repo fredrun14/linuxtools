@@ -199,7 +199,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Env:
     return _Env(origin, app, sandbox, marker, uv_log)
 
 
-def _bumper(dry_run: bool, root: Path) -> ConsumerBumper:
+def _bumper(dry_run: bool, root: Path, *, open_pr: bool = False) -> ConsumerBumper:
     executor = _ForgejoView(dry_run=dry_run)
     return ConsumerBumper(
         executor,
@@ -208,6 +208,7 @@ def _bumper(dry_run: bool, root: Path) -> ConsumerBumper:
         root=root,
         dry_run=dry_run,
         push=True,
+        open_pr=open_pr,
         co_author=_CO_AUTHOR,
     )
 
@@ -256,6 +257,37 @@ def test_montee_reelle_pousse_la_branche_sans_toucher_au_checkout(
     # Worktree et dossier temporaire supprimés.
     assert list(env.sandbox.iterdir()) == []
     assert "linuxtools-bump" not in _git(env.app, "worktree", "list")
+    # Sans --open-prs : aucune PR demandée (pas de push vers refs/for).
+    assert _git(env.origin, "for-each-ref", "refs/for") == ""
+
+
+def test_open_prs_pousse_vers_refs_for_de_la_branche_par_defaut(env: _Env) -> None:
+    # Le dépôt nu doit accepter les options de push (Forgejo le fait).
+    _git(env.origin, "config", "receive.advertisePushOptions", "true")
+    # Comme Forgejo, un hook annonce l'URL de la PR dans la réponse du push.
+    hook = env.origin / "hooks" / "post-receive"
+    hook.write_text("#!/bin/sh\necho 'https://forge.test/fred/app/pulls/7'\n")
+    hook.chmod(0o755)
+    bumper = _bumper(dry_run=False, root=env.app.parent, open_pr=True)
+
+    outcome = bumper.bump(Consumer("app", env.app))
+
+    assert outcome.status is Status.POUSSE, outcome.detail
+    assert outcome.detail == "https://forge.test/fred/app/pulls/7"
+    local_sha = _git(env.app, "rev-parse", _BRANCH)
+    # La base (main) vient de origin/HEAD, jamais d'une valeur en dur.
+    assert _git(env.origin, "rev-parse", "refs/for/main") == local_sha
+
+
+def test_open_prs_echec_de_la_pr_est_un_echec_de_push(env: _Env) -> None:
+    # Options de push non annoncées : git refuse, la branche reste poussée.
+    bumper = _bumper(dry_run=False, root=env.app.parent, open_pr=True)
+
+    outcome = bumper.bump(Consumer("app", env.app))
+
+    assert outcome.status is Status.PUSH_ECHOUE
+    assert "PR non ouverte" in outcome.detail
+    assert _git(env.origin, "rev-parse", f"refs/heads/{_BRANCH}")
 
 
 def test_hooks_versionnes_tournent_a_la_racine_du_worktree(
@@ -346,6 +378,17 @@ def test_dry_run_sans_effet(env: _Env) -> None:
     assert list(env.sandbox.iterdir()) == []
     assert not env.uv_log.exists()
     assert not env.marker.exists()
+
+
+def test_dry_run_annonce_l_ouverture_de_la_pr_sans_l_ouvrir(env: _Env) -> None:
+    origin_avant = _git(env.origin, "for-each-ref")
+    bumper = _bumper(dry_run=True, root=env.app.parent, open_pr=True)
+
+    outcome = bumper.bump(Consumer("app", env.app))
+
+    assert outcome.status is Status.SIMULE, outcome.detail
+    assert "PR : ouverte vers main" in outcome.detail
+    assert _git(env.origin, "for-each-ref") == origin_avant
 
 
 def _branch_sha(env: _Env) -> str:

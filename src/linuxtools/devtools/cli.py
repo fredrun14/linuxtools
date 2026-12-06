@@ -138,6 +138,12 @@ class BumpConsumersCommand(CliCommand):
             help="Committer sans pousser (statut COMMITÉ).",
         )
         parser.add_argument(
+            "--open-prs",
+            action="store_true",
+            dest="open_prs",
+            help="Ouvrir aussi la PR (vaut merge si la CI est verte).",
+        )
+        parser.add_argument(
             "--co-authored-by",
             dest="co_author",
             default=DEFAULT_CO_AUTHOR,
@@ -181,6 +187,7 @@ class BumpConsumersCommand(CliCommand):
             root=args.root,
             dry_run=args.dry_run,
             push=not args.no_push,
+            open_pr=args.open_prs,
             co_author=args.co_author,
         )
         return [bumper.bump(consumer) for consumer in consumers]
@@ -195,6 +202,8 @@ class BumpConsumersCommand(CliCommand):
             raise _UsageError(
                 "variable(s) d'environnement à retirer : " + ", ".join(defined)
             )
+        if args.open_prs and args.no_push:
+            raise _UsageError("--open-prs est incompatible avec --no-push")
         if not TAG_RE.match(args.tag):
             raise _UsageError(f"tag invalide : {args.tag!r} (vX.Y.Z)")
         if not CO_AUTHOR_RE.match(args.co_author):

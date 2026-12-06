@@ -2,6 +2,12 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(devtools): `bump-consumers --open-prs` ouvre la PR de chaque consommateur par push
+  AGit (`refs/for/<base>`, SSH, sans jeton), base lue depuis `origin/HEAD`, URL de la PR
+  dans le rapport ; incompatible avec `--no-push` ; sans l'option, rien ne change.
+
 ## [4.1.0] - 2026-12-06
 
 ### Ajouté

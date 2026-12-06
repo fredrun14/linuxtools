@@ -25,13 +25,15 @@ rien ne se propage seul. Après le tag :
 
 1. Simuler : `make bump-consumers TAG=vX.Y.Z ARGS="--dry-run"` (sondes seules,
    rien d'écrit). Restreindre avec `ARGS="--only NOM"` / `--exclude NOM`.
-2. Lancer pour de bon : `make bump-consumers TAG=vX.Y.Z`. Pour chaque
+2. Lancer pour de bon : `make bump-consumers TAG=vX.Y.Z ARGS="--open-prs"`. Pour chaque
    consommateur la commande pousse une branche `chore/pin-linuxtools-X-Y-Z`
    (worktree temporaire, `uv sync --no-sources`, contrôles de son contrat
    `[tool.linuxtools.consumer]`) ; `--no-push` s'arrête au commit. Détail :
    `README.md`, § *Monter le pin des consommateurs*.
-3. **Une PR par consommateur, ouverte à la main** : la commande ne crée ni PR,
-   ni tag, ni force-push. Un consommateur laissé en retard est un choix assumé
+3. **Une PR par consommateur** : `--open-prs` l'ouvre (push AGit en SSH, base lue
+   depuis `origin/HEAD`) et **ouvrir la PR vaut merge si la CI est verte** : à
+   n'utiliser qu'avec l'accord de l'utilisateur. Sans l'option, la PR reste à
+   ouvrir à la main. La commande ne crée ni tag, ni force-push. Un consommateur laissé en retard est un choix assumé
    et consigné, pas un oubli.
    Limites : un projet sans contrat est REFUSÉ ; `scanNetHome` reste BLOQUÉ tant
    que `webapitools` (sa dépendance maison, épinglée par tag) n'a pas de tag

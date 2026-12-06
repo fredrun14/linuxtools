@@ -78,6 +78,7 @@ def _scenario(  # noqa: C901, PLR0915 - fabrique de scénario à options, linéa
     monkeypatch: pytest.MonkeyPatch,
     *,
     push: bool = True,
+    open_pr: bool = False,
     lock: tuple[str, str] | None = None,
     changelog: bool = False,
     check_rc: dict[str, int] | None = None,
@@ -120,6 +121,7 @@ def _scenario(  # noqa: C901, PLR0915 - fabrique de scénario à options, linéa
         root=tmp_path,
         dry_run=False,
         push=push,
+        open_pr=open_pr,
         co_author=_CO_AUTHOR,
     )
     run = _Run(ex, bumper, Consumer("app", tmp_path / "app"), logger=logger)
@@ -660,3 +662,66 @@ def test_echec_de_worktree_list_journalise_et_n_elague_pas(
     assert outcome.status is Status.ECHEC
     assert not run.has("git", "worktree", "prune")
     assert run.has("git", "branch", "-D")
+
+
+_PR_REF = f"refs/heads/{_BRANCHE}:refs/for/main"
+
+
+def test_open_prs_pousse_vers_refs_for_et_rend_l_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _scenario(tmp_path, monkeypatch, open_pr=True)
+    run.ex.on(
+        "git",
+        "push",
+        "origin",
+        _PR_REF,
+        stderr="remote: Visit the existing pull request:\n"
+        "remote:   https://git.test/fred/app/pulls/9\n",
+    )
+
+    outcome = run.outcome()
+
+    assert outcome.status is Status.POUSSE
+    assert outcome.detail == "https://git.test/fred/app/pulls/9"
+    pr = next(a for a in run.argvs() if a[:4] == ("git", "push", "origin", _PR_REF))
+    assert f"topic={_BRANCHE}" in pr
+    assert "title=chore(deps): épingler linuxtools en v2.11.1" in pr
+    # La branche est poussée avant la PR.
+    assert run.index(
+        "git", "push", "origin", f"refs/heads/{_BRANCHE}:refs/heads/{_BRANCHE}"
+    ) < (run.index("git", "push", "origin", _PR_REF))
+
+
+def test_open_prs_sans_url_lisible_reste_pousse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _scenario(tmp_path, monkeypatch, open_pr=True)
+
+    outcome = run.outcome()
+
+    assert outcome.status is Status.POUSSE
+    assert outcome.detail == ""
+
+
+def test_open_prs_refusee_par_la_forge_est_un_echec_de_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _scenario(tmp_path, monkeypatch, open_pr=True)
+    run.ex.on("git", "push", "origin", _PR_REF, rc=1, stderr="Unexpected ref")
+
+    outcome = run.outcome()
+
+    assert outcome.status is Status.PUSH_ECHOUE
+    assert "PR non ouverte" in outcome.detail
+    assert "Unexpected ref" in outcome.detail
+
+
+def test_sans_open_prs_aucun_push_vers_refs_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _scenario(tmp_path, monkeypatch)
+
+    run.outcome()
+
+    assert not any(":refs/for/" in " ".join(a) for a in run.argvs())
