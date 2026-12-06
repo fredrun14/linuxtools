@@ -336,3 +336,50 @@ def test_save_apres_ecriture_refusee_ne_remplace_pas_une_base_saine(
 
     relue = Database.open(chemin, password="pw")
     assert [e.title for e in relue.root.entries] == ["saine"]
+
+
+def test_save_synchronise_le_dossier_apres_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = Database.create(password="pw", kdf=_RAPIDE)
+    fsync_reel = os.fsync
+    cibles_dossier: list[int] = []
+
+    def espion(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            cibles_dossier.append(fd)
+        fsync_reel(fd)
+
+    monkeypatch.setattr(os, "fsync", espion)
+
+    base.save(tmp_path / "b.kdbx")
+
+    assert len(cibles_dossier) == 1
+
+
+def test_create_valeurs_par_defaut_historique_et_corbeille() -> None:
+    meta = Database.create(password="pw", kdf=_RAPIDE)._kdbx.tree
+
+    assert meta.findtext("Meta/HistoryMaxItems") == "10"
+    assert meta.findtext("Meta/HistoryMaxSize") == "6291456"
+    assert meta.findtext("Meta/RecycleBinEnabled") == "True"
+
+
+def test_save_chemin_relatif_retenu_en_absolu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ailleurs = tmp_path / "ailleurs"
+    ailleurs.mkdir()
+    monkeypatch.chdir(tmp_path)
+    base = Database.create(password="pw", kdf=_RAPIDE)
+    base.save(Path("rel.kdbx"))
+    monkeypatch.chdir(ailleurs)
+    base.root.add_entry("apres")
+
+    base.save()
+
+    assert [
+        e.title
+        for e in Database.open(tmp_path / "rel.kdbx", password="pw").root.entries
+    ] == ["apres"]
+    assert list(ailleurs.iterdir()) == []

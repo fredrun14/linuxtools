@@ -217,13 +217,16 @@ class Database:
         dans un temporaire du dossier cible (mode conservé, sinon 0600), puis
         substitué par `os.replace` ; fichier et dossier sont synchronisés. Un lien
         symbolique reste un lien. Le temporaire est supprimé sur toute exception.
+        Le chemin retenu pour les enregistrements suivants est rendu absolu.
 
         Args:
             path: cible ; par défaut le dernier chemin connu.
 
         Raises:
             ValueError: aucun chemin connu.
-            OSError: écriture impossible (la base d'origine reste intacte).
+            OSError: écriture impossible. Avant `os.replace` la base d'origine
+                reste intacte ; si seule la synchronisation du dossier échoue,
+                la nouvelle base est déjà en place.
         """
         given = path or self._path
         if given is None:
@@ -251,7 +254,7 @@ class Database:
         except BaseException:
             temp.unlink(missing_ok=True)
             raise
-        self._path = given
+        self._path = given.absolute()
         self._logger.log_info(f"Base enregistrée : {given}")
 
     @property
