@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [4.0.0] - 2026-12-06
+
 ### Ajouté
 
 - feat(devtools): sous-commande `check-conformity` de `linuxtools.devtools` (outil de
@@ -60,6 +62,16 @@
   à l'exécution seulement ; `types-PyYAML` dans le groupe `dev` (T1).
 - feat(devtools): le nom du dépôt de la politique par défaut (`python-base`) est
   provisoire, à confirmer ; en attendant, passer `--policy`.
+
+### Modifié
+
+- **Rupture** : Python 3.12 minimum (`requires-python = ">=3.12"`, matrice CI 3.12 à
+  3.14) ; `ConfigFileLoader[T]` en syntaxe PEP 695 (T6).
+- build(deps): outillage de la base commune : ruff 0.17.1, mypy 2.3.1, `setup-uv`
+  0.13.10 ; `noqa: PLR0917` motivé sur 3 signatures (T3, T4, T5).
+- refactor(devtools): `Makefile` source unique des commandes : `PATHS`, cible `format`,
+  `format-check` absorbée par `lint` (ruff, format, bandit, mypy), `test-unit` alias de `test`, `ci.yml` validé par un test YAML ; hook et CI appellent
+  `make lint` et `make test` (T1). Concaténations implicites parenthésées (T2).
 
 ### Corrigé
 

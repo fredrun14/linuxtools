@@ -1,6 +1,9 @@
 # Makefile pour linuxtools
 
-.PHONY: format-check help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity
+.PHONY: format help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity
+
+# Périmètre de ruff, défini une fois ; `.` formaterait aussi les blocs de code de README et CHANGELOG.
+PATHS ?= src/ tests/
 
 # Cible par défaut
 help:
@@ -13,8 +16,8 @@ help:
 	@echo "  make test-integration  Lancer uniquement les tests d'intégration"
 	@echo "  make test-verbose   Lancer les tests en mode verbose"
 	@echo "  make test-cov       Lancer les tests avec couverture"
-	@echo "  make format-check   Gate de format (ruff format --check, src + tests)"
-	@echo "  make lint           Vérifier le style PEP8, ruff et le typage (mypy)"
+	@echo "  make format         Corriger le style (ruff check --fix) et reformater (ruff format)"
+	@echo "  make lint           Vérifier le style : ruff, format, bandit et typage (mypy)"
 	@echo "  make clean          Nettoyer les fichiers générés"
 	@echo "  make build          Construire wheel + sdist (uv build)"
 	@echo "  make hooks          Activer les hooks Git versionnés (.githooks) et l'ignore-revs de blame"
@@ -48,10 +51,9 @@ uninstall:
 
 # Tests
 test:
-	uv run pytest tests/
-
-test-unit:
 	uv run pytest tests/unit/ -m "not integration"
+
+test-unit: test
 
 test-integration:
 	uv run pytest tests/integration/ -m integration --no-cov
@@ -63,15 +65,15 @@ test-cov:
 	uv run pytest tests/ --cov-report=term-missing
 
 # Linting
-# Source unique du gate de format : `lint`, le hook pre-commit et la CI
-# l'appellent tous (aucune copie de la liste de fichiers ailleurs).
-format-check:
-	uv run ruff format --check src/ tests/
+format:
+	uv run ruff check --fix $(PATHS)
+	uv run ruff format $(PATHS)
 
-lint: format-check
-	uv run ruff check src/ tests/
+lint:
+	uv run ruff check $(PATHS)
+	uv run ruff format --check $(PATHS)
 	uv run bandit -ll -r src/linuxtools/
-	uv run mypy src/linuxtools/ tests/
+	uv run mypy
 
 # Nettoyage
 clean:

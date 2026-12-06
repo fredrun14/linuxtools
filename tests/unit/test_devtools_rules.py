@@ -1647,6 +1647,8 @@ def test_r13_commande_non_finale_d_une_chaine_n_est_pas_bloquante() -> None:
     files = _ci({"j": _job(_step("uv run mypy src && echo ok\necho fini"))})
 
     assert [e.message for e in _ecarts("R-13", files)] == [
-        "aucun lancement de mypy n'est de forme bloquante reconnue "
-        "(advisory ou forme douteuse)"
+        (
+            "aucun lancement de mypy n'est de forme bloquante reconnue "
+            "(advisory ou forme douteuse)"
+        )
     ]

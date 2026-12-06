@@ -629,8 +629,10 @@ class NotifiedJobInstaller:
             why = f'"{why}"'
         lines = [
             "[Unit]",
-            "Description=Verrou d'extinction et de veille pendant "
-            f"{job.watched_unit.removesuffix('.service')}",
+            (
+                "Description=Verrou d'extinction et de veille pendant "
+                f"{job.watched_unit.removesuffix('.service')}"
+            ),
             f"BindsTo={job.watched_unit}",
         ]
         if job.guard_after:
@@ -639,8 +641,10 @@ class NotifiedJobInstaller:
             "",
             "[Service]",
             "Type=exec",
-            f"ExecStart={_INHIBIT} --what=shutdown:sleep:handle-lid-switch "
-            f"--mode=block --who={job.owner} {why} /usr/bin/sleep 3600",
+            (
+                f"ExecStart={_INHIBIT} --what=shutdown:sleep:handle-lid-switch "
+                f"--mode=block --who={job.owner} {why} /usr/bin/sleep 3600"
+            ),
         ]
         if self._start_in_guard:
             lines.append(self._exec("ExecStartPost", "start"))

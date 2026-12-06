@@ -5,14 +5,11 @@ import tomllib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Generic, TypeVar, overload
-
-# T représente une dataclass de configuration retournée par load()
-T = TypeVar("T")
+from typing import Any, TypeVar, overload
 
 # _TSchema représente le modèle Pydantic passé en `schema=` à
 # ConfigLoader.load() / FileConfigLoader.load() — distinct de T
-# ci-dessus (T est la dataclass renvoyée par ConfigFileLoader.load()).
+# de ConfigFileLoader[T] (T est la dataclass renvoyée par load()).
 # Volontairement non lié (pas de bound="BaseModel") : le contrat
 # runtime (TypeError si schema n'est pas un BaseModel) est déjà
 # vérifié par ConfigLoader.validate, et lier au
@@ -219,7 +216,7 @@ class FileConfigLoader(ConfigLoader):
         return self.validate(raw_config, schema)
 
 
-class ConfigFileLoader(ABC, Generic[T]):
+class ConfigFileLoader[T](ABC):
     """Classe de base abstraite pour les chargeurs de configuration typés.
 
     Cette classe fournit l'infrastructure commune pour charger un fichier

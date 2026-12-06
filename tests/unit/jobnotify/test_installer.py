@@ -526,9 +526,11 @@ def test_sync_job_fwupd_sans_snapshot_ni_compagnon(
     dropin = (tmp_path / "etc/systemd/system/fwupd-automatic.service.d").glob("*.conf")
     textes = [p.read_text(encoding="utf-8") for p in dropin]
     assert textes == [
-        "[Service]\n"
-        f"ExecStartPre=-/usr/bin/python3 -I {hook} start fwupd-auto\n"
-        f"ExecStopPost=-/usr/bin/python3 -I {hook} end fwupd-auto\n"
+        (
+            "[Service]\n"
+            f"ExecStartPre=-/usr/bin/python3 -I {hook} start fwupd-auto\n"
+            f"ExecStopPost=-/usr/bin/python3 -I {hook} end fwupd-auto\n"
+        )
     ]
     descripteur = tmp_path / _OWNER_DIR / "fwupd-auto-notify.json"
     assert '"kind": "fwupd"' in descripteur.read_text(encoding="utf-8")

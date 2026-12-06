@@ -243,8 +243,10 @@ def test_scope_user_sans_xdg_runtime_dir_ne_notifie_pas_mais_rend_zero(
     assert runner.calls == []
     assert not state_path(tmp_path).exists()
     assert recorder.messages == [
-        "demo-notify : scope user : XDG_RUNTIME_DIR ou dossier d'état absent, "
-        "aucune action\n"
+        (
+            "demo-notify : scope user : XDG_RUNTIME_DIR ou dossier d'état absent, "
+            "aucune action\n"
+        )
     ]
 
 

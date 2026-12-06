@@ -4,7 +4,7 @@
 
 **linuxtools** — bibliothèque utilitaire Python pour Linux (français).
 
-- Python 3.11+ · stdlib uniquement · Linux only
+- Python 3.12+ · stdlib uniquement · Linux only
 - Dépendances optionnelles : `pydantic>=2.0`, `python-dotenv`, `keyring`
 
 ## Conventions propres au projet

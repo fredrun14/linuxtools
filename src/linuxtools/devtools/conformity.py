@@ -233,9 +233,12 @@ def format_markdown(reports: Sequence[ProjectReport]) -> str:
         lines += ["", "Dérogations appliquées :", *waived]
     lines += [
         "",
-        f"{len(reports)} projet(s), {sum(len(r.ecarts) for r in reports)} écart(s), "
-        f"{sum(len(r.not_evaluated) for r in reports)} non évaluée(s), "
-        f"{len(waived)} dérogation(s)",
+        (
+            f"{len(reports)} projet(s), "
+            f"{sum(len(r.ecarts) for r in reports)} écart(s), "
+            f"{sum(len(r.not_evaluated) for r in reports)} non évaluée(s), "
+            f"{len(waived)} dérogation(s)"
+        ),
     ]
     return "\n".join(lines) + "\n"
 

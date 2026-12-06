@@ -168,16 +168,20 @@ class SecretsProvisioner:
             return PhaseOutcome(
                 success=True,
                 messages=(
-                    f"Fichier de secrets déjà présent, non modifié : "
-                    f"{spec.dest_path} (clés attendues : {names})",
+                    (
+                        f"Fichier de secrets déjà présent, non modifié : "
+                        f"{spec.dest_path} (clés attendues : {names})"
+                    ),
                 ),
             )
         return PhaseOutcome(
             success=True,
             messages=(
-                f"Fichier de secrets créé ({spec.mode:04o}) : "
-                f"{spec.dest_path} — valeurs à renseigner sur ce poste : "
-                f"{names}",
+                (
+                    f"Fichier de secrets créé ({spec.mode:04o}) : "
+                    f"{spec.dest_path} — valeurs à renseigner sur ce poste : "
+                    f"{names}"
+                ),
             ),
         )
 

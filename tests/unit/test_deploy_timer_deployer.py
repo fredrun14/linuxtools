@@ -363,8 +363,10 @@ class TestTimerDeployerLinger:
 
         assert outcome.success is True
         assert outcome.messages == (
-            "Linger inactif pour fred : le timer ne tournera pas hors "
-            "session. À lancer : sudo loginctl enable-linger fred",
+            (
+                "Linger inactif pour fred : le timer ne tournera pas hors "
+                "session. À lancer : sudo loginctl enable-linger fred"
+            ),
         )
 
     def test_deploy_user_linger_inactif_n_appelle_pas_le_logger(self) -> None:

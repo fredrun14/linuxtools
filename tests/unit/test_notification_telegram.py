@@ -419,8 +419,10 @@ class TestIsolation:
         assert opener.chat_ids == [10, 20]
         assert logger.infos == ["Telegram : envoyé à bob"]
         assert logger.warnings == [
-            "Telegram : échec pour alice (bot bloqué ou jamais démarré "
-            "par le destinataire)"
+            (
+                "Telegram : échec pour alice (bot bloqué ou jamais démarré "
+                "par le destinataire)"
+            )
         ]
 
     @pytest.mark.parametrize(
@@ -688,8 +690,10 @@ class TestDansNotifierChain:
         assert delivered is True
         assert len(gotify.sent) == 1
         assert logger.errors == [
-            "Échec de l'envoi via TelegramNotifier : Échec Telegram : "
-            "alice (bot bloqué ou jamais démarré par le destinataire)"
+            (
+                "Échec de l'envoi via TelegramNotifier : Échec Telegram : "
+                "alice (bot bloqué ou jamais démarré par le destinataire)"
+            )
         ]
         for message in logger.all_messages():
             assert "SECRET-TOKEN" not in message

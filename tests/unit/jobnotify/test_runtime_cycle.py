@@ -760,8 +760,10 @@ def test_main_refuse_job_different_du_descripteur(tmp_path: Path) -> None:
 
     assert rc == 0
     assert recorder.messages == [
-        "flatpak-auto-notify : verbe ou job invalide ['start', 'dnf5-auto'] "
-        "(start|end|login|snapshot [flatpak-auto])\n"
+        (
+            "flatpak-auto-notify : verbe ou job invalide ['start', 'dnf5-auto'] "
+            "(start|end|login|snapshot [flatpak-auto])\n"
+        )
     ]
     assert runner.calls == []
     assert files_under(tmp_path) == {}

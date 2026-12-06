@@ -127,7 +127,7 @@ def _is_purgeable(
     return info.st_mtime < cutoff
 
 
-def _purge_names(  # noqa: PLR0913 — helper privé, 7 paramètres indépendants
+def _purge_names(  # noqa: PLR0913, PLR0917 — helper privé, 7 paramètres indépendants
     fd: int,
     log_dir: Path,
     names: list[str],

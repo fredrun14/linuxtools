@@ -584,8 +584,10 @@ class VenvReleaser:
         readlink = self._executor.run(["readlink", "--", str(venv_path)])
         if not readlink.success or Path(readlink.stdout.strip()) != version:
             return (
-                "Purge ignorée : le lien a changé depuis la bascule "
-                "(déploiement concurrent).",
+                (
+                    "Purge ignorée : le lien a changé depuis la bascule "
+                    "(déploiement concurrent)."
+                ),
             )
 
         versions_dir = _versions_dir(venv_path)
@@ -790,12 +792,16 @@ class VenvReleaser:
         """
         versions_dir = _versions_dir(venv_path)
         return (
-            f"construction {versions_dir}/{venv_path.name}-<horodatage> "
-            f"depuis {source_dir}",
+            (
+                f"construction {versions_dir}/{venv_path.name}-<horodatage> "
+                f"depuis {source_dir}"
+            ),
             "pip install --force-reinstall <source> dans la version",
             "vérifications post-install sur la version (chemins redirigés)",
-            f"si {venv_path} est un répertoire réel : migration vers "
-            f"{versions_dir}/{venv_path.name}-<horodatage>-legacy",
+            (
+                f"si {venv_path} est un répertoire réel : migration vers "
+                f"{versions_dir}/{venv_path.name}-<horodatage>-legacy"
+            ),
             f"bascule atomique {venv_path} -> version",
             f"purge (conserve {keep_versions} versions)",
         )

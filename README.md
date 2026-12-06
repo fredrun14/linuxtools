@@ -1,6 +1,6 @@
 # 🐧 Linux Python Utils
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://python.org)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://python.org)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-passing-brightgreen.svg)]()
 [![Code Style](https://img.shields.io/badge/Code%20Style-PEP8-black.svg)]()
@@ -72,11 +72,11 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 
 | Prérequis | Version | Vérification |
 |-----------|---------|--------------|
-| Python | 3.11+ | `python --version` |
+| Python | 3.12+ | `python --version` |
 | pip | 21.0+ | `pip --version` |
 | Linux | Kernel 4.0+ | `uname -r` |
 
-> **Note** : Python 3.11+ est requis car la bibliothèque utilise `tomllib` (stdlib).
+> **Note** : Python 3.12+ est requis (`requires-python = ">=3.12"`, génériques PEP 695 ; `tomllib` est dans la stdlib).
 
 ## 🔧 Installation
 
@@ -3579,11 +3579,11 @@ make test-verbose
 # Lancer un test spécifique
 pytest tests/test_logging.py::TestFileLogger::test_log_info -v
 
-# Vérifier PEP8, ruff et mypy (inclut le gate de format)
+# Vérifier ruff, le format, bandit et mypy
 make lint
 
-# Gate de format seul (ruff format --check sur src/ et les tests devtools)
-make format-check
+# Corriger le style (ruff check --fix) et reformater (ruff format)
+make format
 
 # Tout lancer (lint + tests + build)
 make all
@@ -3659,19 +3659,19 @@ pip install -e .
 <details>
 <summary><b>❌ ModuleNotFoundError: No module named 'tomllib'</b></summary>
 
-**Cause :** Version Python < 3.11.
+**Cause :** Version Python < 3.12.
 
 **Solution :**
 ```bash
 # Vérifier la version
 python --version
 
-# Installer Python 3.11+
+# Installer Python 3.12+
 # Ubuntu/Debian
-sudo apt install python3.11
+sudo apt install python3.12
 
 # Fedora
-sudo dnf install python3.11
+sudo dnf install python3.12
 ```
 </details>
 
@@ -3959,7 +3959,7 @@ Le dépôt est poussé sur deux forges avec des rôles distincts (modèle **Forg
 - **[Forgejo](https://git.ricfasohel.fr/fred/linuxtools)** est la forge de référence :
   `origin` y pointe (fetch + push), le hook `post-commit` (`make hooks`) y pousse chaque
   commit, et `.forgejo/workflows/ci.yml` y exécute la CI complète — lint (PEP 8), mypy
-  strict, tests (matrice Python 3.11-3.14), build + artefacts.
+  strict, tests (matrice Python 3.12-3.14), build + artefacts.
 - **[GitHub](https://github.com/fredrun14/linuxtools)** est un miroir : il ne reçoit un
   commit que si la CI Forgejo est **verte**. Un job `promote` déclenche alors la synchro
   d'un miroir de push Forgejo→GitHub. Côté GitHub, `.github/workflows/release.yml` ne fait

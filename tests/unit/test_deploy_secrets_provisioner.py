@@ -466,8 +466,10 @@ class TestSecretsProvisionerModeTarget:
         )
 
         assert outcome.messages == (
-            f"Fichier de secrets créé (0600) : {dest} — valeurs à "
-            "renseigner sur ce poste : TOKEN, PASS",
+            (
+                f"Fichier de secrets créé (0600) : {dest} — valeurs à "
+                "renseigner sur ce poste : TOKEN, PASS"
+            ),
         )
 
     def test_provision_target_echec_ecriture_retourne_echec(self) -> None:
