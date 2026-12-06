@@ -96,16 +96,16 @@ def _attr_test(attr: str) -> Callable[[Any, Any], bool]:
 
 
 # Critère -> test (nœud, valeur cherchée) ; la valeur n'est jamais interprétée.
-_ENTRY_TESTS: dict[str, Callable[[Any, Any], bool]] = {
+_ENTRY_TESTS: dict[str, Callable[["Entry", Any], bool]] = {
     **{a: _attr_test(a) for a in ("title", "username", "password", "url", "notes")},
     "uuid": lambda entry, wanted: bool(entry.uuid == wanted),
-    "tags": lambda entry, wanted: set(wanted) <= set(entry.tags),
+    "tags": lambda entry, wanted: set(entry.tags).issuperset(wanted),
     "custom": lambda entry, wanted: all(
         k in entry.custom_properties and _matches(entry.custom_properties[k], v)
         for k, v in wanted.items()
     ),
 }
-_GROUP_TESTS: dict[str, Callable[[Any, Any], bool]] = {
+_GROUP_TESTS: dict[str, Callable[["Group", Any], bool]] = {
     "name": _attr_test("name"),
     "notes": _attr_test("notes"),
     "uuid": lambda group, wanted: bool(group.uuid == wanted),
@@ -176,6 +176,17 @@ def check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
         raise TypeError(msg)
 
 
+def _refuse_str(value: object, name: str) -> None:
+    """Refuse une `str` là où l'on attend une collection de textes.
+
+    Raises:
+        TypeError: `value` est une `str` (elle serait éclatée en caractères).
+    """
+    if isinstance(value, str):
+        msg = f"`{name}` doit être une collection de textes, pas une str"
+        raise TypeError(msg)
+
+
 def _walk(element: ET.Element) -> Iterator[ET.Element]:
     """L'élément puis tous ses `Group` et `Entry` descendants (hors historique)."""
     yield element
@@ -216,17 +227,17 @@ def _new_times() -> ET.Element:
     now = _ticks(_now())
     times = ET.Element("Times")
     times.extend(
-        _text_element(tag, now)
-        for tag in (
-            "LastModificationTime",
-            "CreationTime",
-            "LastAccessTime",
-            "ExpiryTime",
-            "LocationChanged",
+        _text_element(tag, value)
+        for tag, value in (
+            ("LastModificationTime", now),
+            ("CreationTime", now),
+            ("LastAccessTime", now),
+            ("ExpiryTime", now),
+            ("Expires", "False"),
+            ("UsageCount", "0"),
+            ("LocationChanged", now),
         )
     )
-    times.insert(4, _text_element("Expires", "False"))
-    times.insert(5, _text_element("UsageCount", "0"))
     return times
 
 
@@ -270,8 +281,16 @@ class _Node:
         return Group(self._root, parent) if parent.tag == "Group" else None
 
     def _parent_element(self) -> ET.Element:
-        """Élément parent, retrouvé depuis la racine du document."""
-        return next(p for p in self._root.iter() if self._element in list(p))
+        """Élément parent, retrouvé depuis la racine du document.
+
+        Raises:
+            ValueError: nœud détaché du document (après `delete`).
+        """
+        parent = next((p for p in self._root.iter() if self._element in list(p)), None)
+        if parent is None:
+            msg = "nœud détaché du document"
+            raise ValueError(msg)
+        return parent
 
     def _stamp(self, tag: str) -> None:
         """Met la date `tag` de `Times` à l'instant courant."""
@@ -469,7 +488,8 @@ class Entry(_Node):
                 self._element.remove(string)
                 self._stamp("LastModificationTime")
                 return
-        raise KeyError(key)
+        msg = "champ personnalisé absent"
+        raise KeyError(msg)
 
     @property
     def path(self) -> list[str]:
@@ -505,8 +525,7 @@ class Entry(_Node):
     @property
     def custom_properties(self) -> dict[str, str]:
         """Champs personnalisés (clé -> valeur), hors champs standard."""
-        reserved = set(_STRING_KEYS.values())
-        return {k: v for k, v in self._strings() if k not in reserved}
+        return {k: v for k, v in self._strings() if k not in _RESERVED_KEYS}
 
 
 class Group(_Node):
@@ -626,6 +645,7 @@ class Group(_Node):
             TypeError: critère inconnu.
         """
         check_fields(criteria, _ENTRY_TESTS)
+        _refuse_str(criteria.get("tags"), "tags")
         scope = [self._element, *(self._scan(recursive=True) if recursive else ())]
         return [
             entry
@@ -667,6 +687,7 @@ class Group(_Node):
         Raises:
             ValueError: deux sous-groupes de même nom sur le chemin.
         """
+        _refuse_str(path, "path")
         group = self
         for name in path:
             matches = [g for g in group.subgroups if g.name == name]

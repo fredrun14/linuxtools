@@ -141,3 +141,20 @@ def test_group_at_homonymes_leve(arbre: ET.Element) -> None:
 
     with pytest.raises(ValueError, match="même nom"):
         racine.group_at(["Web"])
+
+
+def test_find_entries_tags_str_leve_typeerror_meme_sans_entree(
+    arbre: ET.Element,
+) -> None:
+    find: Callable[..., list[_nodes.Entry]] = _groupe(arbre, "Profond").find_entries
+
+    with pytest.raises(TypeError, match="tags"):
+        find(tags="ab", recursive=False)
+
+
+def test_group_at_str_leve_typeerror(arbre: ET.Element) -> None:
+    racine = _groupe(arbre, "Racine")
+    group_at: Callable[..., Group | None] = racine.group_at
+
+    with pytest.raises(TypeError, match="path"):
+        group_at("Web")

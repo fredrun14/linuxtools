@@ -294,3 +294,28 @@ def test_update_valeur_non_texte_leve_typeerror(arbre: ET.Element) -> None:
         update(password=None)
 
     assert entree.password == "s3cret"
+
+
+@pytest.mark.parametrize("nom", ["entree", "groupe"])
+def test_vue_detachee_leve_valueerror(arbre: ET.Element, nom: str) -> None:
+    noeud = _entree(arbre, "autre") if nom == "entree" else _groupe(arbre, "Web")
+    cible = _groupe(arbre, "Racine")
+    noeud.delete()
+
+    with pytest.raises(ValueError, match="détaché"):
+        noeud.parent  # noqa: B018 - l'accès lève
+    with pytest.raises(ValueError, match="détaché"):
+        noeud.move_to(cible)
+    with pytest.raises(ValueError, match="détaché"):
+        noeud.delete()
+
+
+def test_delete_custom_property_absente_ne_cite_pas_le_nom(
+    arbre: ET.Element,
+) -> None:
+    entree = _entree(arbre, "site")
+
+    with pytest.raises(KeyError) as erreur:
+        entree.delete_custom_property("S-SECRET")
+
+    assert "S-SECRET" not in str(erreur.value)
