@@ -145,7 +145,7 @@ def _text_element(tag: str, text: str) -> ET.Element:
     return element
 
 
-def _check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
+def check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
     """Refuse un champ inconnu (message sans valeur).
 
     Raises:
@@ -407,7 +407,7 @@ class Entry(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        _check_fields(fields, EntryUpdate.__annotations__)
+        check_fields(fields, EntryUpdate.__annotations__)
         for attr, value in fields.items():
             key = _STRING_KEYS[attr]
             self._set_string(key, str(value), protect=self._is_protected(key))
@@ -518,7 +518,7 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        _check_fields(fields, GroupUpdate.__annotations__)
+        check_fields(fields, GroupUpdate.__annotations__)
         for attr, value in fields.items():
             _child(self._element, _GROUP_KEYS[attr]).text = str(value)
         self._stamp("LastModificationTime")
@@ -598,7 +598,7 @@ class Group(_Node):
         Raises:
             TypeError: critère inconnu.
         """
-        _check_fields(criteria, _ENTRY_TESTS)
+        check_fields(criteria, _ENTRY_TESTS)
         scope = [self._element, *(self._scan(recursive=True) if recursive else ())]
         return [
             entry
@@ -622,7 +622,7 @@ class Group(_Node):
         Raises:
             TypeError: critère inconnu.
         """
-        _check_fields(criteria, _GROUP_TESTS)
+        check_fields(criteria, _GROUP_TESTS)
         groups = (type(self)(self._root, e) for e in self._scan(recursive=recursive))
         return [
             g for g in groups if all(_GROUP_TESTS[k](g, v) for k, v in criteria.items())
