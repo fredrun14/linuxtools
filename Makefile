@@ -51,7 +51,7 @@ uninstall:
 
 # Tests
 test:
-	uv run pytest tests/unit/ -m "not integration"
+	uv run pytest tests/unit/ -m "not integration and not slow"
 
 test-unit: test
 

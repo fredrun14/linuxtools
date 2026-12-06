@@ -2,11 +2,38 @@
 
 import base64
 import hashlib
+import hmac
 import xml.etree.ElementTree as ET
+import zlib
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
-from linuxtools.keepass.exceptions import CorruptedDatabaseError, CredentialsError
+from argon2.exceptions import HashingError
+
+from linuxtools.keepass._crypto import (
+    CIPHERS,
+    KDFS,
+    REFUSED,
+    STREAMS,
+    Cipher,
+    KdfAlgorithm,
+    KdfSettings,
+)
+from linuxtools.keepass.exceptions import (
+    CorruptedDatabaseError,
+    CredentialsError,
+    UnsupportedFormatError,
+)
 
 _KEY_SIZE = 32
+_SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")  # les deux signatures KeePass
+_SIGNATURE_KDB = bytes.fromhex("03d9a29a65fb4bb5")  # KDB 1.x
+_HEADER_MAC = 2**64 - 1  # indice du HMAC d'en-tête (les blocs : 0, 1, 2...)
+_MAJOR = 4  # version majeure prise en charge (4.0 et 4.1)
+# Champs de l'en-tête interne : flux, clé de flux, pièce jointe.
+_STREAM_ID, _STREAM_KEY, _BINARY = 1, 2, 3
+# Champs de l'en-tête externe : chiffrement, compression, graine, IV, paramètres KDF.
+_CIPHER, _COMPRESSION, _SEED, _IV, _KDF = 2, 3, 4, 7, 11
 
 
 class _RefusingTarget(ET.TreeBuilder):
@@ -113,3 +140,289 @@ def composite_key(*, password: str | None, keyfile: bytes | None) -> bytes:
     if keyfile is not None:
         parts.append(_keyfile_key(keyfile))
     return hashlib.sha256(b"".join(parts)).digest()
+
+
+def _take(buf: bytes, pos: int, size: int) -> tuple[bytes, int]:
+    """Lit `size` octets à `pos`, sans jamais dépasser les octets restants."""
+    if pos + size > len(buf):
+        raise CorruptedDatabaseError("base tronquée")
+    return buf[pos : pos + size], pos + size
+
+
+def _take_sized(buf: bytes, pos: int) -> tuple[bytes, int]:
+    """Lit une valeur précédée de sa longueur sur 4 octets."""
+    size, pos = _take(buf, pos, 4)
+    return _take(buf, pos, int.from_bytes(size, "little"))
+
+
+def _read_fields(buf: bytes, pos: int) -> tuple[list[tuple[int, bytes]], int]:
+    """Lit des champs (id, longueur, valeur) jusqu'au champ de fin (id 0)."""
+    fields: list[tuple[int, bytes]] = []
+    while True:
+        ident, pos = _take(buf, pos, 1)
+        value, pos = _take_sized(buf, pos)
+        if ident[0] == 0:
+            return fields, pos
+        fields.append((ident[0], value))
+
+
+def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
+    """Lit un VariantDictionary en (type, nom, valeur brute), ordre conservé."""
+    entries: list[tuple[int, bytes, bytes]] = []
+    pos = 2  # version du dictionnaire
+    while True:
+        kind, pos = _take(data, pos, 1)
+        if kind[0] == 0:
+            return entries
+        name, pos = _take_sized(data, pos)
+        value, pos = _take_sized(data, pos)
+        entries.append((kind[0], name, value))
+
+
+def _kdf_params(header: dict[int, bytes]) -> dict[bytes, bytes]:
+    """Paramètres de la KDF (`$UUID`, `S`, `I`...), valeurs brutes."""
+    return {name: value for _, name, value in _read_variant(header[_KDF])}
+
+
+def _kdf_settings(header: dict[int, bytes]) -> KdfSettings:
+    """Paramètres de la KDF de l'en-tête (la mémoire y est en octets).
+
+    Raises:
+        KeyError: paramètre ou KDF absent.
+        ValueError: paramètre hors bornes.
+    """
+    params = _kdf_params(header)
+    algorithm = KDFS[params[b"$UUID"]].algorithm
+    if algorithm is KdfAlgorithm.AES_KDF:
+        return KdfSettings(
+            algorithm=algorithm, iterations=int.from_bytes(params[b"R"], "little")
+        )
+    return KdfSettings(
+        algorithm=algorithm,
+        iterations=int.from_bytes(params[b"I"], "little"),
+        memory_kib=int.from_bytes(params[b"M"], "little") // 1024,
+        parallelism=int.from_bytes(params[b"P"], "little"),
+    )
+
+
+def _protected_values(tree: ET.Element) -> Iterator[ET.Element]:
+    """Valeurs protégées, dans l'ordre du document (celui du flux interne)."""
+    return (v for v in tree.iter("Value") if v.get("Protected", "").lower() == "true")
+
+
+@dataclass(repr=False)
+class KdbxFile:
+    """Base KDBX 4 décodée ; `repr` par défaut, sans le contenu.
+
+    Attributes:
+        version: (majeure, mineure), 4.0 ou 4.1 conservée à l'écriture.
+        header: champs d'en-tête externe bruts, hors champ de fin.
+        stream_id: flux des valeurs protégées (2 Salsa20, 3 ChaCha20).
+        binaries: pièces jointes internes brutes (octet d'indicateurs compris).
+        tree: document XML, valeurs protégées en clair.
+    """
+
+    version: tuple[int, int]
+    header: dict[int, bytes]
+    stream_id: int
+    binaries: list[bytes]
+    tree: ET.Element
+
+    @property
+    def cipher(self) -> Cipher:
+        """Chiffrement de base, lu dans l'en-tête."""
+        return CIPHERS[self.header[_CIPHER]].cipher
+
+    @property
+    def kdf(self) -> KdfSettings:
+        """Paramètres de dérivation de clé, lus dans l'en-tête."""
+        return _kdf_settings(self.header)
+
+
+def _check_header(header: dict[int, bytes]) -> None:
+    """Refuse chiffrement, compression ou KDF non pris en charge ; champs requis.
+
+    Raises:
+        UnsupportedFormatError: algorithme refusé ou inconnu.
+        CorruptedDatabaseError: champ requis absent ou paramètre invalide.
+    """
+    cipher = header.get(_CIPHER, b"")
+    if cipher in REFUSED:
+        raise UnsupportedFormatError(
+            f"chiffrement {REFUSED[cipher]} non pris en charge"
+        )
+    if cipher not in CIPHERS:
+        raise UnsupportedFormatError("chiffrement inconnu")
+    if not {_COMPRESSION, _SEED, _IV, _KDF} <= header.keys():
+        raise CorruptedDatabaseError("champ d'en-tête absent")
+    if len(header[_IV]) != CIPHERS[cipher].iv_size:
+        raise CorruptedDatabaseError("IV invalide")
+    if int.from_bytes(header[_COMPRESSION], "little") not in {0, 1}:
+        raise UnsupportedFormatError("compression inconnue")
+    if _kdf_params(header).get(b"$UUID") not in KDFS:
+        raise UnsupportedFormatError("fonction de dérivation inconnue")
+    try:
+        _kdf_settings(header)
+    except (KeyError, ValueError):
+        raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
+
+
+def _derive(key: bytes, header: dict[int, bytes]) -> tuple[bytes, bytes]:
+    """Dérive la clé de chiffrement et la base des clés HMAC (SHA-512)."""
+    params = _kdf_params(header)
+    extra = {n: params[k] for n, k in (("secret", b"K"), ("ad", b"A")) if k in params}
+    transformed = KDFS[params[b"$UUID"]].derive(
+        key, params[b"S"], _kdf_settings(header), **extra
+    )
+    base = header[_SEED] + transformed
+    return hashlib.sha256(base).digest(), hashlib.sha512(base + b"\x01").digest()
+
+
+def _mac(hmac_base: bytes, index: int, data: bytes) -> bytes:
+    """HMAC-SHA256 de `data` avec la clé du bloc `index`."""
+    block_key = hashlib.sha512(index.to_bytes(8, "little") + hmac_base).digest()
+    return hmac.new(block_key, data, "sha256").digest()
+
+
+def _block_mac(hmac_base: bytes, index: int, payload: bytes) -> bytes:
+    """HMAC d'un bloc de données (indice, taille puis contenu)."""
+    head = index.to_bytes(8, "little") + len(payload).to_bytes(4, "little")
+    return _mac(hmac_base, index, head + payload)
+
+
+def _read_blocks(data: bytes, pos: int, hmac_base: bytes) -> bytes:
+    """Vérifie le HMAC de chaque bloc puis les concatène (fin : bloc vide).
+
+    Raises:
+        CorruptedDatabaseError: bloc tronqué ou altéré.
+    """
+    blocks: list[bytes] = []
+    while True:
+        mac, pos = _take(data, pos, 32)
+        payload, pos = _take_sized(data, pos)
+        if not hmac.compare_digest(_block_mac(hmac_base, len(blocks), payload), mac):
+            raise CorruptedDatabaseError("bloc altéré")
+        if not payload:
+            return b"".join(blocks)
+        blocks.append(payload)
+
+
+def _unprotect(text: str, stream: Callable[[bytes], bytes]) -> str | None:
+    """Déchiffre une valeur protégée ; `None` si base64 ou UTF-8 invalide."""
+    try:
+        return stream(base64.b64decode(text, validate=True)).decode()
+    except ValueError:  # binascii.Error et UnicodeDecodeError en dérivent
+        return None
+
+
+def _decrypt_values(tree: ET.Element, stream: Callable[[bytes], bytes]) -> None:
+    """Déchiffre en place les valeurs protégées.
+
+    Raises:
+        CorruptedDatabaseError: valeur illisible (UUID et clé du champ).
+    """
+    for value in _protected_values(tree):
+        clear = _unprotect(value.text or "", stream)
+        if clear is None:
+            uuid, field = next(
+                (
+                    (e.findtext("UUID", ""), s.findtext("Key", ""))
+                    for e in tree.iter("Entry")
+                    for s in e.findall("String")
+                    if s.find("Value") is value
+                ),
+                ("", ""),
+            )
+            # Levée hors de `except` : ni cause ni contexte ne portent d'octets
+            raise CorruptedDatabaseError(
+                f"valeur protégée illisible (entrée {uuid}, champ {field})"
+            ) from None
+        value.text = clear
+
+
+def _read_inner(plain: bytes) -> tuple[int, bytes, list[bytes], bytes]:
+    """Lit l'en-tête interne : (flux, clé de flux, pièces jointes, XML).
+
+    Raises:
+        UnsupportedFormatError: champ interne inconnu.
+        CorruptedDatabaseError: flux ou clé de flux absent.
+    """
+    fields, pos = _read_fields(plain, 0)
+    if any(i not in {_STREAM_ID, _STREAM_KEY, _BINARY} for i, _ in fields):
+        raise UnsupportedFormatError("champ d'en-tête interne inconnu")
+    single = dict(fields)
+    if not {_STREAM_ID, _STREAM_KEY} <= single.keys():
+        raise CorruptedDatabaseError("en-tête interne incomplet")
+    binaries = [v for i, v in fields if i == _BINARY]
+    stream_id = int.from_bytes(single[_STREAM_ID], "little")
+    return stream_id, single[_STREAM_KEY], binaries, plain[pos:]
+
+
+def _read_header(data: bytes) -> tuple[tuple[int, int], dict[int, bytes], int]:
+    """Lit signature, version et champs d'en-tête ; refuse KDB et KDBX 3.
+
+    Returns:
+        (majeure, mineure), champs bruts, position de fin de l'en-tête.
+
+    Raises:
+        UnsupportedFormatError: KDB 1.x ou KDBX 3.
+        CorruptedDatabaseError: signature absente ou en-tête tronqué.
+    """
+    signature, pos = _take(data, 0, 8)
+    if signature == _SIGNATURE_KDB:
+        raise UnsupportedFormatError("format KDB 1.x non pris en charge")
+    if signature != _SIGNATURE:
+        raise CorruptedDatabaseError("signature KeePass absente")
+    raw, pos = _take(data, pos, 4)
+    minor, major = (int.from_bytes(raw[i : i + 2], "little") for i in (0, 2))
+    if major != _MAJOR:
+        raise UnsupportedFormatError(f"format KDBX {major} non pris en charge")
+    fields, end = _read_fields(data, pos)
+    return (major, minor), dict(fields), end
+
+
+def load(data: bytes, key: bytes) -> KdbxFile:
+    """Décode une base KDBX 4 (4.0 ou 4.1).
+
+    Ordre : signature et version, en-tête, algorithmes, puis seulement la
+    dérivation de clé ; HMAC d'en-tête puis de chaque bloc avant déchiffrement.
+
+    Args:
+        data: contenu du fichier.
+        key: clé composite (`composite_key`).
+
+    Returns:
+        La base, valeurs protégées en clair.
+
+    Raises:
+        UnsupportedFormatError: KDB, KDBX 3, algorithme non pris en charge.
+        CredentialsError: HMAC d'en-tête faux (identifiants incorrects).
+        CorruptedDatabaseError: base tronquée, altérée ou illisible.
+    """
+    version, header, end = _read_header(data)
+    _check_header(header)
+    checks, pos = _take(data, end, 64)
+    if hashlib.sha256(data[:end]).digest() != checks[:32]:
+        raise CorruptedDatabaseError("en-tête altéré")
+    try:
+        cipher_key, hmac_base = _derive(key, header)
+    except (ValueError, HashingError):
+        raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
+    if not hmac.compare_digest(_mac(hmac_base, _HEADER_MAC, data[:end]), checks[32:]):
+        raise CredentialsError("identifiants incorrects ou en-tête altéré")
+    ciphertext = _read_blocks(data, pos, hmac_base)
+    try:
+        plain = CIPHERS[header[_CIPHER]].decrypt(cipher_key, header[_IV], ciphertext)
+        if int.from_bytes(header[_COMPRESSION], "little"):
+            plain = zlib.decompress(plain, wbits=31)
+    except (ValueError, zlib.error):  # rembourrage AES invalide, gzip invalide
+        raise CorruptedDatabaseError("contenu illisible") from None
+    stream_id, stream_key, binaries, xml = _read_inner(plain)
+    if stream_id not in STREAMS:
+        raise UnsupportedFormatError("flux de valeurs protégées inconnu")
+    try:
+        tree = parse_xml(xml)
+    except ET.ParseError:
+        raise CorruptedDatabaseError("XML interne illisible") from None
+    _decrypt_values(tree, STREAMS[stream_id](stream_key))
+    return KdbxFile(version, header, stream_id, binaries, tree)

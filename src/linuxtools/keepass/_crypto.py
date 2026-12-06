@@ -165,8 +165,13 @@ def _argon2(kind: Type) -> Callable[..., bytes]:
     return derive
 
 
-def _aes_kdf(key: bytes, salt: bytes, settings: KdfSettings) -> bytes:
-    """Dérive par AES-KDF : `iterations` tours AES-ECB (clé = sel), puis SHA-256."""
+def _aes_kdf(
+    key: bytes, salt: bytes, settings: KdfSettings, **_options: bytes
+) -> bytes:
+    """Dérive par AES-KDF : `iterations` tours AES-ECB (clé = sel), puis SHA-256.
+
+    Les paramètres `secret` et `ad` (Argon2) n'existent pas ici : ignorés.
+    """
     ecb = AES.new(salt, AES.MODE_ECB)
     for _ in range(settings.iterations):
         key = ecb.encrypt(key)
