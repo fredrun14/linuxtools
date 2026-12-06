@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain
-from typing import Any, Self, TypedDict, Unpack, cast
+from typing import Any, Self, TypedDict, Unpack
 from uuid import UUID, uuid4
 
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
@@ -32,6 +32,7 @@ _NOT_XML_CHAR = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010fff
 _EPOCH = datetime(1, 1, 1, tzinfo=UTC)
 _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
+_MAX_ICON = 68
 _ROOT_REMOVAL = "le groupe racine ne peut pas être retiré"
 
 
@@ -42,6 +43,9 @@ class EntryFields(TypedDict, total=False):
     password: str
     url: str
     notes: str
+    tags: Collection[str]
+    icon: int
+    autotype: "AutoType"
 
 
 class EntryUpdate(EntryFields, total=False):
@@ -54,6 +58,7 @@ class GroupFields(TypedDict, total=False):
     """Champs d'un nouveau groupe (`Group.add_group`)."""
 
     notes: str
+    icon: int
 
 
 class GroupUpdate(GroupFields, total=False):
@@ -137,10 +142,20 @@ def _ticks(moment: datetime) -> str:
     return base64.b64encode(seconds.to_bytes(8, "little")).decode()
 
 
-def _child(element: ET.Element, tag: str) -> ET.Element:
-    """Sous-élément `tag`, créé s'il est absent."""
+def _child(
+    element: ET.Element, tag: str, *, before: Collection[str] = ()
+) -> ET.Element:
+    """Sous-élément `tag`, créé s'il est absent (avant les balises `before`)."""
     found = element.find(tag)
-    return found if found is not None else ET.SubElement(element, tag)
+    if found is None:
+        found = ET.Element(tag)
+        element.insert(_index_before(element, before), found)
+    return found
+
+
+def _index_before(element: ET.Element, tags: Collection[str]) -> int:
+    """Position du premier enfant de balise `tags`, sinon la fin."""
+    return next((i for i, c in enumerate(element) if c.tag in tags), len(element))
 
 
 def checked_text(text: str) -> str:
@@ -179,18 +194,66 @@ def check_fields(fields: Collection[str], allowed: Collection[str]) -> None:
         raise TypeError(msg)
 
 
-def _string_values(fields: Mapping[str, object]) -> dict[str, str]:
-    """Champs standard (attribut -> texte) en `String` -> texte contrôlé.
+def _tags_text(tags: Collection[str]) -> str:
+    """Tags au format du fichier (séparés par `;`).
 
-    Tout est contrôlé avant la première écriture : pas de mise à jour partielle.
+    Raises:
+        TypeError: `tags` est une `str`.
+        ValueError: tag vide, contenant `;` ou `,`, ou hors XML 1.0.
+    """
+    _refuse_str(tags, "tags")
+    for tag in tags:
+        if not tag.strip() or _TAG_SEPARATORS.search(tag):
+            msg = "tag vide ou contenant « ; » ou « , »"
+            raise ValueError(msg)
+    return checked_text(";".join(tags))
+
+
+def _icon_number(icon: int) -> int:
+    """Numéro d'icône standard.
+
+    Raises:
+        ValueError: hors de 0 à 68.
+    """
+    if not 0 <= icon <= _MAX_ICON:
+        msg = f"icône hors de 0 à {_MAX_ICON}"
+        raise ValueError(msg)
+    return icon
+
+
+def _checked_autotype(auto: "AutoType") -> "AutoType":
+    """Saisie automatique dont tous les textes sont contrôlés."""
+    checked_text(auto.sequence)
+    for window, keys in auto.associations:
+        checked_text(window)
+        checked_text(keys)
+    return auto
+
+
+# Champ -> contrôle et normalisation (appliqués avant toute écriture).
+_ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
+    **dict.fromkeys(_STRING_KEYS, checked_text),
+    "tags": _tags_text,
+    "icon": _icon_number,
+    "autotype": _checked_autotype,
+}
+_GROUP_PREPARE: dict[str, Callable[[Any], Any]] = {
+    **dict.fromkeys(_GROUP_KEYS, checked_text),
+    "icon": _icon_number,
+}
+
+
+def _prepared(
+    fields: Mapping[str, object], table: Mapping[str, Callable[[Any], Any]]
+) -> dict[str, Any]:
+    """Champs contrôlés selon `table` : pas de mise à jour partielle ensuite.
 
     Raises:
         TypeError: champ inconnu.
-        ValueError: texte hors XML 1.0.
+        ValueError: valeur refusée.
     """
-    check_fields(fields, EntryUpdate.__annotations__)
-    texts = cast("Mapping[str, str]", fields)
-    return {_STRING_KEYS[a]: checked_text(v) for a, v in texts.items()}
+    check_fields(fields, table)
+    return {attr: table[attr](value) for attr, value in fields.items()}
 
 
 def _refuse_str(value: object, name: str) -> None:
@@ -330,6 +393,12 @@ class _Node:
             msg = "nœud détaché du document"
             raise ValueError(msg)
         return parent
+
+    def _write_icon(self, icon: int) -> None:
+        """Écrit l'icône standard (retire l'icône personnalisée)."""
+        _child(self._element, "IconID").text = str(icon)
+        for custom in self._element.findall("CustomIconUUID"):
+            self._element.remove(custom)
 
     def _stamp(self, tag: str) -> None:
         """Met la date `tag` de `Times` à l'instant courant."""
@@ -521,15 +590,9 @@ class Entry(_Node):
         if string is None:
             string = ET.Element("String")
             string.append(_text_element("Key", key))
-            anchor = next(
-                (
-                    i
-                    for i, c in enumerate(self._element)
-                    if c.tag in {"AutoType", "History"}
-                ),
-                len(self._element),
+            self._element.insert(
+                _index_before(self._element, {"AutoType", "History"}), string
             )
-            self._element.insert(anchor, string)
         field = _child(string, "Value")
         field.text = value
         if protect:
@@ -546,15 +609,39 @@ class Entry(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        values = _string_values(fields)
+        values = _prepared(fields, _ENTRY_PREPARE)
         self._record_version()
         self._write(values)
 
-    def _write(self, values: Mapping[str, str]) -> None:
-        """Écrit des champs standard déjà contrôlés, puis horodate."""
-        for key, value in values.items():
-            self._set_string(key, value, protect=self._is_protected(key))
+    def _write(self, values: Mapping[str, Any]) -> None:
+        """Écrit des champs déjà contrôlés, puis horodate."""
+        for attr, value in values.items():
+            if attr in _STRING_KEYS:
+                key = _STRING_KEYS[attr]
+                self._set_string(key, value, protect=self._is_protected(key))
+            elif attr == "tags":
+                _child(self._element, "Tags", before={"Times"}).text = value
+            elif attr == "icon":
+                self._write_icon(value)
+            else:
+                self._write_autotype(value)
         self._stamp("LastModificationTime")
+
+    def _write_autotype(self, auto: "AutoType") -> None:
+        """Remplace `Enabled`, `DefaultSequence` et `Association`, garde le reste."""
+        element = _child(self._element, "AutoType", before={"History"})
+        _child(element, "Enabled").text = str(auto.enabled)
+        _child(element, "DefaultSequence").text = auto.sequence
+        for old in element.findall("Association"):
+            element.remove(old)
+        for window, keys in auto.associations:
+            association = ET.SubElement(element, "Association")
+            association.extend(
+                [
+                    _text_element("Window", window),
+                    _text_element("KeystrokeSequence", keys),
+                ]
+            )
 
     def _record_version(self) -> None:
         """Archive l'état courant dans `History`, borné par `HistoryMaxItems`.
@@ -698,11 +785,11 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        check_fields(fields, GroupUpdate.__annotations__)
-        texts = cast("Mapping[str, str]", fields)
-        values = {_GROUP_KEYS[a]: checked_text(v) for a, v in texts.items()}
-        for tag, value in values.items():
-            _child(self._element, tag).text = value
+        for attr, value in _prepared(fields, _GROUP_PREPARE).items():
+            if attr == "icon":
+                self._write_icon(value)
+            else:
+                _child(self._element, _GROUP_KEYS[attr]).text = value
         self._stamp("LastModificationTime")
 
     def add_entry(self, title: str, **fields: Unpack[EntryFields]) -> Entry:
@@ -718,7 +805,7 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu.
         """
-        values = _string_values({"title": title, **fields})
+        values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)
         auto = ET.Element("AutoType")
         auto.extend(
             [
