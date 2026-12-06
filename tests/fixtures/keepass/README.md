@@ -15,7 +15,9 @@ fichier issu d'un projet amont. Mot de passe jetable `test` (bases avec mot de p
 
 Attention coûts : dériver `kdbx4_aes_aeskdf_88m_mdp.kdbx` ou la base KDBX 3.1 en
 Python prend 10 à 90 s (AES-KDF) ; la KDBX 3.1 est refusée avant toute
-dérivation. Argon2 : ~0,1 s.
+dérivation (`test_load_fixture_kdbx31_refusee_avant_derivation`, seul usage de
+cette base). Le test AES-256 + mot de passe de la CI utilise une base forgée
+(`forge_kdbx4`), la base 88 M n'est lue que par le test `slow`. Argon2 : ~0,1 s.
 
 Non couverts (inatteignables avec `keepassxc-cli`) : Argon2id, icône personnalisée,
 tags, saisie automatique, KDBX 4.1, fichier-clé XML v2.

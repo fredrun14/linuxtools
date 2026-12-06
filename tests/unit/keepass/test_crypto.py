@@ -9,7 +9,6 @@ import pytest
 from linuxtools.keepass._crypto import (
     CIPHERS,
     KDFS,
-    REFUSED,
     STREAMS,
     Cipher,
     KdfAlgorithm,
@@ -57,7 +56,6 @@ def test_kdfsettings_argon2_memoire_inferieure_a_8_fois_parallelism() -> None:
 
 _UUID_AES = bytes.fromhex("31c1f2e6bf714350be5805216afc5aff")
 _UUID_CHACHA = bytes.fromhex("d6038a2b8b6f4cb5a524339a31dbb59a")
-_UUID_TWOFISH = bytes.fromhex("ad68f29f576f4bb9a36ad47af965346c")
 
 
 def test_ciphers_aes_et_chacha_aller_retour() -> None:
@@ -83,11 +81,6 @@ def test_ciphers_aes_et_chacha_aller_retour() -> None:
     assert chacha.iv_size == 12
     assert flux_chacha[:16].hex() == "76b8e0ada0f13d90405d6ae55386bd28"
     assert chacha.decrypt(bytes(32), bytes(12), flux_chacha) == bytes(64)
-
-
-def test_ciphers_twofish_refuse_et_nomme() -> None:
-    assert _UUID_TWOFISH not in CIPHERS
-    assert REFUSED[_UUID_TWOFISH] == "Twofish"
 
 
 def test_streams_salsa20_et_chacha20() -> None:
@@ -150,6 +143,13 @@ _UUID_AES_KDF_V3 = bytes.fromhex("c9d9f39a628a4460bf740d08c18a4fea")
             bytes(range(32)),
             "8af6ccd4952f37a2ae43bbaa0460123e5a5e7623232393bbb6511cb259a19b19",
         ),
+        (  # l'AES-KDF a deux UUID (KDBX 4 et KDBX 3), même dérivation
+            _UUID_AES_KDF_V3,
+            KdfAlgorithm.AES_KDF,
+            KdfSettings(algorithm=KdfAlgorithm.AES_KDF, iterations=3),
+            bytes(range(32)),
+            "8af6ccd4952f37a2ae43bbaa0460123e5a5e7623232393bbb6511cb259a19b19",
+        ),
     ],
 )
 def test_kdfs_derive_vecteurs_externes(
@@ -182,10 +182,6 @@ def test_kdfs_argon2_version_10_differe_de_13() -> None:
     assert KDFS[_UUID_ARGON2ID].derive(cle, sel, v10) != KDFS[_UUID_ARGON2ID].derive(
         cle, sel, v13
     )
-
-
-def test_kdfs_aes_kdf_deux_uuid() -> None:
-    assert KDFS[_UUID_AES_KDF_V3] is KDFS[_UUID_AES_KDF]
 
 
 @pytest.mark.parametrize("extra", [{"secret": b"k"}, {"ad": b"a"}])

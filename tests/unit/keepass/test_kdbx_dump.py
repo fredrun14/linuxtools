@@ -2,13 +2,26 @@
 
 import secrets
 import xml.etree.ElementTree as ET
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from linuxtools.keepass._crypto import Cipher, KdfAlgorithm, KdfSettings
-from linuxtools.keepass._kdbx import KdbxFile, composite_key, dump, load
+from linuxtools.keepass._crypto import CIPHERS, Cipher, KdfAlgorithm, KdfSettings
+from linuxtools.keepass._kdbx import (
+    KdbxFile,
+    _derive,
+    _kdf_params,
+    _read_blocks,
+    _read_header,
+    _read_inner,
+    _read_variant,
+    composite_key,
+    dump,
+    load,
+    parse_xml,
+)
 
 _CLE = bytes(range(32))
 _AES_KDF = KdfSettings(algorithm=KdfAlgorithm.AES_KDF, iterations=1000)
@@ -24,11 +37,27 @@ _XML = (
 )
 
 
-def _empreinte(kdbx: KdbxFile) -> tuple[str, list[bytes], dict[int, bytes]]:
-    """XML canonique (commentaires compris), binaires et champs d'en-tête stables."""
+def _empreinte(
+    kdbx: KdbxFile,
+) -> tuple[str, list[bytes], dict[int, bytes], list[tuple[int, bytes, bytes]]]:
+    """XML canonique, binaires, champs d'en-tête et paramètres KDF stables.
+
+    Exclus : graine (4), IV (7) et sel de la KDF (`S`), tirés à chaque écriture.
+    """
     xml = ET.canonicalize(ET.tostring(kdbx.tree), with_comments=True)
     stables = {k: v for k, v in kdbx.header.items() if k not in {4, 7, 11}}
-    return xml, kdbx.binaries, stables
+    kdf = [e for e in _read_variant(kdbx.header[11]) if e[1] != b"S"]
+    return xml, kdbx.binaries, stables, kdf
+
+
+def _tirages(octets: bytes) -> list[bytes]:
+    """Graine, IV, sel de la KDF et clé du flux interne d'une base écrite par `dump`."""
+    _, header, fin = _read_header(octets)
+    cle_chiffrement, base_hmac = _derive(_CLE, header)
+    chiffre = _read_blocks(octets, fin + 64, base_hmac)
+    clair = CIPHERS[header[2]].decrypt(cle_chiffrement, header[7], chiffre)
+    _, cle_flux, _, _ = _read_inner(zlib.decompress(clair, wbits=31))
+    return [header[4], header[7], _kdf_params(header)[b"S"], cle_flux]
 
 
 @pytest.mark.parametrize(
@@ -69,7 +98,7 @@ def test_dump_aller_retour_empreintes_egales(
 def test_dump_new_aller_retour_toutes_les_combinaisons(
     cipher: Cipher, kdf: KdfSettings, flux: int
 ) -> None:
-    kdbx = KdbxFile.new(cipher, kdf, ET.fromstring(_XML))  # noqa: S314  # littéral
+    kdbx = KdbxFile.new(cipher, kdf, parse_xml(_XML))
     kdbx.stream_id = flux
     kdbx.binaries = [b"\x01piece"]
 
@@ -81,7 +110,7 @@ def test_dump_new_aller_retour_toutes_les_combinaisons(
 
 
 def test_dump_ne_modifie_pas_l_arbre_source() -> None:
-    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, ET.fromstring(_XML))  # noqa: S314
+    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, parse_xml(_XML))
 
     dump(kdbx, _CLE)
 
@@ -99,24 +128,25 @@ def test_dump_deux_fois_renouvelle_les_quatre_valeurs(
         return tirages[-1]
 
     monkeypatch.setattr(secrets, "token_bytes", espion)
-    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, ET.fromstring(_XML))  # noqa: S314
+    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, parse_xml(_XML))
 
     premier, second = dump(kdbx, _CLE), dump(kdbx, _CLE)
 
     assert len(tirages) == 8
     assert len(set(tirages)) == 8  # graine, IV, sel KDF, clé de flux, deux fois
-    assert load(premier, _CLE).header[4] != load(second, _CLE).header[4]
+    # Les quatre valeurs de la sortie diffèrent d'une écriture à l'autre
+    assert all(a != b for a, b in zip(_tirages(premier), _tirages(second), strict=True))
 
 
 def test_dump_conserve_version_41() -> None:
-    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, ET.fromstring(_XML))  # noqa: S314
+    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, parse_xml(_XML))
     kdbx.version = (4, 1)
 
     assert load(dump(kdbx, _CLE), _CLE).version == (4, 1)
 
 
 def test_dump_sans_compression_conserve_le_champ() -> None:
-    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, ET.fromstring(_XML))  # noqa: S314
+    kdbx = KdbxFile.new(Cipher.AES256, _AES_KDF, parse_xml(_XML))
     kdbx.header[3] = bytes(4)
 
     relue = load(dump(kdbx, _CLE), _CLE)

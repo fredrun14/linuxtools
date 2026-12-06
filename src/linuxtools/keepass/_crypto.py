@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from argon2.low_level import Type, hash_secret_raw
 from Cryptodome.Cipher import AES, ChaCha20, Salsa20
@@ -138,6 +139,21 @@ STREAMS: dict[int, Callable[[bytes], Callable[[bytes], bytes]]] = {
 }
 
 
+class _Derive(Protocol):
+    """Dérivation de clé : (clé, sel, paramètres, `secret`, `ad`) -> 32 octets."""
+
+    def __call__(
+        self,
+        key: bytes,
+        salt: bytes,
+        settings: KdfSettings,
+        *,
+        secret: bytes = b"",
+        ad: bytes = b"",
+    ) -> bytes:
+        """Retourne la clé dérivée."""
+
+
 @dataclass(frozen=True)
 class KdfSpec:
     """Une fonction de dérivation : algorithme et dérivation.
@@ -147,10 +163,10 @@ class KdfSpec:
     """
 
     algorithm: KdfAlgorithm
-    derive: Callable[..., bytes]
+    derive: _Derive
 
 
-def _argon2(kind: Type) -> Callable[..., bytes]:
+def _argon2(kind: Type) -> _Derive:
     """Construit la dérivation Argon2 du type demandé (version des paramètres)."""
 
     def derive(

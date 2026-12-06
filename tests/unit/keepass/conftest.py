@@ -44,13 +44,15 @@ def forge_twofish_header() -> bytes:
     return _SIG1 + _SIG2_KDBX + struct.pack("<HH", 0, 4) + corps
 
 
-def variant(entrees: list[tuple[int, bytes, bytes]]) -> bytes:
+def variant(
+    entrees: list[tuple[int, bytes, bytes]], *, version: bytes = b"\x00\x01"
+) -> bytes:
     """Encode un VariantDictionary (type, nom, valeur) écrit depuis la spécification."""
     corps = b"".join(
         bytes([t]) + struct.pack("<I", len(n)) + n + struct.pack("<I", len(v)) + v
         for t, n, v in entrees
     )
-    return b"\x00\x01" + corps + b"\x00"
+    return version + corps + b"\x00"
 
 
 def kdf_aes(

@@ -65,6 +65,7 @@ def parse_xml(data: bytes) -> ET.Element:
 
     Raises:
         CorruptedDatabaseError: le document déclare une DTD.
+        ET.ParseError: le document est mal formé.
     """
     parser = ET.XMLParser(target=_RefusingTarget(insert_comments=True))  # noqa: S314  # nosec B314
     # B314 : la cible refuse tout DOCTYPE, donc aucune entité n'est définissable
@@ -176,9 +177,16 @@ def _write_field(ident: int, value: bytes) -> bytes:
 
 
 def _read_variant(data: bytes) -> list[tuple[int, bytes, bytes]]:
-    """Lit un VariantDictionary en (type, nom, valeur brute), ordre conservé."""
+    """Lit un VariantDictionary en (type, nom, valeur brute), ordre conservé.
+
+    Raises:
+        UnsupportedFormatError: version majeure du dictionnaire autre que 1.
+        CorruptedDatabaseError: dictionnaire tronqué.
+    """
     entries: list[tuple[int, bytes, bytes]] = []
-    pos = 2  # version du dictionnaire
+    version, pos = _take(data, 0, 2)
+    if version[1] != 1:  # octet de poids fort : version majeure
+        raise UnsupportedFormatError("version de VariantDictionary non prise en charge")
     while True:
         kind, pos = _take(data, pos, 1)
         if kind[0] == 0:
@@ -206,14 +214,13 @@ def _kdf_params(header: dict[int, bytes]) -> dict[bytes, bytes]:
     return {name: value for _, name, value in _read_variant(header[_KDF])}
 
 
-def _kdf_settings(header: dict[int, bytes]) -> KdfSettings:
-    """Paramètres de la KDF de l'en-tête (la mémoire y est en octets).
+def _kdf_settings(params: dict[bytes, bytes]) -> KdfSettings:
+    """Paramètres de la KDF (la mémoire y est en octets).
 
     Raises:
         KeyError: paramètre ou KDF absent.
         ValueError: paramètre hors bornes.
     """
-    params = _kdf_params(header)
     algorithm = KDFS[params[b"$UUID"]].algorithm
     if algorithm is KdfAlgorithm.AES_KDF:
         return KdfSettings(
@@ -259,7 +266,7 @@ class KdbxFile:
     @property
     def kdf(self) -> KdfSettings:
         """Paramètres de dérivation de clé, lus dans l'en-tête."""
-        return _kdf_settings(self.header)
+        return _kdf_settings(_kdf_params(self.header))
 
     @classmethod
     def new(cls, cipher: Cipher, kdf: KdfSettings, tree: ET.Element) -> "KdbxFile":
@@ -317,11 +324,12 @@ def _check_header(header: dict[int, bytes]) -> None:
         raise CorruptedDatabaseError("IV invalide")
     if int.from_bytes(header[_COMPRESSION], "little") not in {0, 1}:
         raise UnsupportedFormatError("compression inconnue")
-    if _kdf_params(header).get(b"$UUID") not in KDFS:
+    params = _kdf_params(header)
+    if params.get(b"$UUID") not in KDFS:
         raise UnsupportedFormatError("fonction de dérivation inconnue")
     try:
-        _kdf_settings(header)
-        _ = _kdf_params(header)[b"S"]  # sel ou graine de la KDF
+        _kdf_settings(params)
+        _ = params[b"S"]  # sel ou graine de la KDF
     except (KeyError, ValueError):
         raise CorruptedDatabaseError("paramètres de dérivation invalides") from None
 
@@ -331,7 +339,7 @@ def _derive(key: bytes, header: dict[int, bytes]) -> tuple[bytes, bytes]:
     params = _kdf_params(header)
     extra = {n: params[k] for n, k in (("secret", b"K"), ("ad", b"A")) if k in params}
     transformed = KDFS[params[b"$UUID"]].derive(
-        key, params[b"S"], _kdf_settings(header), **extra
+        key, params[b"S"], _kdf_settings(params), **extra
     )
     base = header[_SEED] + transformed
     return hashlib.sha256(base).digest(), hashlib.sha512(base + b"\x01").digest()

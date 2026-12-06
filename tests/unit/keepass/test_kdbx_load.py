@@ -27,6 +27,7 @@ from .conftest import (
     forge_twofish_header,
     inner,
     kdf_aes,
+    variant,
 )
 
 _CLE = bytes(32)
@@ -93,10 +94,12 @@ def test_load_fixture_riche_valeurs_protegees_et_binaire(
     kdbx = load(donnees, _cle_fichier(dossier_fixtures))
 
     protegees = [
-        v for v in kdbx.tree.iter("Value") if v.get("Protected", "").lower() == "true"
+        v.text
+        for v in kdbx.tree.iter("Value")
+        if v.get("Protected", "").lower() == "true"
     ]
-    assert protegees
-    assert all((v.text or "").isprintable() for v in protegees)
+    # Mots de passe saisis dans KeePassXC : un vide, puis « s1 » (courant + historique)
+    assert protegees == ["", "s1", "s1", "s1", "s1", "s1"]
     assert len(kdbx.binaries) == 1
     assert kdbx.stream_id == 3
 
@@ -349,6 +352,31 @@ def test_load_conserve_les_pieces_jointes_brutes() -> None:
     donnees = forge_kdbx4(inner(b"<KeePassFile/>", (3, b"\x01abc"), (3, b"\x00")), _CLE)
 
     assert load(donnees, _CLE).binaries == [b"\x01abc", b"\x00"]
+
+
+def test_load_forge_aes256_mot_de_passe_rapide() -> None:
+    # Clé composite d'un mot de passe seul, calculée à la main : SHA-256(SHA-256(mdp))
+    cle = hashlib.sha256(hashlib.sha256(b"test").digest()).digest()
+    donnees = forge_kdbx4(inner(b"<KeePassFile/>"), cle)
+
+    kdbx = load(donnees, composite_key(password="test", keyfile=None))
+
+    assert kdbx.cipher is Cipher.AES256
+    assert kdbx.kdf.algorithm is KdfAlgorithm.AES_KDF
+
+
+def test_load_fixture_kdbx31_refusee_avant_derivation(dossier_fixtures: Path) -> None:
+    donnees = (dossier_fixtures / "kdbx31_aes_aeskdf_mdp_cle.kdbx").read_bytes()
+
+    with pytest.raises(UnsupportedFormatError, match="KDBX 3"):
+        load(donnees, bytes(32))
+
+
+def test_load_variantdictionary_version_inconnue_leve_unsupportedformat() -> None:
+    champs = {11: variant(kdf_aes(), version=b"\x00\x02")}
+
+    with pytest.raises(UnsupportedFormatError, match="VariantDictionary"):
+        load(_forge(champs=champs), _CLE)
 
 
 @pytest.mark.slow
