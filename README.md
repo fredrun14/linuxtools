@@ -3502,8 +3502,8 @@ L'installeur en scope `user` refuse de tourner en root.
 
 ## 🔓 Module `keepass` (en cours)
 
-Lecture et écriture des bases KeePass **KDBX 4**. Module en construction : le lot 1
-livre le codec bas niveau, sans API publique exportée.
+Lecture et écriture des bases KeePass **KDBX 4**. Module en construction : les lots 1
+(codec) et 2 (API `Database`, `Group`, `Entry`) sont livrés.
 
 ```bash
 pip install 'linuxtools[keepass]'   # pycryptodomex + argon2-cffi
@@ -3517,10 +3517,33 @@ et/ou fichier-clé. KDBX 3 et Twofish sont refusés (`UnsupportedFormatError`). 
 paramètres KDF hostiles sont refusés avant toute dérivation (Argon2 : 10 000 passes,
 4 Gio, 256 voies ; AES-KDF : 10^9 tours).
 
+**Utilisation** :
+
+```python
+from pathlib import Path
+from linuxtools.keepass import Database
+
+base = Database.create(password="secret", name="Ma base")
+site = base.root.add_group("Web").add_entry("exemple", username="alice", password="x")
+site.set_custom_property("api", "jeton", protect=True)
+base.save(Path("base.kdbx"))        # atomique, mode conservé (sinon 0600)
+
+base = Database.open(Path("base.kdbx"), password="secret")
+trouvees = base.root.find_entries(title="exemple")   # égalité ou re.Pattern, sans XPath
+```
+
+API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
+`recycle_bin`), `Group`, `Entry`, `AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings`
+et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+`UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
+(sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
+collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
+Interopérabilité vérifiée avec `keepassxc-cli` (`tests/integration/`).
+
 **Limites** :
 
 - KDBX 4 seulement.
-- L'API haut niveau `Database` arrive au lot 2.
+- `save()` ne conserve pas le propriétaire ni le groupe du fichier remplacé.
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
   (aucune base de référence produite par KeePassXC).
 - Fixtures et couverture : `tests/fixtures/keepass/README.md`.

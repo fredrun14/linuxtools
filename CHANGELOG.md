@@ -4,17 +4,32 @@
 
 ### Ajouté
 
-- feat(keepass): module `linuxtools.keepass` **en cours** (lot 1, pas encore d'API
-  publique : `__all__` est vide) — codec KDBX 4 bas niveau : lecture (`load`) et
-  écriture (`dump`, `KdbxFile.new`) ; chiffrements AES-256 et ChaCha20 ; dérivation
+- feat(keepass): module `linuxtools.keepass` **en cours** (lot 1) — codec KDBX 4 bas
+  niveau : lecture (`load`) et écriture (`dump`, `KdbxFile.new`) ; chiffrements AES-256 et ChaCha20 ; dérivation
   AES-KDF, Argon2d et Argon2id ; clé composite mot de passe et/ou fichier-clé (binaire,
   hexadécimal, XML v1 et v2) ; extra `keepass` (`pycryptodomex`, `argon2-cffi`) ;
   exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
   `UnsupportedFormatError` (T1 à T8).
 - feat(keepass): KDBX 3 et Twofish refusés (`UnsupportedFormatError`) avant toute
   dérivation de clé (T1 à T8).
+- feat(keepass): API publique du lot 2, exportée par `linuxtools.keepass` (`__all__`) :
+  `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
+  `recycle_bin`), `Group` et `Entry` (lecture, `update`, champs personnalisés, `add_entry`,
+  `add_group`, `move_to`, `delete`, `find_entries`, `find_groups`, `group_at`, sans XPath),
+  `AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions (T9 à T12).
+- feat(keepass): `Database.save()` atomique : sérialisation complète avant toute
+  ouverture, temporaire du dossier cible, mode conservé (sinon 0600), `os.replace`, `fsync`
+  du fichier et du dossier, lien symbolique conservé, temporaire supprimé sur exception ;
+  chemin retenu en absolu (T12, F33).
+- test(keepass): intégration KeePassXC (`keepassxc-cli`) : base écrite par le module
+  relue par KeePassXC et inversement ; job d'intégration de la CI (T13, F24).
 
 ### Sécurité
+
+- fix(keepass): tout texte écrit (champs standards et personnalisés, nom de groupe,
+  nom de base, `create(name=...)`) est contrôlé en un point unique : un caractère hors
+  XML 1.0 lève `ValueError` sans la valeur, avant toute modification, et `save()` ne
+  remplace donc jamais une base saine par une base illisible (F19).
 
 - fix(keepass): bornes de coût des paramètres KDF (Argon2 : 10 000 passes, 4 Gio, 256
   voies ; AES-KDF : 10^9 tours), contrôlées avant toute dérivation ; version Argon2
