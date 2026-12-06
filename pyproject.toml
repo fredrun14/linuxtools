@@ -77,7 +77,7 @@ test = [
 dev = [
     {include-group = "test"},
     "mypy==2.1.0",
-    "ruff==0.15.15",
+    "ruff==0.17.1",
     "bandit[toml]==1.9.4",
     "pip-audit==2.10.1",
     "types-PyYAML==6.0.12.20261122",
@@ -283,7 +283,7 @@ convention = "google"
     "FBT",      # booléens positionnels (mocks, parametrize)
     "INP001",   # tests/ sans __init__.py
     "PLC0415",  # import local dans un test
-    "PLR0913",  # nombreuses fixtures
+    "PLR0913", "PLR0917",  # nombreuses fixtures
     "N806",     # mocks nommes en majuscules (MockClient)
     "DTZ001",   # datetimes fixes sans fuseau
     "N802",     # noms de tests
