@@ -77,6 +77,18 @@ def test_composite_key_xml_mal_forme_hache_le_contenu() -> None:
     assert composite_key(password=None, keyfile=b"<KeyFile><Meta>") == attendu
 
 
+def test_composite_key_fichier_cle_avec_doctype_hache_le_contenu() -> None:
+    # Attendu : SHA-256(SHA-256(contenu)), calculé hors du module
+    xml = (
+        b'<!DOCTYPE KeyFile [<!ENTITY x "y">]>'
+        b"<KeyFile><Key><Data>&x;</Data></Key></KeyFile>"
+    )
+    attendu = bytes.fromhex(
+        "f9d64cd25f7baa214d5f7b812e1c0840aa3155de1f69b45b6bb17e9e2d31c578"
+    )
+    assert composite_key(password=None, keyfile=xml) == attendu
+
+
 def test_composite_key_mot_de_passe_et_fichier_cle() -> None:
     attendu = bytes.fromhex(
         "4ba1dcf39674dcada7b9b8ec533f631883ff18a3064c4908f3f1a5dc349fd4ae"

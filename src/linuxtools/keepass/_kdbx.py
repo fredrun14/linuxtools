@@ -82,8 +82,8 @@ def _xml_keyfile_key(keyfile: bytes) -> bytes | None:
     """
     try:
         root = parse_xml(keyfile)
-    except ET.ParseError:
-        return None  # XML mal formé : fichier quelconque, haché tel quel
+    except (ET.ParseError, CorruptedDatabaseError):
+        return None  # XML mal formé ou avec DTD : fichier quelconque, haché tel quel
     data = root.find("Key/Data")
     version = root.findtext("Meta/Version", default="")
     if root.tag != "KeyFile" or data is None or not data.text:
