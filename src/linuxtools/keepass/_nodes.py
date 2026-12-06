@@ -8,10 +8,10 @@ n'apparaissent dans un `repr`.
 import base64
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Self, TypedDict, Unpack
+from typing import Any, Self, TypedDict, Unpack
 from uuid import UUID, uuid4
 
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
@@ -55,6 +55,70 @@ class GroupUpdate(GroupFields, total=False):
     """Champs modifiables d'un groupe (`Group.update`)."""
 
     name: str
+
+
+class EntryCriteria(TypedDict, total=False):
+    """Critères de `find_entries` (tous doivent être satisfaits).
+
+    `str` : égalité exacte ; `re.Pattern` : `search`.
+    """
+
+    title: str | re.Pattern[str]
+    username: str | re.Pattern[str]
+    password: str | re.Pattern[str]
+    url: str | re.Pattern[str]
+    notes: str | re.Pattern[str]
+    uuid: UUID
+    tags: Collection[str]
+    custom: Mapping[str, str | re.Pattern[str]]
+
+
+class GroupCriteria(TypedDict, total=False):
+    """Critères de `find_groups` (tous doivent être satisfaits)."""
+
+    name: str | re.Pattern[str]
+    notes: str | re.Pattern[str]
+    uuid: UUID
+
+
+def _matches(value: str, wanted: str | re.Pattern[str]) -> bool:
+    """Égalité exacte pour un `str`, `search` pour une expression régulière."""
+    if isinstance(wanted, re.Pattern):
+        return wanted.search(value) is not None
+    return wanted == value
+
+
+def _attr_test(attr: str) -> Callable[[Any, Any], bool]:
+    """Critère sur l'attribut `attr` d'un nœud."""
+    return lambda node, wanted: _matches(getattr(node, attr), wanted)
+
+
+# Critère -> test (nœud, valeur cherchée) ; la valeur n'est jamais interprétée.
+_ENTRY_TESTS: dict[str, Callable[[Any, Any], bool]] = {
+    **{a: _attr_test(a) for a in ("title", "username", "password", "url", "notes")},
+    "uuid": lambda entry, wanted: bool(entry.uuid == wanted),
+    "tags": lambda entry, wanted: set(wanted) <= set(entry.tags),
+    "custom": lambda entry, wanted: all(
+        k in entry.custom_properties and _matches(entry.custom_properties[k], v)
+        for k, v in wanted.items()
+    ),
+}
+_GROUP_TESTS: dict[str, Callable[[Any, Any], bool]] = {
+    "name": _attr_test("name"),
+    "notes": _attr_test("notes"),
+    "uuid": lambda group, wanted: bool(group.uuid == wanted),
+}
+
+
+def _subgroups(
+    element: ET.Element, skip: str | None, *, deep: bool
+) -> Iterator[ET.Element]:
+    """Sous-groupes de `element` (descendants si `deep`), sauf le groupe `skip`."""
+    for child in element.findall("Group"):
+        if child.findtext("UUID") != skip:
+            yield child
+            if deep:
+                yield from _subgroups(child, skip, deep=deep)
 
 
 def _now() -> datetime:
@@ -510,6 +574,81 @@ class Group(_Node):
         self._element.append(element)
         group = type(self)(self._root, element)
         group.update(**fields)
+        return group
+
+    def _scan(self, *, recursive: bool) -> Iterator[ET.Element]:
+        """Sous-groupes à parcourir, corbeille exclue (sauf si la recherche en part)."""
+        bin_uuid = self._root.findtext("Meta/RecycleBinUUID")
+        return _subgroups(self._element, bin_uuid, deep=recursive)
+
+    def find_entries(
+        self, *, recursive: bool = True, **criteria: Unpack[EntryCriteria]
+    ) -> list[Entry]:
+        """Cherche des entrées (historique et corbeille exclus).
+
+        La corbeille n'est parcourue que si la recherche part d'elle.
+
+        Args:
+            recursive: parcourt aussi les sous-groupes.
+            **criteria: critères (`EntryCriteria`), tous satisfaits.
+
+        Returns:
+            Les entrées trouvées, dans l'ordre du document.
+
+        Raises:
+            TypeError: critère inconnu.
+        """
+        _check_fields(criteria, _ENTRY_TESTS)
+        scope = [self._element, *(self._scan(recursive=True) if recursive else ())]
+        return [
+            entry
+            for element in scope
+            for entry in Group(self._root, element).entries
+            if all(_ENTRY_TESTS[k](entry, v) for k, v in criteria.items())
+        ]
+
+    def find_groups(
+        self, *, recursive: bool = True, **criteria: Unpack[GroupCriteria]
+    ) -> list[Self]:
+        """Cherche des sous-groupes (corbeille exclue, sauf si la recherche en part).
+
+        Args:
+            recursive: parcourt aussi les descendants (sinon : sous-groupes directs).
+            **criteria: critères (`GroupCriteria`), tous satisfaits.
+
+        Returns:
+            Les groupes trouvés, dans l'ordre du document.
+
+        Raises:
+            TypeError: critère inconnu.
+        """
+        _check_fields(criteria, _GROUP_TESTS)
+        groups = (type(self)(self._root, e) for e in self._scan(recursive=recursive))
+        return [
+            g for g in groups if all(_GROUP_TESTS[k](g, v) for k, v in criteria.items())
+        ]
+
+    def group_at(self, path: Sequence[str]) -> Self | None:
+        """Retrouve un sous-groupe par ses noms successifs.
+
+        Args:
+            path: noms des groupes, depuis ce groupe.
+
+        Returns:
+            Le groupe, ou `None` s'il n'existe pas.
+
+        Raises:
+            ValueError: deux sous-groupes de même nom sur le chemin.
+        """
+        group = self
+        for name in path:
+            matches = [g for g in group.subgroups if g.name == name]
+            if len(matches) > 1:
+                msg = "plusieurs sous-groupes portent le même nom"
+                raise ValueError(msg)
+            if not matches:
+                return None
+            group = matches[0]
         return group
 
     @property
