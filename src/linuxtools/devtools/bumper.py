@@ -5,6 +5,7 @@ converti en ``BumpOutcome`` (statut + détail).
 """
 
 # stdlib
+import contextlib
 import re
 import shutil
 import tempfile
@@ -500,6 +501,10 @@ class ConsumerBumper:
         # n'est pas couvert (uv ignore alors ``UV_FROZEN``) ; même effet attendu
         # pour ``--no-frozen``.
         commit_env = {k: v for k, v in space.env.items() if k != "UV_NO_SOURCES"}
+        # Un hook qui appelle ``make lint`` lit ``.venv/bin/...`` : le venv du
+        # bumper vit hors du worktree, on l'y rend visible par un lien.
+        with contextlib.suppress(FileExistsError):
+            (space.worktree / ".venv").symlink_to(space.tmp / "venv")
         commit_env["UV_FROZEN"] = "1"
         self._step(
             ["git", "commit", "-F", "-"],
