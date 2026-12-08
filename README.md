@@ -102,6 +102,7 @@ pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
 pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
 pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (module keepass)
+pip install -e ".[http]"         # requests (linuxtools.webapi, network.router, updates)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
 
@@ -2094,7 +2095,7 @@ Vérification de mise à jour disponible via les **releases Forgejo** du dépôt
 ```python
 from linuxtools import check_for_update, format_update_notice
 from linuxtools.credentials import CredentialManager
-from webapitools.apps.forgejo import ForgejoClient
+from linuxtools.webapi.apps.forgejo import ForgejoClient  # extra `http`
 
 # Client Forgejo authentifié, construit par l'appelant (jamais par
 # check_for_update, injection de dépendance).
@@ -2204,7 +2205,7 @@ admis ; la réactivation, édition explicite, est refusée si l'IP est prise.
 | `NetworkScanner` | `AsusRouterScanner` | Scan via API HTTP du routeur ASUS (sans root) |
 | `DeviceRepository` | `JsonDeviceRepository` | Persistance JSON de l'inventaire |
 | `DhcpReservationManager` | `LinuxDhcpReservationManager` | Réservations DHCP (export config dnsmasq) |
-| `RouterDhcpManager` (← `DhcpReservationManager`) | `AsusRouterDhcpManager` | **Déprécié depuis 2.8.0** (`DeprecationWarning` à l'instanciation, suppression en 3.0.0 : utiliser `webapitools router-dhcp` / `AsusRouterActuator`). Réservations DHCP appliquées directement au routeur ASUS |
+| `RouterDhcpManager` (← `DhcpReservationManager`) | `AsusRouterDhcpManager` | **Déprécié depuis 2.8.0** (`DeprecationWarning` à l'instanciation, suppression en 3.0.0 : utiliser `webapitools router-dhcp` / `linuxtools.webapi.apps.router_actuator.AsusRouterActuator`). Réservations DHCP appliquées directement au routeur ASUS |
 | `DnsManager` | `LinuxHostsFileManager` | Gestion `/etc/hosts` |
 | `DnsManager` | `LinuxDnsmasqConfigGenerator` | Génération config dnsmasq |
 | `DeviceReporter` | `ConsoleTableReporter` | Tableau ASCII |

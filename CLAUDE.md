@@ -35,10 +35,10 @@ rien ne se propage seul. Après le tag :
    n'utiliser qu'avec l'accord de l'utilisateur. Sans l'option, la PR reste à
    ouvrir à la main. La commande ne crée ni tag, ni force-push. Un consommateur laissé en retard est un choix assumé
    et consigné, pas un oubli.
-   Limites : un projet sans contrat est REFUSÉ ; `scanNetHome` reste BLOQUÉ tant
-   que `webapitools` (sa dépendance maison, épinglée par tag) n'a pas de tag
-   référençant la nouvelle version : la commande le rapporte sans le contourner,
-   et le tag de `webapitools` se crée à la main. Un vert local ne garantit pas la
+   Limites : un projet sans contrat est REFUSÉ. Depuis 5.0.0, linuxtools ne dépend
+   d'aucun projet maison (socle HTTP dans `linuxtools.webapi`, extra `http`) ; un
+   consommateur qui épingle encore `webapitools` reste BLOQUÉ tant que celui-ci n'a
+   pas de tag référençant la nouvelle version (tag créé à la main). Un vert local ne garantit pas la
    CI du consommateur : la CI Forgejo reste juge.
 4. Les copies déployées sur le nœud pve (`/opt/<appli>/venv`) ne suivent qu'à
    leur redéploiement.
