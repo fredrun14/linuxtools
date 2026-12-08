@@ -38,9 +38,9 @@ class Status(Enum):
 
 
 _FAILURES = frozenset({Status.REFUSE, Status.BLOQUE, Status.ECHEC, Status.PUSH_ECHOUE})
-# Statuts dont le détail est rendu : échecs, plan simulé, et attente
-# (le détail dit si la branche distante a été vérifiée ou non).
-_DETAILED = _FAILURES | {Status.SIMULE, Status.EN_ATTENTE}
+# Statuts dont le détail est rendu : échecs, plan simulé, attente (le
+# détail dit si la branche distante a été vérifiée) et URL de PR après push.
+_DETAILED = _FAILURES | {Status.SIMULE, Status.EN_ATTENTE, Status.POUSSE}
 
 
 @dataclass(frozen=True)

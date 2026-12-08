@@ -73,16 +73,18 @@ def test_format_report_tronque_le_detail() -> None:
     assert "10 ligne(s) tronquée(s)" in rapport
 
 
-def test_format_report_detail_des_echecs_et_simulations_seulement() -> None:
+def test_format_report_detail_des_echecs_simulations_et_urls_de_pr() -> None:
     outcomes = [
-        _outcome(Status.POUSSE, "ok", "bruit"),
+        _outcome(Status.COMMITE, "ok", "bruit"),
         _outcome(Status.SIMULE, "sim", "plan simulé"),
+        _outcome(Status.POUSSE, "ok", "https://forge/x/pulls/3"),
     ]
 
     rapport = format_report(outcomes)
 
     assert "bruit" not in rapport
     assert "plan simulé" in rapport
+    assert "https://forge/x/pulls/3" in rapport
 
 
 def test_format_report_sans_detail_pas_de_bloc_details() -> None:

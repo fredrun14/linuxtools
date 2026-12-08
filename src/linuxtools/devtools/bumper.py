@@ -52,6 +52,8 @@ _DEFAULT_BRANCH_RE = re.compile(
 )
 # Identifiant d'objet complet (SHA-1 ou SHA-256) tel que rendu par ls-remote.
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+# URL de PR rendue par Forgejo dans la réponse d'un push AGit.
+_PR_URL_RE = re.compile(r"https://\S+/pulls/\d+")
 _SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 _UNRELEASED = "## [Non publié]"
 _BUMP_FILES = frozenset({"pyproject.toml", "CHANGELOG.md", "uv.lock"})
@@ -155,6 +157,7 @@ class ConsumerBumper:
         root: Path,
         dry_run: bool,
         push: bool,
+        open_pr: bool = False,
         co_author: str,
         timeout: float = 600.0,
     ) -> None:
@@ -167,6 +170,8 @@ class ConsumerBumper:
             root: Dossier contenant les dépôts frères.
             dry_run: Simuler sans écrire ni fetch.
             push: Pousser la branche vers ``origin``.
+            open_pr: Ouvrir aussi la PR (push AGit vers ``refs/for``) ;
+                ouvrir la PR vaut merge dès que la CI est verte.
             co_author: Trailer ``Nom <adresse>`` du commit.
             timeout: Délai par commande, en secondes.
 
@@ -183,6 +188,7 @@ class ConsumerBumper:
         self._root = root
         self._dry_run = dry_run
         self._push = push
+        self._open_pr = open_pr
         self._co_author = co_author
         self._timeout = int(timeout)
         self._branch = "chore/pin-linuxtools-" + tag[1:].replace(".", "-")
@@ -568,8 +574,13 @@ class ConsumerBumper:
         )
         remote_sha = remote.stdout.split()[:1]
         if remote.success and remote_sha == [head]:
+            url = self._open_pull_request(plan, cwd, checks) if self._open_pr else ""
             return BumpOutcome(
-                consumer.name, plan.manifest.tag, Status.POUSSE, checks=checks
+                consumer.name,
+                plan.manifest.tag,
+                Status.POUSSE,
+                checks=checks,
+                detail=url,
             )
         raise _AbortError(
             Status.PUSH_ECHOUE,
@@ -577,6 +588,31 @@ class ConsumerBumper:
             f"conservée) :\n{_output(pushed)}",
             checks=checks,
         )
+
+    def _open_pull_request(self, plan: _Plan, cwd: str, checks: str) -> str:
+        """Ouvre la PR par push AGit ; retourne son URL (vide si non lue)."""
+        pushed = self._executor.run(
+            [
+                "git",
+                "push",
+                "origin",
+                f"refs/heads/{plan.branch}:refs/for/{plan.default_branch}",
+                "-o",
+                f"topic={plan.branch}",
+                "-o",
+                f"title=chore(deps): épingler linuxtools en {self._tag}",
+            ],
+            cwd=cwd,
+            timeout=self._timeout,
+        )
+        if not pushed.success:
+            raise _AbortError(
+                Status.PUSH_ECHOUE,
+                f"branche poussée, PR non ouverte :\n{_output(pushed)}",
+                checks=checks,
+            )
+        found = _PR_URL_RE.search(_output(pushed))
+        return found[0] if found else ""
 
     # -- exécution -----------------------------------------------------
 
@@ -792,4 +828,6 @@ class ConsumerBumper:
             "contrôles : " + " ; ".join(" ".join(check) for check in manifest.checks)
         )
         lines.append("push : " + ("origin" if self._push else "désactivé"))
+        if self._open_pr:
+            lines.append(f"PR : ouverte vers {plan.default_branch} (push AGit)")
         return "\n".join(lines)

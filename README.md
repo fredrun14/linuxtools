@@ -3867,6 +3867,7 @@ uv run python -m linuxtools.devtools bump-consumers v2.11.1 --dry-run
 | `--only NOM` / `--exclude NOM` | Sélection répétable, mutuellement exclusives |
 | `--dry-run`, `-n` | Simule et rend le plan, sans écrire ni fetch |
 | `--no-push` | Commit sans push (statut COMMITÉ) |
+| `--open-prs` | Ouvre aussi la PR (push AGit vers `refs/for/<base>` en SSH, sans jeton) ; **vaut merge si la CI est verte** ; incompatible avec `--no-push` |
 | `--co-authored-by` | Trailer `Co-Authored-By` du commit |
 
 **Contrat consommateur** : chaque projet déclare dans son `pyproject.toml`
@@ -3899,7 +3900,8 @@ linuxtools), ÉCHEC (contrôle ou commande en erreur, montée annulée), PUSH
 
 **Garde-fous** :
 
-- jamais de PR, de tag ni de force-push : la PR reste à ouvrir à la main ;
+- jamais de tag ni de force-push ; la PR n'est ouverte que sur `--open-prs` (base lue
+  depuis `origin/HEAD`, URL de la PR rendue dans le rapport) ;
 - push vers `origin` seul, dont toutes les URL (fetch et push) doivent être sur
   `git.ricfasohel.fr`, avec refspec explicite et SHA vérifié par `ls-remote` ;
 - travail dans un worktree temporaire (`mkdtemp` 0700) basé sur
