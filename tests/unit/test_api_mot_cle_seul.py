@@ -959,6 +959,8 @@ def test_import_signale_une_seule_fois_un_sous_paquet_casse(
         (ModuleNotFoundError(name="keyring"), True),
         # sous-module introuvable d'un extra installé : faute, pas une absence d'extra
         (ModuleNotFoundError(name="keyring.backends"), False),
+        # tiers inconnu absent : faute, pas un extra déclaré
+        (ModuleNotFoundError(name="httpx"), False),
         (ModuleNotFoundError(name="linuxtools.fantome"), False),
         (ModuleNotFoundError(), False),
         (ImportError("symbole manquant", name="keyring"), False),

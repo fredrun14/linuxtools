@@ -499,7 +499,7 @@ __all__ = [  # noqa: RUF022 — regroupé par domaine (sections commentées)
     "validate_mac",
     "validate_cidr",
     "validate_hostname",
-    # Network - Routeur ASUS (extra `network`, réexport paresseux)
+    # Network - Routeur ASUS (extra `http`, réexport paresseux)
     "AsusRouterClient",
     "AsusRouterDhcpManager",
     "AsusRouterMacFilterManager",
