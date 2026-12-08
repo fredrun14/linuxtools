@@ -17,14 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Même motif que le job `test` : [tool.uv.sources] résout webapitools
-      # en chemin ../webapitools, il faut le cloner en dépôt frère avant
-      # `uv sync`, même si `lint` ne l'importe jamais lui-même.
-      - name: Cloner webapitools (dépôt frère)
-        run: >-
-          git clone --depth 1
-          https://git.ricfasohel.fr/fred/webapitools.git ../webapitools
-
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -50,22 +42,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # [tool.uv.sources] résout webapitools en chemin ../webapitools :
-      # il faut un dépôt FRÈRE du répertoire de travail. Clone anonyme
-      # en HTTPS : webapitools est public sur ce Forgejo, aucun secret
-      # requis. Motif repris tel quel de webapitools/.forgejo/workflows/
-      # ci.yml (jobs test/type), qui résout le même besoin en sens
-      # inverse (../linuxtools).
-      #
-      # ⚠ C'est le HEAD de master qui est cloné, pas une version
-      # épinglée : une évolution incompatible de webapitools rendra
-      # cette CI rouge sans le moindre commit ici — même compromis
-      # assumé que côté webapitools.
-      - name: Cloner webapitools (dépôt frère)
-        run: >-
-          git clone --depth 1
-          https://git.ricfasohel.fr/fred/webapitools.git ../webapitools
-
       - name: Install uv (+ Python ${{ matrix.python-version }})
         uses: astral-sh/setup-uv@v5
         with:
@@ -75,10 +51,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
 
-      # `network` est couvert par --all-extras : tests/unit/test_network_router.py
-      # et tests/unit/test_updates_checker.py importent webapitools (extra
-      # optionnel depuis pyproject.toml v2.1.0, cf.
-      # CDC-20260910-Casser-Cycle-Webapitools.md).
+      # `http` (requests) est couvert par --all-extras : le socle
+      # linuxtools.webapi et ses tests l'importent.
       - name: Synchroniser les dépendances (+ groupe dev, tous les extras)
         run: uv sync --all-extras
 
@@ -96,11 +70,6 @@ jobs:
     # couverture du job test.
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cloner webapitools (dépôt frère)
-        run: >-
-          git clone --depth 1
-          https://git.ricfasohel.fr/fred/webapitools.git ../webapitools
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -135,11 +104,6 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cloner webapitools (dépôt frère)
-        run: >-
-          git clone --depth 1
-          https://git.ricfasohel.fr/fred/webapitools.git ../webapitools
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5

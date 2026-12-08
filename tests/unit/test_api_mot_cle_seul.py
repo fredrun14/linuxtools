@@ -66,12 +66,12 @@ def test_booleens_sont_mot_cle_seul(
 _PAQUET = "linuxtools"
 
 
-# Extras optionnels dont l'absence est tolérée (noms d'import) : webapitools
-# (extra ``network``), pydantic (``validation``), dotenv et keyring
+# Extras optionnels dont l'absence est tolérée (noms d'import) : requests
+# (extra ``http``), pydantic (``validation``), dotenv et keyring
 # (``credentials``), Cryptodome et argon2 (``keepass``). Tout autre import tiers
 # manquant est une faute, pas un extra.
 _EXTRAS_CONNUS = frozenset(
-    {"webapitools", "pydantic", "dotenv", "keyring", "Cryptodome", "argon2"}
+    {"requests", "pydantic", "dotenv", "keyring", "Cryptodome", "argon2"}
 )
 
 
@@ -953,13 +953,12 @@ def test_import_signale_une_seule_fois_un_sous_paquet_casse(
 @pytest.mark.parametrize(
     ("exception", "attendu"),
     [
-        (ModuleNotFoundError(name="webapitools"), True),
+        (ModuleNotFoundError(name="requests"), True),
         (ModuleNotFoundError(name="pydantic"), True),
         (ModuleNotFoundError(name="dotenv"), True),
         (ModuleNotFoundError(name="keyring"), True),
         # sous-module introuvable d'un extra installé : faute, pas une absence d'extra
         (ModuleNotFoundError(name="keyring.backends"), False),
-        (ModuleNotFoundError(name="requests"), False),
         (ModuleNotFoundError(name="linuxtools.fantome"), False),
         (ModuleNotFoundError(), False),
         (ImportError("symbole manquant", name="keyring"), False),
@@ -990,9 +989,7 @@ class _ModuleParesseux(ModuleType):
 
 def test_export_d_un_extra_absent_est_ignore() -> None:
     # Arrange
-    module = _ModuleParesseux(
-        "linuxtools.fictif", ModuleNotFoundError(name="webapitools")
-    )
+    module = _ModuleParesseux("linuxtools.fictif", ModuleNotFoundError(name="requests"))
 
     # Act
     objets = _surface_publique([module])

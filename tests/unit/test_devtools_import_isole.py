@@ -9,11 +9,11 @@ import pytest
 
 from linuxtools.devtools.bumper import _tag_tuple
 
-# Importe tous les modules de devtools avec `webapitools` (extra `network`)
+# Importe tous les modules de devtools avec `requests` (extra `http`)
 # rendu introuvable : `sys.modules[nom] = None` fait lever ImportError.
 _SCRIPT = """
 import importlib, sys
-sys.modules["webapitools"] = None
+sys.modules["requests"] = None
 sys.modules["yaml"] = None
 for nom in ("bumper", "changelog", "cli", "discovery", "lockfile",
             "manifest", "report", "policy", "snapshot", "rules", "conformity",
@@ -22,8 +22,8 @@ for nom in ("bumper", "changelog", "cli", "discovery", "lockfile",
 """
 
 
-def test_devtools_importable_sans_extra_network() -> None:
-    """Tous les modules devtools s'importent sans `webapitools` ni `yaml`."""
+def test_devtools_importable_sans_extra_http() -> None:
+    """Tous les modules devtools s'importent sans `requests` ni `yaml`."""
     # args fixes, sans entrée externe
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", _SCRIPT],
