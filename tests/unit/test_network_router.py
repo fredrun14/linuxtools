@@ -3,10 +3,10 @@
 Valide en particulier que les appareils offline (isOnline==0)
 sont bien inclus dans les resultats du scan.
 
-``AsusRouterClient`` est desormais fourni par ``webapitools`` (temps
+``AsusRouterClient`` est desormais fourni par ``linuxtools.webapi`` (temps
 2/3 du chantier cross-repo) : les tests de son transport HTTP bas
 niveau (login/logout/get_nvram/set_mac_filter, contexte SSL, urllib)
-vivent cote ``webapitools`` (``test_asus_router.py``), pas ici. Ce
+vivent cote ``linuxtools.webapi`` (``tests/unit/webapi/``), pas ici. Ce
 fichier ne teste plus que les 3 adaptateurs metier de linuxtools, en
 injectant un ``AsusRouterClient`` mocke.
 """
@@ -16,7 +16,6 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from webapitools.core.exceptions import AuthError
 
 from linuxtools.network.config import DhcpRange, NetworkConfig
 from linuxtools.network.ip_utils import (
@@ -38,6 +37,7 @@ from linuxtools.network.router._nvram import (
     _parse_nvram_reservations,
 )
 from linuxtools.network.vendors import _infer_type_from_vendor
+from linuxtools.webapi.core.exceptions import AuthError
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -69,7 +69,7 @@ def network_config() -> NetworkConfig:
 
 @pytest.fixture
 def mock_client() -> MagicMock:
-    """Client HTTP mocke (spec sur webapitools.AsusRouterClient)."""
+    """Client HTTP mocke (spec sur linuxtools.webapi AsusRouterClient)."""
     return MagicMock(spec=AsusRouterClient)
 
 
@@ -534,7 +534,7 @@ class TestAsusRouterScannerScan:
         """scan() appelle login() sans argument.
 
         Les credentials sont passes au constructeur du client
-        webapitools, pas a login().
+        linuxtools.webapi, pas a login().
         """
         mock_client.get_clients.return_value = []
         mock_client.get_dhcp_leases.return_value = {}
@@ -904,7 +904,7 @@ class TestSecuriteRouter:
     """Tests des corrections de securite dans router.py.
 
     Le transport HTTP (login/logout/get_nvram/set_mac_filter bas
-    niveau) vit desormais cote webapitools : seuls les helpers
+    niveau) vit desormais cote linuxtools.webapi : seuls les helpers
     restes dans linuxtools (RouterConfig, _validate_router_url,
     _ip_to_int) sont testes ici.
     """
@@ -1092,10 +1092,10 @@ class TestAsusRouterMacFilterManager:
 
 
 # ---------------------------------------------------------------------------
-# Tests de traduction AuthError (webapitools) -> RouterAuthError
+# Tests de traduction AuthError (linuxtools.webapi) -> RouterAuthError
 #
-# Point trouve en verification independante du temps 1 (webapitools) :
-# webapitools.AsusRouterClient.login() leve AuthError, pas
+# Point trouve en verification independante du temps 1 (webapi) :
+# AsusRouterClient.login() leve AuthError, pas
 # RouterAuthError, alors que ce dernier fait partie du contrat
 # documente sur les ABC (network/base.py). Chaque adaptateur doit
 # traduire l'exception a la frontiere.
@@ -1154,30 +1154,28 @@ class TestReexportAsusRouterClient:
     """Verifie le contrat Q-03 : re-export d'AsusRouterClient.
 
     AsusRouterClient reste importable depuis
-    linuxtools.network(.router) et pointe vers la classe webapitools
+    linuxtools.network(.router) et pointe vers la classe linuxtools.webapi
     (aucun changement pour les consommateurs existants, ex.
     scanNetHome, temps 3/3 du chantier cross-repo).
     """
 
     def test_import_depuis_network_router(self) -> None:
         """from linuxtools.network.router import AsusRouterClient."""
-        import webapitools
-
         from linuxtools.network.router import (
             AsusRouterClient as AsusRouterClientDepuisRouter,
         )
+        from linuxtools.webapi.apps.asus_router import AsusRouterClient
 
-        assert AsusRouterClientDepuisRouter is webapitools.AsusRouterClient
+        assert AsusRouterClientDepuisRouter is AsusRouterClient
 
     def test_import_depuis_network(self) -> None:
         """from linuxtools.network import AsusRouterClient."""
-        import webapitools
-
         from linuxtools.network import (
             AsusRouterClient as AsusRouterClientDepuisNetwork,
         )
+        from linuxtools.webapi.apps.asus_router import AsusRouterClient
 
-        assert AsusRouterClientDepuisNetwork is webapitools.AsusRouterClient
+        assert AsusRouterClientDepuisNetwork is AsusRouterClient
 
     def test_les_deux_formes_importent_la_meme_classe(self) -> None:
         """Les deux chemins d'import retournent bien la meme classe."""

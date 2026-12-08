@@ -2,7 +2,28 @@
 
 ## [Non publié]
 
+### ⚠️ Rupture (5.0.0)
+
+- refactor(deps)!: l'extra `network` (qui tirait `webapitools`) est supprimé, ainsi que
+  la source uv et `allow-direct-references` : linuxtools ne dépend plus d'aucun projet
+  maison, le cycle linuxtools ⇄ webapitools est cassé (T5).
+- Migration des imports : `webapitools.core.<m>` → `linuxtools.webapi.core.<m>`,
+  `webapitools.apps.{asus_router,router_actuator,forgejo}` →
+  `linuxtools.webapi.apps.{…}`, `webapitools.apps._shared` (partie LAN) →
+  `linuxtools.webapi.core.lan` ; installer `linuxtools[http]` au lieu de
+  `linuxtools[network]`.
+
 ### Ajouté
+
+- feat(webapi): paquet `linuxtools.webapi` (extra `http` = `requests`) : socle des
+  clients d'API web (`core` : exceptions, auth, client, json_payload, pagination, lan)
+  et clients `AsusRouterClient`, `AsusRouterActuator`, `ForgejoClient`, copiés à
+  l'identique depuis webapitools 0.19.1 ; garde d'import qui indique
+  `pip install 'linuxtools[http]'` si `requests` manque (T1 à T3, T7).
+
+### Modifié
+
+- refactor(webapi): `network.router` et `updates` utilisent `linuxtools.webapi` (T4).
 
 - feat(devtools): `bump-consumers --open-prs` ouvre la PR de chaque consommateur par push
   AGit (`refs/for/<base>`, SSH, sans jeton), base lue depuis `origin/HEAD`, URL de la PR

@@ -1,6 +1,6 @@
-"""Tests de l'import paresseux des noms dépendant de l'extra `network`.
+"""Tests de l'import paresseux des noms dépendant de l'extra `http`.
 
-Le blocage de `webapitools` se fait dans un sous-processus : ainsi
+Le blocage de `requests` se fait dans un sous-processus : ainsi
 `sys.modules` du processus de test n'est jamais pollué.
 """
 
@@ -9,14 +9,14 @@ import sys
 
 import pytest
 
-# Bloque `webapitools` : `import webapitools` lève `ImportError`.
-_BLOCAGE = "import sys; sys.modules['webapitools'] = None\n"
+# Bloque `requests` : `import requests` lève `ImportError`.
+_BLOCAGE = "import sys; sys.modules['requests'] = None\n"
 
 
-def _executer_sans_webapitools(
+def _executer_sans_requests(
     code: str,
 ) -> subprocess.CompletedProcess[str]:
-    """Exécute `code` dans un sous-processus où `webapitools` est bloqué."""
+    """Exécute `code` dans un sous-processus où `requests` est bloqué."""
     return subprocess.run(  # noqa: S603 - args fixes, sans entrée externe
         [sys.executable, "-c", _BLOCAGE + code],
         capture_output=True,
@@ -25,10 +25,10 @@ def _executer_sans_webapitools(
     )
 
 
-def test_import_linuxtools_sans_webapitools_reussit() -> None:
-    """`import linuxtools` n'exige plus l'extra `network` (webapitools)."""
+def test_import_linuxtools_sans_requests_reussit() -> None:
+    """`import linuxtools` n'exige pas l'extra `http` (requests)."""
     # Act
-    resultat = _executer_sans_webapitools("import linuxtools")
+    resultat = _executer_sans_requests("import linuxtools")
 
     # Assert
     assert resultat.returncode == 0, resultat.stderr
@@ -38,12 +38,12 @@ def test_import_linuxtools_sans_webapitools_reussit() -> None:
     "module",
     ["linuxtools.cli", "linuxtools.config", "linuxtools.network"],
 )
-def test_import_sous_modules_non_reseau_sans_webapitools_reussit(
+def test_import_sous_modules_non_reseau_sans_requests_reussit(
     module: str,
 ) -> None:
     """Les sous-modules sans lien avec le routeur s'importent sans l'extra."""
     # Act
-    resultat = _executer_sans_webapitools(f"import {module}")
+    resultat = _executer_sans_requests(f"import {module}")
 
     # Assert
     assert resultat.returncode == 0, resultat.stderr
@@ -56,44 +56,42 @@ def test_import_sous_modules_non_reseau_sans_webapitools_reussit(
         "import linuxtools.network as n; n.AsusRouterScanner",
     ],
 )
-def test_acces_nom_routeur_sans_webapitools_leve_import_error(
+def test_acces_nom_routeur_sans_requests_leve_import_error(
     code: str,
 ) -> None:
     """Accéder à un nom routeur sans l'extra lève `ImportError` (Q-02)."""
     # Act
-    resultat = _executer_sans_webapitools(code)
+    resultat = _executer_sans_requests(code)
 
     # Assert
     assert resultat.returncode != 0
     assert "ModuleNotFoundError" in resultat.stderr  # sous-classe d'ImportError
-    assert "webapitools" in resultat.stderr
+    assert "linuxtools[http]" in resultat.stderr
 
 
-def test_acces_nom_updates_sans_webapitools_leve_import_error() -> None:
+def test_acces_nom_updates_sans_requests_leve_import_error() -> None:
     """Accéder à `check_for_update` sans l'extra lève `ImportError`."""
     # Act
-    resultat = _executer_sans_webapitools(
-        "import linuxtools; linuxtools.check_for_update"
-    )
+    resultat = _executer_sans_requests("import linuxtools; linuxtools.check_for_update")
 
     # Assert
     assert resultat.returncode != 0
     assert "ModuleNotFoundError" in resultat.stderr  # sous-classe d'ImportError
-    assert "webapitools" in resultat.stderr
+    assert "linuxtools[http]" in resultat.stderr
 
 
 @pytest.mark.parametrize("module", ["linuxtools.network.router", "linuxtools.updates"])
-def test_import_direct_router_et_updates_sans_webapitools_leve_import_error(
+def test_import_direct_router_et_updates_sans_requests_leve_import_error(
     module: str,
 ) -> None:
     """L'import direct de ces modules échoue toujours sans l'extra (Q-02)."""
     # Act
-    resultat = _executer_sans_webapitools(f"import {module}")
+    resultat = _executer_sans_requests(f"import {module}")
 
     # Assert
     assert resultat.returncode != 0
     assert "ModuleNotFoundError" in resultat.stderr  # sous-classe d'ImportError
-    assert "webapitools" in resultat.stderr
+    assert "linuxtools[http]" in resultat.stderr
 
 
 def test_attribut_inconnu_leve_attribute_error() -> None:
@@ -111,7 +109,7 @@ def test_attribut_inconnu_leve_attribute_error() -> None:
 def test_tous_les_noms_de_all_resolvent_avec_l_extra() -> None:
     """Avec l'extra, tout nom de `__all__` se résout."""
     # Arrange
-    pytest.importorskip("webapitools")
+    pytest.importorskip("requests")
     import linuxtools
 
     # Act / Assert
@@ -119,18 +117,19 @@ def test_tous_les_noms_de_all_resolvent_avec_l_extra() -> None:
         assert getattr(linuxtools, nom) is not None, nom
 
 
-def test_asusrouterclient_reexporte_est_celui_de_webapitools() -> None:
-    """`linuxtools.AsusRouterClient` est la classe de `webapitools`."""
+def test_asusrouterclient_reexporte_est_celui_de_webapi() -> None:
+    """`linuxtools.AsusRouterClient` est la classe de `linuxtools.webapi`."""
     # Arrange
-    webapitools = pytest.importorskip("webapitools")
+    pytest.importorskip("requests")
     import linuxtools
+    from linuxtools.webapi.apps.asus_router import AsusRouterClient
 
     # Act / Assert
-    assert linuxtools.AsusRouterClient is webapitools.AsusRouterClient
+    assert linuxtools.AsusRouterClient is AsusRouterClient
 
 
 def test_noms_routeur_declares_dans_all_racine() -> None:
-    """Les 6 noms routeur (extra `network`) figurent dans `__all__`."""
+    """Les 6 noms routeur (extra `http`) figurent dans `__all__`."""
     # Arrange
     import linuxtools
 

@@ -4,8 +4,6 @@ from importlib.metadata import PackageNotFoundError
 from unittest.mock import MagicMock
 
 import pytest
-from webapitools.apps.forgejo import ForgejoClient
-from webapitools.core.exceptions import ApiError
 
 from linuxtools.logging.base import Logger
 from linuxtools.updates.checker import (
@@ -13,6 +11,8 @@ from linuxtools.updates.checker import (
     check_for_update,
     format_update_notice,
 )
+from linuxtools.webapi.apps.forgejo import ForgejoClient
+from linuxtools.webapi.core.exceptions import ApiError
 
 
 def _make_client() -> MagicMock:

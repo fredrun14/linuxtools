@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "linuxtools"
-version = "4.1.0"
+version = "5.0.0"
 description = "Bibliothèque utilitaire Python pour systèmes Linux"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -51,8 +51,8 @@ credentials = [
     "keyring>=24.0",
 ]
 deploy = []
-network = [
-    "webapitools @ git+https://git.ricfasohel.fr/fred/webapitools.git@v0.13.0",
+http = [
+    "requests>=2.34.2",
 ]
 # Contrôle de conformité des projets (linuxtools.devtools, `check-conformity`) :
 # lit les `ci.yml`. Importé à l'exécution, jamais à l'import du package.
@@ -105,20 +105,8 @@ Issues        = "https://git.ricfasohel.fr/fred/linuxtools/issues"
 Changelog     = "https://git.ricfasohel.fr/fred/linuxtools/src/branch/master/CHANGELOG.md"
 
 # =============================================================================
-# SOURCE LOCALE — webapitools n'est pas publié sur PyPI (parc homelab)
-# =============================================================================
-
-[tool.uv.sources]
-webapitools = { path = "../webapitools", editable = true }
-
-# =============================================================================
 # CONFIGURATION HATCHLING — src-layout
 # =============================================================================
-
-# L'extra `network` épingle webapitools par URL git (référence directe, PEP 508) :
-# hatchling la refuse tant que ce réglage n'est pas explicite (setuptools l'admettait).
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/linuxtools"]

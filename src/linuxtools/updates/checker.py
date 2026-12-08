@@ -12,14 +12,12 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from webapitools.core.exceptions import ApiError
-
 from linuxtools.updates.version_compare import is_newer
+from linuxtools.webapi.core.exceptions import ApiError
 
 if TYPE_CHECKING:
-    from webapitools.apps.forgejo import ForgejoClient
-
     from linuxtools.logging.base import Logger
+    from linuxtools.webapi.apps.forgejo import ForgejoClient
 
 
 @dataclass(frozen=True)

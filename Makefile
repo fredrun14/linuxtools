@@ -27,7 +27,7 @@ help:
 
 # Installation
 # `--all-extras` est obligatoire : uv sync est « exact » et désinstallerait
-# les extras non demandés (ex. webapitools, requis par mypy). Le groupe `dev`
+# les extras non demandés (ex. requests, extra `http`, requis par mypy). Le groupe `dev`
 # (outillage, PEP 735) est installé par défaut par `uv sync`.
 install:
 	uv sync --all-extras

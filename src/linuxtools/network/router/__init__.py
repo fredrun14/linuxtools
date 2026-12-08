@@ -1,6 +1,4 @@
-"""Package routeur ASUS — re-exports de l'API publique."""
-
-from webapitools import AsusRouterClient  # ré-export (Q-03 du CDC)
+"""Package routeur ASUS — re-exports de l'API publique (Q-03 du CDC)."""
 
 from linuxtools.network.router.client import (
     RouterAuthError,
@@ -15,6 +13,7 @@ from linuxtools.network.router.mac_filter import (
 from linuxtools.network.router.scanner import (
     AsusRouterScanner,
 )
+from linuxtools.webapi.apps.asus_router import AsusRouterClient
 
 __all__ = [
     "AsusRouterClient",
