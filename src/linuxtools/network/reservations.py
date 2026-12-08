@@ -2,8 +2,8 @@
 
 Ce module ne fait QUE représenter l'intention et comparer : il ne lit
 ni n'écrit rien (ni fichier, ni routeur, ni réseau). Il n'importe
-volontairement rien de ``linuxtools.network.router`` (cycle de
-dépendance avec webapitools).
+volontairement rien de ``linuxtools.network.router`` (extra
+optionnel ``http``).
 """
 
 from collections.abc import Sequence

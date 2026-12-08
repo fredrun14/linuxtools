@@ -7,8 +7,6 @@ from typing import Literal, Self
 from unittest.mock import MagicMock
 
 import pytest
-from webapitools.apps.forgejo import ForgejoClient
-from webapitools.core.exceptions import ApiError
 
 from linuxtools.logging.base import Logger
 from linuxtools.notification import (
@@ -19,6 +17,8 @@ from linuxtools.notification import (
     SmtpEmailNotifier,
 )
 from linuxtools.updates.checker import check_for_update
+from linuxtools.webapi.apps.forgejo import ForgejoClient
+from linuxtools.webapi.core.exceptions import ApiError
 from tests.unit.couverture_helpers import cmd_result
 
 # --- updates.checker ---

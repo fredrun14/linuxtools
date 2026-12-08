@@ -63,7 +63,7 @@ def _tag_tuple(tag: str) -> tuple[int, int, int] | None:
     """Convertit un tag ``vX.Y.Z`` en tuple d'entiers comparable.
 
     Remplace ``linuxtools.updates.version_compare.parse_version`` : ce
-    module tire l'extra optionnel ``network`` (``webapitools``), absent de
+    module tire l'extra optionnel ``http`` (``requests``), absent de
     l'installation ``dev`` du job ``test-integration``.
 
     Args:

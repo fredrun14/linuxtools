@@ -2,9 +2,6 @@
 
 from typing import Any
 
-from webapitools import AsusRouterClient
-from webapitools.core.exceptions import AuthError
-
 from linuxtools.logging.base import Logger
 from linuxtools.network.base import NetworkScanner
 from linuxtools.network.config import NetworkConfig
@@ -20,6 +17,8 @@ from linuxtools.network.router.client import (
 from linuxtools.network.vendors import (
     _infer_type_from_vendor,
 )
+from linuxtools.webapi.apps.asus_router import AsusRouterClient
+from linuxtools.webapi.core.exceptions import AuthError
 
 # Longueur d'une adresse MAC textuelle (aa:bb:cc:dd:ee:ff).
 _LONGUEUR_MAC = 17
@@ -108,7 +107,7 @@ class AsusRouterScanner(NetworkScanner):
         """
         self._router_config = router_config
         self._logger = logger
-        # logger non transmis au client webapitools : son parametre
+        # logger non transmis au client `linuxtools.webapi` : son parametre
         # `logger` attend un logging.Logger (stdlib), incompatible
         # avec l'ABC linuxtools.logging.base.Logger (log_info/
         # log_warning/log_error vs info/warning). Le logging propre a

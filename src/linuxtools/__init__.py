@@ -288,7 +288,7 @@ if TYPE_CHECKING:
         format_update_notice,
     )
 
-# Noms dépendant de l'extra optionnel `network` (webapitools) : chargés au
+# Noms dépendant de l'extra optionnel `http` (`linuxtools.webapi`) : chargés au
 # premier accès, pour que `import linuxtools` reste possible sans l'extra
 # (CDC-20260910, Q-02 : l'échec n'a lieu qu'à l'usage).
 _NOMS_ROUTEUR = (

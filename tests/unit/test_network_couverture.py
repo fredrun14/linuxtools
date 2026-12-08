@@ -12,7 +12,6 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from webapitools.core.exceptions import AuthError
 
 from linuxtools.logging.base import Logger
 from linuxtools.network.clients import LanClient
@@ -29,6 +28,7 @@ from linuxtools.network.router import (
     RouterConfig,
 )
 from linuxtools.network.scanner import LinuxArpScanner, LinuxNmapScanner
+from linuxtools.webapi.core.exceptions import AuthError
 from tests.unit.couverture_helpers import cmd_result, descripteurs_ouverts
 
 MAC = "aa:bb:cc:dd:ee:ff"

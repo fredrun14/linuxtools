@@ -2,9 +2,6 @@
 
 import warnings
 
-from webapitools import AsusRouterClient
-from webapitools.core.exceptions import AuthError
-
 from linuxtools.logging.base import Logger
 from linuxtools.network.base import RouterDhcpManager
 from linuxtools.network.config import NetworkConfig
@@ -17,13 +14,15 @@ from linuxtools.network.router.client import (
     RouterAuthError,
     RouterConfig,
 )
+from linuxtools.webapi.apps.asus_router import AsusRouterClient
+from linuxtools.webapi.core.exceptions import AuthError
 
 
 class AsusRouterDhcpManager(RouterDhcpManager):
     """Gestionnaire DHCP avec push direct vers le routeur ASUS.
 
-    Déprécié depuis 2.8.0 : utiliser `webapitools`
-    `AsusRouterActuator`. Suppression prévue en 3.0.0.
+    Déprécié depuis 2.8.0 : utiliser `AsusRouterActuator`
+    (`linuxtools.webapi.apps.router_actuator`). Suppression prévue en 3.0.0.
 
     Attributes:
         _config: Configuration reseau.
@@ -51,14 +50,14 @@ class AsusRouterDhcpManager(RouterDhcpManager):
         warnings.warn(
             "AsusRouterDhcpManager est déprécié depuis 2.8.0 et sera "
             "supprimé en 3.0.0 : utiliser `webapitools router-dhcp` "
-            "(ou `AsusRouterActuator` de webapitools).",
+            "(ou `AsusRouterActuator` de `linuxtools.webapi.apps.router_actuator`).",
             DeprecationWarning,
             stacklevel=2,
         )
         self._config = config
         self._router_config = router_config
         self._logger = logger
-        # logger non transmis au client webapitools : son parametre
+        # logger non transmis au client `linuxtools.webapi` : son parametre
         # `logger` attend un logging.Logger (stdlib), incompatible
         # avec l'ABC linuxtools.logging.base.Logger. Le logging propre
         # a cet adaptateur (self._logger) reste inchange ci-dessous.

@@ -73,7 +73,7 @@ if TYPE_CHECKING:
         RouterConfig,
     )
 
-# Noms dépendant de l'extra optionnel `network` (webapitools) : chargés au
+# Noms dépendant de l'extra optionnel `http` (`linuxtools.webapi`) : chargés au
 # premier accès, pour que `import linuxtools.network` reste possible
 # sans l'extra (CDC-20260910, Q-02 : l'échec n'a lieu qu'à l'usage).
 _ROUTER_NOMS = (
