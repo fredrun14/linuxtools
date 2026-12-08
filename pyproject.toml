@@ -51,6 +51,9 @@ credentials = [
     "keyring>=24.0",
 ]
 deploy = []
+http = [
+    "requests>=2.34.2",
+]
 network = [
     "webapitools @ git+https://git.ricfasohel.fr/fred/webapitools.git@v0.13.0",
 ]
