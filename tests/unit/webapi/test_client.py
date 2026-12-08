@@ -265,3 +265,33 @@ def test_sleep_before_retry_retombe_sur_le_backoff_si_retry_after_invalide(
     client = _Client("https://api.test", auth)
 
     client._sleep_before_retry(2, retry_after="invalid")  # ne doit pas lever
+
+
+def test_post_envoie_le_corps_json_et_retourne_la_reponse(
+    auth: ApiKeyAuth,
+    make_response: ResponseFactory,
+) -> None:
+    """Un POST transmet le corps JSON et retourne le JSON décodé."""
+    session = Mock()
+    session.request.return_value = make_response(200, {"id": 7})
+    client = _Client("https://api.test", auth, session=session)
+
+    assert client.post("/items", {"nom": "x"}) == {"id": 7}
+    args, kwargs = session.request.call_args
+    assert args == ("POST", "https://api.test/items")
+    assert kwargs["json"] == {"nom": "x"}
+
+
+def test_request_leve_apierror_sur_4xx_autre_que_auth_et_404(
+    auth: ApiKeyAuth,
+    make_response: ResponseFactory,
+) -> None:
+    """Un 400 lève ApiError (ni AuthError ni NotFoundError) avec son code."""
+    session = Mock()
+    session.request.return_value = make_response(400)
+    client = _Client("https://api.test", auth, session=session)
+
+    with pytest.raises(ApiError) as exc_info:
+        client.get("/x")
+    assert exc_info.value.status_code == 400
+    assert not isinstance(exc_info.value, (AuthError, NotFoundError))
