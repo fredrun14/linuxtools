@@ -2,7 +2,9 @@
 
 ## [Non publié]
 
-### ⚠️ Rupture (5.0.0)
+## [5.0.0] - 2026-12-08
+
+### ⚠️ Rupture
 
 - refactor(deps)!: l'extra `network` (qui tirait `webapitools`) est supprimé, ainsi que
   la source uv et `allow-direct-references` : linuxtools ne dépend plus d'aucun projet
