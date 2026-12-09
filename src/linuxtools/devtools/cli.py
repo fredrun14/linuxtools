@@ -24,7 +24,7 @@ from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.commands.base import CommandExecutor
 from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.devtools.bumper import (
-    CO_AUTHOR_RE,
+    ASSISTED_BY_RE,
     TAG_RE,
     ConsumerBumper,
 )
@@ -45,7 +45,7 @@ from linuxtools.logging.file_logger import FileLogger
 from linuxtools.logging.paths import default_log_dir
 
 APP_NAME = "linuxtools-dev"
-DEFAULT_CO_AUTHOR = "Claude Sonnet 5.5 <noreply@anthropic.com>"
+DEFAULT_ASSISTED_BY = "Claude <noreply@anthropic.com>"
 FORBIDDEN_ENV = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -144,10 +144,10 @@ class BumpConsumersCommand(CliCommand):
             help="Ouvrir aussi la PR (vaut merge si la CI est verte).",
         )
         parser.add_argument(
-            "--co-authored-by",
-            dest="co_author",
-            default=DEFAULT_CO_AUTHOR,
-            help="Trailer Co-Authored-By (défaut : %(default)s).",
+            "--assisted-by",
+            dest="assisted_by",
+            default=DEFAULT_ASSISTED_BY,
+            help="Trailer Assisted-by (défaut : %(default)s).",
         )
 
     def execute(self, args: argparse.Namespace) -> None:
@@ -188,7 +188,7 @@ class BumpConsumersCommand(CliCommand):
             dry_run=args.dry_run,
             push=not args.no_push,
             open_pr=args.open_prs,
-            co_author=args.co_author,
+            assisted_by=args.assisted_by,
         )
         return [bumper.bump(consumer) for consumer in consumers]
 
@@ -206,8 +206,8 @@ class BumpConsumersCommand(CliCommand):
             raise _UsageError("--open-prs est incompatible avec --no-push")
         if not TAG_RE.match(args.tag):
             raise _UsageError(f"tag invalide : {args.tag!r} (vX.Y.Z)")
-        if not CO_AUTHOR_RE.match(args.co_author):
-            raise _UsageError(f"co-auteur invalide : {args.co_author!r}")
+        if not ASSISTED_BY_RE.match(args.assisted_by):
+            raise _UsageError(f"assisted-by invalide : {args.assisted_by!r}")
         if not args.root.is_dir():
             raise _UsageError(f"dossier --root introuvable : {args.root}")
 
