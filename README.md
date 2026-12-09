@@ -3869,7 +3869,7 @@ uv run python -m linuxtools.devtools bump-consumers v2.11.1 --dry-run
 | `--dry-run`, `-n` | Simule et rend le plan, sans écrire ni fetch |
 | `--no-push` | Commit sans push (statut COMMITÉ) |
 | `--open-prs` | Ouvre aussi la PR (push AGit vers `refs/for/<base>` en SSH, sans jeton) ; **vaut merge si la CI est verte** ; incompatible avec `--no-push` |
-| `--co-authored-by` | Trailer `Co-Authored-By` du commit |
+| `--assisted-by` | Trailer `Assisted-by` du commit |
 
 **Contrat consommateur** : chaque projet déclare dans son `pyproject.toml`
 (lu sur `origin/<branche par défaut>`) ce qu'il faut synchroniser et vérifier.

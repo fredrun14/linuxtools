@@ -243,21 +243,21 @@ def test_refuse_tag_si_ls_remote_echoue(
 
 
 @pytest.mark.parametrize(
-    "co_author",
+    "assisted_by",
     ["x\ny <a@b.c>", "sans-adresse", "<a@b.c>", "X <a@b.c> Y", "X <a b@c.d>"],
 )
-def test_refuse_co_author_invalide(
+def test_refuse_assisted_by_invalide(
     tmp_path: Path,
     projets: Path,
     capsys: pytest.CaptureFixture[str],
-    co_author: str,
+    assisted_by: str,
 ) -> None:
     ex = _base(projets)
 
-    code = _lancer(ex, tmp_path, "--dry-run", "--co-authored-by", co_author, "v2.11.1")
+    code = _lancer(ex, tmp_path, "--dry-run", "--assisted-by", assisted_by, "v2.11.1")
 
     assert code == 2
-    assert "co-auteur" in capsys.readouterr().err
+    assert "assisted-by" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -436,7 +436,7 @@ def test_options_par_defaut_et_no_push(tmp_path: Path) -> None:
     assert defaut.no_push is False
     assert defaut.open_prs is False
     assert defaut.dry_run is False
-    assert defaut.co_author == "Claude Sonnet 5.5 <noreply@anthropic.com>"
+    assert defaut.assisted_by == "Claude <noreply@anthropic.com>"
     assert explicite.no_push is True
     assert explicite.only == ["a"]
 

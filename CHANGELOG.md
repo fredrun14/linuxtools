@@ -2,6 +2,13 @@
 
 ## [Non publié]
 
+### Modifié
+
+- fix(devtools): `bump-consumers` écrit le trailer `Assisted-by: Claude <noreply@anthropic.com>`
+  au lieu de `Co-Authored-By: Claude Sonnet 5.5 <…>`, conformément à la règle des
+  dépôts (jamais de co-auteur). L'option `--co-authored-by` devient `--assisted-by`
+  (outil de mainteneur hors API publique).
+
 ## [5.0.0] - 2026-12-08
 
 ### ⚠️ Rupture

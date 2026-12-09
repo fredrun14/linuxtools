@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 _FORGEJO = "https://git.ricfasohel.fr/fred/app.git"
 _BRANCHE = "chore/pin-linuxtools-2-11-1"
-_CO_AUTHOR = "Claude Sonnet 5.5 <noreply@anthropic.com>"
+_ASSISTED_BY = "Claude <noreply@anthropic.com>"
 
 
 def _pin(tag: str) -> str:
@@ -95,7 +95,7 @@ def _bumper(
         root=tmp_path,
         dry_run=dry_run,
         push=True,
-        co_author=_CO_AUTHOR,
+        assisted_by=_ASSISTED_BY,
     )
 
 
@@ -109,7 +109,7 @@ def _bumper_avec_logger(
         root=tmp_path,
         dry_run=True,
         push=True,
-        co_author=_CO_AUTHOR,
+        assisted_by=_ASSISTED_BY,
     )
 
 
@@ -221,7 +221,7 @@ def test_jeton_de_l_origin_absent_du_detail_et_du_journal(
         root=tmp_path,
         dry_run=True,
         push=True,
-        co_author=_CO_AUTHOR,
+        assisted_by=_ASSISTED_BY,
     )
 
     outcome = bumper.bump(Consumer("app", tmp_path / "app"))
@@ -730,7 +730,7 @@ def test_tag_invalide_refuse_a_la_construction(tmp_path: Path, tag: str) -> None
 
 
 @pytest.mark.parametrize(
-    "co_author",
+    "assisted_by",
     [
         "x\ny <a@b.c>",
         "sans-adresse",
@@ -739,10 +739,10 @@ def test_tag_invalide_refuse_a_la_construction(tmp_path: Path, tag: str) -> None
         "X <a@b.c>\n",
     ],
 )
-def test_co_author_invalide_refuse_a_la_construction(
-    tmp_path: Path, co_author: str
+def test_assisted_by_invalide_refuse_a_la_construction(
+    tmp_path: Path, assisted_by: str
 ) -> None:
-    with pytest.raises(ValueError, match="co-auteur"):
+    with pytest.raises(ValueError, match="assisted-by"):
         ConsumerBumper(
             ScriptedExecutor(),
             MagicMock(),
@@ -750,5 +750,5 @@ def test_co_author_invalide_refuse_a_la_construction(
             root=tmp_path,
             dry_run=True,
             push=True,
-            co_author=co_author,
+            assisted_by=assisted_by,
         )

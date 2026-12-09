@@ -34,7 +34,7 @@ _CHAMPS_COMMIT_NON_MERGE = 2
 FORGEJO_HOST = "git.ricfasohel.fr"
 TAG_RE = re.compile(r"^v\d+\.\d+\.\d+\Z")
 _TAG_PARTS_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\Z")
-CO_AUTHOR_RE = re.compile(r"^[^<>\n]+ <[^<>\s]+@[^<>\s]+>\Z")
+ASSISTED_BY_RE = re.compile(r"^[^<>\n]+ <[^<>\s]+@[^<>\s]+>\Z")
 
 # Liste blanche des formes d'URL d'origin, lues comme git les lit : le
 # userinfo ne contient ni `/`, `?`, `#`, `@` ni `\` (git ignore ce qui
@@ -158,7 +158,7 @@ class ConsumerBumper:
         dry_run: bool,
         push: bool,
         open_pr: bool = False,
-        co_author: str,
+        assisted_by: str,
         timeout: float = 600.0,
     ) -> None:
         """Initialise le bumper.
@@ -172,16 +172,16 @@ class ConsumerBumper:
             push: Pousser la branche vers ``origin``.
             open_pr: Ouvrir aussi la PR (push AGit vers ``refs/for``) ;
                 ouvrir la PR vaut merge dès que la CI est verte.
-            co_author: Trailer ``Nom <adresse>`` du commit.
+            assisted_by: Trailer ``Nom <adresse>`` du commit.
             timeout: Délai par commande, en secondes.
 
         Raises:
-            ValueError: Tag ou co-auteur invalide.
+            ValueError: Tag ou assisted-by invalide.
         """
         if not TAG_RE.match(tag):
             raise ValueError(f"tag invalide : {tag!r}")
-        if not CO_AUTHOR_RE.match(co_author):
-            raise ValueError(f"co-auteur invalide : {co_author!r}")
+        if not ASSISTED_BY_RE.match(assisted_by):
+            raise ValueError(f"assisted-by invalide : {assisted_by!r}")
         self._executor = executor
         self._logger = logger
         self._tag = tag
@@ -189,7 +189,7 @@ class ConsumerBumper:
         self._dry_run = dry_run
         self._push = push
         self._open_pr = open_pr
-        self._co_author = co_author
+        self._assisted_by = assisted_by
         self._timeout = int(timeout)
         self._branch = "chore/pin-linuxtools-" + tag[1:].replace(".", "-")
 
@@ -498,7 +498,7 @@ class ConsumerBumper:
         self._step(["git", "add", "--", *files], cwd)
         message = (
             f"chore(deps): épingler linuxtools en {self._tag}\n\n"
-            f"Co-Authored-By: {self._co_author}\n"
+            f"Assisted-by: {self._assisted_by}\n"
         )
         # Le hook du consommateur peut lancer ``uv run --frozen``, incompatible
         # avec ``UV_NO_SOURCES`` ; le verrou ayant déjà été régénéré sans

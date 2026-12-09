@@ -16,8 +16,8 @@ from linuxtools.devtools.bumper import ConsumerBumper
 from linuxtools.devtools.discovery import Consumer
 from linuxtools.devtools.report import BumpOutcome, Status
 from tests.unit.test_devtools_bumper_probes import (
+    _ASSISTED_BY,
     _BRANCHE,
-    _CO_AUTHOR,
     _executor,
     _pyproject,
 )
@@ -122,7 +122,7 @@ def _scenario(  # noqa: C901, PLR0915 - fabrique de scénario à options, linéa
         dry_run=False,
         push=push,
         open_pr=open_pr,
-        co_author=_CO_AUTHOR,
+        assisted_by=_ASSISTED_BY,
     )
     run = _Run(ex, bumper, Consumer("app", tmp_path / "app"), logger=logger)
     rc = check_rc or {}
@@ -274,7 +274,7 @@ def test_message_de_commit_par_stdin_sans_no_verify(
     commit = next(c for c in run.ex.calls if c.argv[:2] == ("git", "commit"))
     assert commit.argv == ("git", "commit", "-F", "-")
     assert run.commit_stdin == (
-        f"chore(deps): épingler linuxtools en v2.11.1\n\nCo-Authored-By: {_CO_AUTHOR}\n"
+        f"chore(deps): épingler linuxtools en v2.11.1\n\nAssisted-by: {_ASSISTED_BY}\n"
     )
     assert run.commit_env is not None
     assert run.commit_env["UV_FROZEN"] == "1"

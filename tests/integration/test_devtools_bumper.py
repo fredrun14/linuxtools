@@ -46,7 +46,7 @@ pytestmark = pytest.mark.integration
 
 _FORGEJO = "https://git.ricfasohel.fr/fred/app.git"
 _BRANCH = "chore/pin-linuxtools-2-11-1"
-_CO_AUTHOR = "Claude Sonnet 5.5 <noreply@anthropic.com>"
+_ASSISTED_BY = "Claude <noreply@anthropic.com>"
 _PYPROJECT = """\
 [project]
 name = "app"
@@ -209,7 +209,7 @@ def _bumper(dry_run: bool, root: Path, *, open_pr: bool = False) -> ConsumerBump
         dry_run=dry_run,
         push=True,
         open_pr=open_pr,
-        co_author=_CO_AUTHOR,
+        assisted_by=_ASSISTED_BY,
     )
 
 
@@ -248,7 +248,7 @@ def test_montee_reelle_pousse_la_branche_sans_toucher_au_checkout(
     assert "brouillon" not in pin
     message = _git(env.app, "log", "-1", "--format=%B", _BRANCH)
     assert message.startswith("chore(deps): épingler linuxtools en v2.11.1")
-    assert message.endswith(f"Co-Authored-By: {_CO_AUTHOR}")
+    assert message.endswith(f"Assisted-by: {_ASSISTED_BY}")
     # Checkout de l'utilisateur : seule la branche chore/ est apparue.
     apres = _snapshot(env.app)
     assert apres["branches"].split() == sorted([*avant["branches"].split(), _BRANCH])
