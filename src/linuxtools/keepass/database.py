@@ -5,16 +5,14 @@ nom d'utilisateur, de valeur de champ, de clé ni de mot de passe, le chemin
 seul. Elle ne garde que la clé composite, pas le mot de passe.
 """
 
-import os
 import re
-import stat
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self, TypedDict, Unpack
 from uuid import UUID
 
+from linuxtools.filesystem import write_bytes_atomic
 from linuxtools.keepass._crypto import Cipher, KdfSettings
 from linuxtools.keepass._kdbx import (
     KdbxFile,
@@ -36,7 +34,6 @@ from linuxtools.keepass.exceptions import CorruptedDatabaseError, KeePassError
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
-_NEW_FILE_MODE = 0o600
 _NO_PATH = "<mémoire>"
 _REF = re.compile(r"\{REF:([TUPANI])@([TUPANI]):([^}]*)\}")
 # Code de champ d'une référence -> attribut de `Entry`
@@ -259,28 +256,7 @@ class Database:
         if given is None:
             msg = "aucun chemin connu : préciser `path`"
             raise ValueError(msg)
-        target = given.resolve()
-        data = self.to_bytes()
-        mode = (
-            stat.S_IMODE(target.stat().st_mode) if target.exists() else _NEW_FILE_MODE
-        )
-        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
-        temp = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(data)
-                file.flush()
-                os.fchmod(file.fileno(), mode)
-                os.fsync(file.fileno())
-            temp.replace(target)
-            dir_fd = os.open(target.parent, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except BaseException:
-            temp.unlink(missing_ok=True)
-            raise
+        write_bytes_atomic(given, self.to_bytes())
         self._path = given.absolute()
         self._logger.log_info(f"Base enregistrée : {given}")
 
