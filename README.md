@@ -3527,7 +3527,9 @@ from pathlib import Path
 from linuxtools.keepass import Database
 
 base = Database.create(password="secret", name="Ma base")
-site = base.root.add_group("Web").add_entry("exemple", username="alice", password="x")
+site = base.root.add_group("Web").add_entry(
+    "exemple", username="alice", password="x", custom={"service": "api"}
+)   # `custom` : champs personnalisés posés à la création (0 version d'historique)
 site.set_custom_property("api", "jeton", protect=True)
 base.save(Path("base.kdbx"))        # atomique, mode conservé (sinon 0600)
 

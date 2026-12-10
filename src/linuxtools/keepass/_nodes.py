@@ -47,6 +47,7 @@ class EntryFields(TypedDict, total=False):
     tags: Collection[str]
     icon: int
     autotype: "AutoType"
+    custom: Mapping[str, str]  # champs personnalisés (non protégés)
 
 
 class EntryUpdate(EntryFields, total=False):
@@ -260,12 +261,30 @@ def _checked_autotype(auto: "AutoType") -> "AutoType":
     return auto
 
 
+def _custom_key(key: str) -> str:
+    """Nom de champ personnalisé contrôlé.
+
+    Raises:
+        ValueError: clé vide ou réservée, ou hors XML 1.0.
+    """
+    if not key or key in _RESERVED_KEYS:
+        msg = "clé vide ou réservée"
+        raise ValueError(msg)
+    return checked_text(key)
+
+
+def _checked_custom(custom: Mapping[str, str]) -> dict[str, str]:
+    """Champs personnalisés dont clés et valeurs sont contrôlées."""
+    return {_custom_key(k): checked_text(v) for k, v in custom.items()}
+
+
 # Champ -> contrôle et normalisation (appliqués avant toute écriture).
 _ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_STRING_KEYS, checked_text),
     "tags": _tags_text,
     "icon": _icon_number,
     "autotype": _checked_autotype,
+    "custom": _checked_custom,
 }
 _GROUP_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_GROUP_KEYS, checked_text),
@@ -662,6 +681,7 @@ class Entry(_Node):
 
         Raises:
             TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
+            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
         if not values:
@@ -679,6 +699,9 @@ class Entry(_Node):
                 _child(self._element, "Tags", before={"Times"}).text = value
             elif attr == "icon":
                 self._write_icon(value)
+            elif attr == "custom":
+                for key, text in value.items():
+                    self._set_string(key, text, protect=False)
             else:
                 self._write_autotype(value)
         self._stamp("LastModificationTime")
@@ -743,10 +766,7 @@ class Entry(_Node):
             ValueError: clé vide ou réservée (`Title`, `UserName`, `Password`,
                 `URL`, `Notes`), texte hors XML 1.0, ou version d'historique.
         """
-        if not key or key in _RESERVED_KEYS:
-            msg = "clé vide ou réservée"
-            raise ValueError(msg)
-        checked_text(key)
+        _custom_key(key)
         checked_text(value)
         self._record_version()
         self._set_string(key, value, protect=protect)
@@ -863,6 +883,7 @@ class Group(_Node):
 
         Raises:
             TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
+            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
         """
         values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)
         auto = ET.Element("AutoType")
