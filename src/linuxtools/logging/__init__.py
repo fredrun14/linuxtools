@@ -10,6 +10,7 @@ Interface et implémentations:
 - FileLogger: Écrit dans un fichier
 - RotatingFileLogger: Écrit dans un fichier avec rotation par taille
 - ConsoleLogger: Écrit sur stdout/stderr, coloration ANSI optionnelle
+- StderrLogger: Écrit sur stderr, sans couleur (stdout réservé au résultat)
 - build_logger: Factory — instancie le Logger depuis une section ``[logging]``
 
 Utilitaires:
@@ -71,6 +72,7 @@ from linuxtools.logging.security_logger import (
     SecurityEventType,
     SecurityLogger,
 )
+from linuxtools.logging.stderr_logger import StderrLogger
 from linuxtools.logging.tee_stream import TeeStream
 
 __all__ = [
@@ -83,6 +85,7 @@ __all__ = [
     "SecurityEvent",
     "SecurityEventType",
     "SecurityLogger",
+    "StderrLogger",
     "TeeStream",
     "build_logger",
     "default_log_dir",

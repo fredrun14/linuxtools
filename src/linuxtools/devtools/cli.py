@@ -43,6 +43,7 @@ from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 from linuxtools.logging.file_logger import FileLogger
 from linuxtools.logging.paths import default_log_dir
+from linuxtools.logging.stderr_logger import StderrLogger
 
 APP_NAME = "linuxtools-dev"
 DEFAULT_ASSISTED_BY = "Claude <noreply@anthropic.com>"
@@ -262,22 +263,6 @@ class BumpConsumersCommand(CliCommand):
             raise _UsageError(f"le tag {tag} n'existe pas dans linuxtools")
 
 
-class _StderrLogger(Logger):
-    """Journal du contrôle : stderr, sans couleur (stdout reste le tableau seul)."""
-
-    def log_info(self, message: str) -> None:
-        """Écrit ``message`` sur stderr."""
-        print(message, file=sys.stderr)
-
-    def log_warning(self, message: str) -> None:
-        """Écrit un avertissement sur stderr."""
-        self.log_info(f"WARNING: {message}")
-
-    def log_error(self, message: str) -> None:
-        """Écrit une erreur sur stderr."""
-        self.log_info(f"ERROR: {message}")
-
-
 class CheckConformityCommand(CliCommand):
     """Sous-commande ``check-conformity`` : écarts des projets à la base commune."""
 
@@ -327,7 +312,7 @@ class CheckConformityCommand(CliCommand):
             load_policy(args.policy or args.root / _DEFAULT_POLICY),
             only=args.only,
             exclude=args.exclude,
-            logger=_StderrLogger(),
+            logger=StderrLogger(),
         )
 
 

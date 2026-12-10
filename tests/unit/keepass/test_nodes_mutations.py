@@ -159,6 +159,38 @@ def test_add_entry_cree_une_entree_lisible(arbre: ET.Element) -> None:
     assert entree.path == ["Web", "neuf"]
 
 
+def test_add_custom_zero_version(arbre: ET.Element) -> None:
+    web = _groupe(arbre, "Web")
+
+    entree = web.add_entry("neuf", custom={"tag": "scripts", "service": "s"})
+
+    assert entree.custom_properties == {"tag": "scripts", "service": "s"}
+    assert entree.history == []
+
+
+def test_update_custom_une_version(arbre: ET.Element) -> None:
+    entree = _entree(arbre, "site")
+    avant = len(entree.history)
+
+    entree.update(custom={"tag": "scripts", "service": "s"})
+
+    assert entree.custom_properties["tag"] == "scripts"
+    assert len(entree.history) == avant + 1
+
+
+@pytest.mark.parametrize("cle", ["", "Password", "a\x00b"])
+def test_add_custom_cle_reservee_laisse_l_arbre_intact(
+    arbre: ET.Element, cle: str
+) -> None:
+    web = _groupe(arbre, "Web")
+    avant = ET.tostring(arbre)
+
+    with pytest.raises(ValueError, match=r"clé|XML"):
+        web.add_entry("neuf", custom={cle: "v"})
+
+    assert ET.tostring(arbre) == avant
+
+
 def test_add_group_cree_un_groupe_lisible(arbre: ET.Element) -> None:
     web = _groupe(arbre, "Web")
 

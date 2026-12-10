@@ -265,6 +265,7 @@ convention = "google"
 "src/linuxtools/devtools/cli.py" = ["T201"]           # CLI : rapports et erreurs d'usage
 "src/linuxtools/errors/console_handler.py" = ["T201"] # gestionnaire d'erreurs console
 "src/linuxtools/logging/console_logger.py" = ["T201"] # ConsoleLogger : sortie console
+"src/linuxtools/logging/stderr_logger.py" = ["T201"]  # StderrLogger : sortie stderr
 "tests/**/*.py" = [
     "S101",     # assert
     "S105", "S106", "S108",  # faux secrets, chemins temporaires

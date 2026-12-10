@@ -11,6 +11,10 @@ Fichiers:
 - LinuxFileManager: Implémentation Linux, TOCTOU-safe
 - write_text_secure: Fonction bas niveau — écriture sécurisée d'un fichier
 
+Écriture atomique:
+- write_bytes_atomic: Remplace un fichier par des octets (temporaire du
+  dossier cible, fsync, os.replace ; mode conservé, sinon 0600)
+
 Sauvegarde:
 - FileBackup: Interface abstraite (backup, restore)
 - LinuxFileBackup: Implémentation Linux, TOCTOU-safe (O_NOFOLLOW)
@@ -53,6 +57,7 @@ Exemple d'utilisation (ACL de répertoire partagé):
 """
 
 from linuxtools.filesystem.acl import ensure_shared_group_directory
+from linuxtools.filesystem.atomic import write_bytes_atomic
 from linuxtools.filesystem.backup import (
     FileBackup,
     LinuxFileBackup,
@@ -71,5 +76,6 @@ __all__ = [
     "LinuxFileManager",
     "copytree_secure",
     "ensure_shared_group_directory",
+    "write_bytes_atomic",
     "write_text_secure",
 ]

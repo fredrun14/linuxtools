@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from linuxtools.devtools.cli import _StderrLogger, main
+from linuxtools.devtools.cli import main
 
 _POLITIQUE = """\
 schema = 1
@@ -186,20 +186,6 @@ def test_main_stdout_est_le_tableau_seul_et_le_journal_va_sur_stderr(
         "1 projet(s), 0 écart(s), 0 non évaluée(s), 0 dérogation(s)\n"
     )
     assert sortie.err == "demo : 0 écart(s)\n"
-
-
-def test_journal_stderr_ecrit_sans_couleur_sur_stderr(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    logger = _StderrLogger()
-
-    logger.log_info("a")
-    logger.log_warning("b")
-    logger.log_error("c")
-
-    sortie = capsys.readouterr()
-    assert sortie.out == ""
-    assert sortie.err == "a\nWARNING: b\nERROR: c\n"
 
 
 def test_main_un_projet_piege_n_empeche_pas_le_rapport_de_l_autre(
