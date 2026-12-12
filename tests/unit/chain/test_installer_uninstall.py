@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from linuxtools.chain.installer import ChainInstaller
-from linuxtools.chain.spec import MARKER
 from linuxtools.deploy.models import DeployTarget
 from tests.unit.chain.installer_support import (
     ADMIN,
@@ -22,13 +21,16 @@ TIMER = f"{ADMIN}/sauvegarde-chain.timer"
 TRIGGER = f"{ADMIN}/sauvegarde-chain.service"
 RUN = f"{ADMIN}/sauvegarde-chain-run.service"
 FILES = (TIMER, TRIGGER, RUN, RUNTIME)
+UNIT_MARKER = r"^Description=linuxtools\.chain"
+RUNTIME_MARKER = r"^# linuxtools\.chain"
 
 
 def _present(executor: ScriptedExecutor, *paths: str, marked: bool = True) -> None:
     """Déclare ``paths`` existants, avec ou sans le marqueur de chaîne."""
     for path in paths:
         executor.on("test", "-e", path, "-o", "-L", path)
-        executor.on("grep", "-qF", "--", MARKER, path, rc=0 if marked else 1)
+        pattern = RUNTIME_MARKER if path == RUNTIME else UNIT_MARKER
+        executor.on("grep", "-q", "--", pattern, path, rc=0 if marked else 1)
 
 
 def _installer(executor: ScriptedExecutor) -> ChainInstaller:

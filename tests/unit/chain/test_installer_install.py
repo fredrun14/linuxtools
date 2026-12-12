@@ -112,12 +112,40 @@ def test_install_accepte_unite_existante_avec_marqueur() -> None:
     assert installer.install().success is True
 
 
+RUNTIME_MARKER = r"^# linuxtools\.chain"
+
+
+def test_install_refuse_unite_dont_la_description_contient_le_marqueur_ailleurs() -> (
+    None
+):
+    chain = make_chain()
+    executor = make_target(chain)
+    executor.on(
+        "systemctl",
+        "show",
+        "-p",
+        SHOW_UNIT,
+        "--",
+        "sauvegarde-chain.timer",
+        stdout=unit_props(
+            f"{ADMIN}/sauvegarde-chain.timer", f"autre unité ({MARKER} cité)"
+        ),
+    )
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert "sauvegarde-chain.timer" in outcome.messages[0]
+    assert mutating(executor) == []
+
+
 def test_install_refuse_runtime_etranger_sans_marqueur() -> None:
     chain = make_chain()
     executor = make_target(chain)
     runtime = f"{RUNTIME_DIR}/sauvegarde.py"
     executor.on("test", "-e", runtime, "-o", "-L", runtime)  # existe
-    executor.on("grep", "-qF", "--", MARKER, runtime, rc=1)  # sans marqueur
+    executor.on("grep", "-q", "--", RUNTIME_MARKER, runtime, rc=1)  # sans marqueur
     installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
 
     outcome = installer.install()
@@ -574,7 +602,7 @@ def test_install_echec_ferme_si_lecture_du_runtime_impossible() -> None:
     executor = make_target(chain)
     runtime = f"{RUNTIME_DIR}/sauvegarde.py"
     executor.on("test", "-e", runtime, "-o", "-L", runtime)
-    executor.on("grep", "-qF", "--", MARKER, runtime, rc=2)
+    executor.on("grep", "-q", "--", RUNTIME_MARKER, runtime, rc=2)
     installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
 
     outcome = installer.install()

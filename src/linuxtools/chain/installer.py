@@ -41,6 +41,11 @@ _TIMER_RE = re.compile(r"[A-Za-z0-9._-]+\.timer")
 _EXIT_CODE_RE = re.compile(r"\d{1,3}")
 _UID_RE = re.compile(r"\d{1,10}")
 _FILE_MODE = 0o644
+# « Fichier de la chaîne » : définition unique, ancrée. Une unité porte le
+# marqueur en tête de sa Description (lue par ``show`` à l'installation, par
+# grep à la désinstallation) ; le runtime, en tête de sa première ligne.
+_UNIT_MARKER_PATTERN = f"^Description={re.escape(MARKER)}"
+_RUNTIME_MARKER_PATTERN = f"^# {re.escape(MARKER)}"
 
 
 class _Refusal(Exception):  # noqa: N818 (signal interne, converti en PhaseOutcome)
@@ -185,15 +190,15 @@ class ChainInstaller:
                 raise _Refusal(msg)
         return unit_dir, runtime
 
-    def _file_state(self, path: str) -> str:
-        """Rend ``absent``, ``ours`` (marqueur présent) ou ``foreign`` (sonde)."""
+    def _file_state(self, path: str, pattern: str) -> str:
+        """Rend ``absent``, ``ours`` (``pattern`` en tête de ligne) ou ``foreign``."""
         exists = self._executor.probe(build_remote_exists_command(path))
         if exists.return_code == 1:
             return "absent"
         if exists.return_code != 0:
             msg = f"existence de {path} indéterminée"
             raise _Refusal(msg)
-        marked = self._executor.probe(["grep", "-qF", "--", MARKER, path])
+        marked = self._executor.probe(["grep", "-q", "--", pattern, path])
         if marked.return_code not in (0, 1):
             msg = f"lecture de {path} impossible"
             raise _Refusal(msg)
@@ -262,10 +267,10 @@ class ChainInstaller:
             f"{name}-chain-run.service",
         ):
             props = self._show(_SHOW_UNIT, unit)
-            if props["FragmentPath"] and MARKER not in props["Description"]:
+            if props["FragmentPath"] and not props["Description"].startswith(MARKER):
                 msg = f"{unit} existe déjà sans le marqueur {MARKER} : refus d'écraser"
                 raise _Refusal(msg)
-        if self._file_state(runtime) == "foreign":
+        if self._file_state(runtime, _RUNTIME_MARKER_PATTERN) == "foreign":
             msg = f"{runtime} existe déjà sans le marqueur {MARKER} : refus d'écraser"
             raise _Refusal(msg)
 
@@ -430,7 +435,13 @@ class ChainInstaller:
             f"{unit_dir}/{name}-chain-run.service",
             runtime,
         ]
-        states = {path: self._file_state(path) for path in files}
+        states = {
+            path: self._file_state(
+                path,
+                _RUNTIME_MARKER_PATTERN if path == runtime else _UNIT_MARKER_PATTERN,
+            )
+            for path in files
+        }
         for path, state in states.items():
             if state == "foreign":
                 msg = f"{path} existe sans le marqueur {MARKER} : refus de supprimer"
