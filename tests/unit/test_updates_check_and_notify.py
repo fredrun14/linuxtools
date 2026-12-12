@@ -1,6 +1,7 @@
 """Tests de `check_and_notify_update` : vérification anonyme et notifiée."""
 
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 
@@ -210,6 +211,23 @@ def test_check_and_notify_update_metadonnees_sans_version_donne_impossible(
     monkeypatch.setattr("linuxtools.updates.checker.version", lambda _p: None)
 
     resultat, _, _ = _verifier(_client_tag("v1.0.0"))
+
+    assert resultat.checked is False
+    assert resultat.detail == "version installée non reconnue"
+
+
+def test_check_and_notify_update_dist_info_sans_version_donne_impossible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un vrai dist-info sans champ Version (KeyError en 3.14+) ne fait pas lever."""
+    dist_info = tmp_path / "paquet_sans_version-0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: paquet-sans-version\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    resultat, _, _ = _verifier(_client_tag("v1.0.0"), package="paquet-sans-version")
 
     assert resultat.checked is False
     assert resultat.detail == "version installée non reconnue"

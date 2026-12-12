@@ -307,6 +307,9 @@ def _resolve(
         installee: str | None = version(package)
     except PackageNotFoundError:
         return _impossible(package, "0.0.0+unknown", None, "paquet non installé")
+    except KeyError:
+        # Python >= 3.14 : dist-info sans champ Version -> KeyError('Version').
+        installee = None
 
     current = installee or "0.0.0+unknown"
     tag, cause = _read_tag(client, owner, repo)
