@@ -8,9 +8,16 @@ import pytest
 import requests
 
 from linuxtools.logging.base import Logger
+from linuxtools.notification import (
+    DesktopNotifier,
+    Notification,
+    NotificationSendError,
+    Urgency,
+)
 from linuxtools.notification.base import Notifier
 from linuxtools.updates.checker import UpdateCheckResult, check_and_notify_update
 from linuxtools.webapi.apps.forgejo import ForgejoClient
+from tests.unit.scripted_executor import ScriptedExecutor
 
 
 def _reponse(status_code: int = 200, json_data: Any = None) -> Mock:
@@ -152,8 +159,10 @@ def test_check_and_notify_update_tag_html_donne_impossible_sans_donnee_brute(
     assert resultat.checked is False
     assert resultat.latest_version is None
     assert resultat.detail == "version distante non reconnue"
-    sorties = [resultat.detail, *map(str, logger.mock_calls)]
-    sorties += [str(appel) for appel in notifier.mock_calls]
+    sorties = [resultat.detail]
+    sorties += [str(appel.args) for appel in logger.mock_calls]
+    notification = _notification_envoyee(notifier)
+    sorties += [notification.title, notification.message]
     assert not any("<" in sortie for sortie in sorties)
 
 
@@ -191,3 +200,115 @@ def test_check_and_notify_update_version_installee_non_reconnue_donne_impossible
     assert resultat.checked is False
     assert resultat.latest_version == "v1.0.0"
     assert resultat.detail == "version installée non reconnue"
+
+
+def _notification_envoyee(notifier: MagicMock) -> Notification:
+    """Rend l'unique notification reçue par le notifier factice."""
+    notifier.send.assert_called_once()
+    notification: Notification = notifier.send.call_args.args[0]
+    return notification
+
+
+def test_notification_nouvelle_version_gabarit() -> None:
+    """Nouvelle version : urgence normale, icône de mise à jour."""
+    resultat, notifier, _ = _verifier(_client_tag("v999.0.0"))
+
+    notification = _notification_envoyee(notifier)
+    assert notification.title == "linuxtools : nouvelle version"
+    assert notification.message == (
+        f"Version v999.0.0 disponible (installée : {resultat.current_version})."
+    )
+    assert notification.urgency is Urgency.NORMAL
+    assert notification.icon == "software-update-available"
+
+
+def test_notification_a_jour_gabarit() -> None:
+    """À jour : urgence basse, aucune icône."""
+    resultat, notifier, _ = _verifier(_client_tag("v0.0.1"))
+
+    notification = _notification_envoyee(notifier)
+    assert notification.title == "linuxtools à jour"
+    assert notification.message == (
+        f"Version {resultat.current_version} : aucune version plus récente."
+    )
+    assert notification.urgency is Urgency.LOW
+    assert notification.icon == ""
+
+
+def test_notification_impossible_gabarit() -> None:
+    """Vérification impossible : urgence normale, icône d'avertissement."""
+    _, notifier, _ = _verifier(_client_tag("v1.2.3<b>"))
+
+    notification = _notification_envoyee(notifier)
+    assert notification.title == "linuxtools : vérification impossible"
+    assert notification.message == (
+        "Forgejo injoignable, aucun tag ou réponse inattendue (voir le journal)."
+    )
+    assert notification.urgency is Urgency.NORMAL
+    assert notification.icon == "dialog-warning"
+
+
+def test_une_ligne_de_journal_par_issue() -> None:
+    """Une seule ligne par appel : info, info, warning."""
+    _, _, nouvelle = _verifier(_client_tag("v999.0.0"))
+    _, _, a_jour = _verifier(_client_tag("v0.0.1"))
+    _, _, impossible = _verifier(_client_tag("latest"))
+
+    nouvelle.log_info.assert_called_once()
+    nouvelle.log_warning.assert_not_called()
+    a_jour.log_info.assert_called_once()
+    a_jour.log_warning.assert_not_called()
+    impossible.log_warning.assert_called_once_with("version distante non reconnue")
+    impossible.log_info.assert_not_called()
+
+
+def test_notification_en_echec_journalise_un_warning_et_rend_le_resultat() -> None:
+    """Un canal en échec n'empêche ni le résultat ni le journal."""
+    notifier = MagicMock(spec=Notifier)
+    notifier.send.side_effect = NotificationSendError("détail-sensible")
+    logger = MagicMock(spec=Logger)
+
+    resultat = check_and_notify_update(
+        "linuxtools",
+        "fred",
+        "linuxtools",
+        client=_client_tag("v999.0.0"),
+        notifier=notifier,
+        logger=logger,
+    )
+
+    assert resultat.checked is True
+    assert resultat.update_available is True
+    logger.log_warning.assert_called_once_with("notification non envoyée")
+
+
+def test_notification_via_desktopnotifier_sur_executeur_en_echec() -> None:
+    """Avec un vrai DesktopNotifier en échec : warning, pas d'exception."""
+    executeur = ScriptedExecutor().on("notify-send", rc=1, stderr="pas de bureau")
+    notifier = DesktopNotifier("linuxtools", executor=executeur)
+    logger = MagicMock(spec=Logger)
+
+    resultat = check_and_notify_update(
+        "linuxtools",
+        "fred",
+        "linuxtools",
+        client=_client_tag("v999.0.0"),
+        notifier=notifier,
+        logger=logger,
+    )
+
+    assert resultat.update_available is True
+    assert executeur.argvs()[0][0] == "notify-send"
+    logger.log_warning.assert_called_once_with("notification non envoyée")
+
+
+def test_journal_et_notification_sans_donnee_brute_ni_exception() -> None:
+    """Une cause inattendue ne laisse fuir aucun texte d'exception."""
+    client = MagicMock(spec=ForgejoClient)
+    client.get_latest_tag.side_effect = RuntimeError("jeton-abc123")
+
+    _, notifier, logger = _verifier(client)
+
+    sorties = [str(appel) for appel in logger.mock_calls + notifier.mock_calls]
+    assert not any("jeton-abc123" in sortie for sortie in sorties)
+    logger.log_warning.assert_called_once_with("erreur inattendue (RuntimeError)")

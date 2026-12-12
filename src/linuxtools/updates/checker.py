@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
+from linuxtools.notification.exceptions import NotificationError
+from linuxtools.notification.models import Notification, Urgency
 from linuxtools.updates.version_compare import is_newer
 from linuxtools.webapi.core.exceptions import ApiError
 
@@ -26,6 +28,29 @@ _PACKAGE_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 # Tag accepté : chiffres ASCII uniquement (`[0-9]` et `fullmatch`, pas `\d`
 # ni `^...$`, pour exclure les chiffres Unicode et le `\n` final).
 _TAG_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}")
+
+# Gabarits de notification par issue : (titre, message, urgence, icône).
+# Une nouvelle issue = une nouvelle ligne, sans toucher à `_notifier`.
+_GABARITS: dict[str, tuple[str, str, Urgency, str]] = {
+    "nouvelle": (
+        "{package} : nouvelle version",
+        "Version {tag} disponible (installée : {courante}).",
+        Urgency.NORMAL,
+        "software-update-available",
+    ),
+    "a_jour": (
+        "{package} à jour",
+        "Version {courante} : aucune version plus récente.",
+        Urgency.LOW,
+        "",
+    ),
+    "impossible": (
+        "{package} : vérification impossible",
+        "Forgejo injoignable, aucun tag ou réponse inattendue (voir le journal).",
+        Urgency.NORMAL,
+        "dialog-warning",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -163,8 +188,8 @@ def check_and_notify_update(  # noqa: PLR0913 — API publique, tous les paramè
     repo: str,
     *,
     client: ForgejoClient,
-    notifier: Notifier,  # noqa: ARG001 — utilisé dès T4 (notification)
-    logger: Logger,  # noqa: ARG001 — utilisé dès T4 (journal)
+    notifier: Notifier,
+    logger: Logger,
 ) -> UpdateCheckResult:
     """Vérifie la version, journalise et notifie, sans jamais lever.
 
@@ -192,7 +217,10 @@ def check_and_notify_update(  # noqa: PLR0913 — API publique, tous les paramè
     """
     if _PACKAGE_RE.fullmatch(package) is None:
         raise ValueError("nom de paquet invalide")
-    return _resolve(package, owner, repo, client)
+    result = _resolve(package, owner, repo, client)
+    _journaliser(result, logger)
+    _notifier(result, notifier, logger)
+    return result
 
 
 def _impossible(
@@ -275,6 +303,63 @@ def _resolve(
         checked=True,
         detail=detail,
     )
+
+
+def _issue(result: UpdateCheckResult) -> str:
+    """Rend la clé de gabarit de l'issue.
+
+    Args:
+        result: Résultat de la vérification.
+
+    Returns:
+        "nouvelle", "a_jour" ou "impossible".
+    """
+    if not result.checked:
+        return "impossible"
+    return "nouvelle" if result.update_available else "a_jour"
+
+
+def _journaliser(result: UpdateCheckResult, logger: Logger) -> None:
+    """Écrit une ligne : info si `checked`, warning sinon.
+
+    `detail` est toujours un texte fixe (jamais de message d'exception
+    ni de champ brut de la réponse).
+
+    Args:
+        result: Résultat de la vérification.
+        logger: Logger linuxtools.
+    """
+    if result.checked:
+        logger.log_info(result.detail)
+    else:
+        logger.log_warning(result.detail)
+
+
+def _notifier(result: UpdateCheckResult, notifier: Notifier, logger: Logger) -> None:
+    """Envoie la notification de l'issue, en best-effort.
+
+    Args:
+        result: Résultat de la vérification.
+        notifier: Canal de notification.
+        logger: Logger linuxtools (avertissement si l'envoi échoue).
+    """
+    titre, message, urgence, icone = _GABARITS[_issue(result)]
+    valeurs = {
+        "package": result.package,
+        "tag": result.latest_version,
+        "courante": result.current_version,
+    }
+    try:
+        notifier.send(
+            Notification(
+                title=titre.format(**valeurs),
+                message=message.format(**valeurs),
+                urgency=urgence,
+                icon=icone,
+            )
+        )
+    except NotificationError:
+        logger.log_warning("notification non envoyée")
 
 
 def format_update_notice(result: UpdateCheckResult) -> str | None:
