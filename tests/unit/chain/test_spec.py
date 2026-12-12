@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -532,6 +533,22 @@ def test_units_sans_notify_success_rendu_inchange() -> None:
         "--desktop",
         "--user",
     ]
+
+
+@pytest.mark.parametrize("modele", [desktop_chain, gotify_chain])
+def test_units_notify_success_ne_change_que_l_option_de_l_execstart(
+    modele: Callable[[], Chain],
+) -> None:
+    sans = modele().units(RUNTIME)
+    avec = replace(modele(), notify_success=True).units(RUNTIME)
+
+    assert avec.keys() == sans.keys()
+    for name, content in sans.items():
+        if name == "sauvegarde-chain-run.service":
+            assert avec[name].replace(" --notify-success", "") == content
+            assert avec[name] != content
+        else:
+            assert avec[name] == content
 
 
 @pytest.mark.parametrize("scope", ["system", "user"])
