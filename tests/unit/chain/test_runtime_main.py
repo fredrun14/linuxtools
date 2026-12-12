@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 import pytest
@@ -112,6 +113,29 @@ def test_main_sans_option_pas_de_notifieur_de_succes() -> None:
     assert _busctl_notifs([*RUN, "--step", "a.service"]) == []
 
 
+def test_main_notifieur_de_succes_qui_leve_rend_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def canal(
+        _ctx: runtime.Ctx, _args: argparse.Namespace, level: str
+    ) -> Callable[[str], None]:
+        def notify(_text: str) -> None:
+            msg = f"notifieur {level} en panne"
+            raise RuntimeError(msg)
+
+        return notify
+
+    monkeypatch.setitem(runtime.CHANNELS, "desktop", canal)
+
+    code = main(
+        [*RUN, "--step", "a.service", "--notify-success"],
+        make_ctx(FakeSystemd().add("a.service")),
+    )
+
+    assert code == 0
+    assert "notification abandonnée" in capsys.readouterr().err
+
+
 def test_main_run_notifie_gotify_sans_jeton_en_argv() -> None:
     systemd = FakeSystemd().add("a.service", StartEffect(returncode=1))
     http = FakeHttp()
@@ -212,6 +236,17 @@ def test_main_argv_invalide_notifie_par_le_bureau_et_rend_2() -> None:
     code, appels = _main_invalide(
         ["run", "sauvegarde", "--policy", "inconnue", "--desktop"],
         make_ctx(),
+    )
+
+    assert code == 2
+    notifs = [a for a in appels if a[0] == BUSCTL]
+    assert len(notifs) == 1
+    assert notifs[0][11] == "chaîne sauvegarde"
+
+
+def test_main_trigger_refuse_notify_success_et_notifie_l_argv_invalide() -> None:
+    code, appels = _main_invalide(
+        ["trigger", "sauvegarde", "--desktop", "--notify-success"], make_ctx()
     )
 
     assert code == 2
