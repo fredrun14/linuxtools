@@ -411,6 +411,47 @@ def test_chain_step_nothing_to_do_est_faux_par_defaut() -> None:
     assert ChainStep("a.service").nothing_to_do is False
 
 
+def test_load_chain_notify_success_vrai(tmp_path: Path) -> None:
+    texte = GOTIFY_TOML.replace(
+        'policy = "continue"', 'policy = "continue"\nnotify_success = true'
+    )
+
+    assert load_text(tmp_path, texte).notify_success is True
+
+
+def test_load_chain_notify_success_absent_vaut_faux(tmp_path: Path) -> None:
+    assert load_text(tmp_path, GOTIFY_TOML).notify_success is False
+
+
+@pytest.mark.parametrize("valeur", ['"oui"', "1"])
+def test_load_chain_notify_success_non_booleen_refuse(
+    tmp_path: Path, valeur: str
+) -> None:
+    texte = GOTIFY_TOML.replace(
+        'policy = "continue"', f'policy = "continue"\nnotify_success = {valeur}'
+    )
+
+    with pytest.raises(ValueError, match="notify_success"):
+        load_text(tmp_path, texte)
+
+
+@pytest.mark.parametrize("valeur", [1, 0, "true", None])
+def test_chain_refuse_notify_success_non_booleen_construit_a_la_main(
+    valeur: object,
+) -> None:
+    with pytest.raises(ValueError, match="notify_success"):
+        Chain(
+            "a",
+            "user",
+            "daily",
+            True,
+            "stop",
+            DesktopChannel(),
+            (ChainStep("a.service"),),
+            valeur,  # type: ignore[arg-type]
+        )
+
+
 def test_chain_refuse_etapes_vides_construites_a_la_main() -> None:
     with pytest.raises(ValueError, match="step"):
         Chain("a", "user", "daily", True, "stop", DesktopChannel(), ())
@@ -455,6 +496,41 @@ def test_units_persistent_faux_n_ecrit_pas_persistent() -> None:
     chain = Chain(**{**chain.__dict__, "persistent": False})
 
     assert "Persistent" not in chain.units(RUNTIME)["sauvegarde-chain.timer"]
+
+
+def test_units_run_contient_notify_success_si_vrai() -> None:
+    chain = Chain(**{**desktop_chain().__dict__, "notify_success": True})
+
+    argv = exec_start(chain.units(RUNTIME)["sauvegarde-chain-run.service"])
+
+    assert argv[-1] == "--notify-success"
+    assert argv.count("--notify-success") == 1
+
+
+def test_units_trigger_sans_notify_success() -> None:
+    chain = Chain(**{**desktop_chain().__dict__, "notify_success": True})
+
+    argv = exec_start(chain.units(RUNTIME)["sauvegarde-chain.service"])
+
+    assert "--notify-success" not in argv
+
+
+def test_units_sans_notify_success_rendu_inchange() -> None:
+    units = desktop_chain().units(RUNTIME)
+
+    assert exec_start(units["sauvegarde-chain-run.service"]) == [
+        "/usr/bin/python3",
+        "-I",
+        RUNTIME,
+        "run",
+        "sauvegarde",
+        "--policy",
+        "continue",
+        "--step",
+        "a.service",
+        "--desktop",
+        "--user",
+    ]
 
 
 @pytest.mark.parametrize("scope", ["system", "user"])
