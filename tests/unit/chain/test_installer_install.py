@@ -12,6 +12,7 @@ from linuxtools.chain.spec import MARKER
 from linuxtools.deploy.models import DeployTarget
 from tests.unit.chain.installer_support import (
     ADMIN,
+    EXEC_CONDITION,
     RUNTIME_DIR,
     SHOW_STEP,
     SHOW_UNIT,
@@ -94,6 +95,93 @@ def test_install_accepte_unite_existante_avec_marqueur() -> None:
     installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
 
     assert installer.install().success is True
+
+
+# --- Sonde ExecCondition (étapes nothing_to_do) -------------------------------
+
+CONDITION_IGNOREE = EXEC_CONDITION.replace("ignore_errors=no", "ignore_errors=yes")
+
+
+@pytest.mark.parametrize(
+    ("sortie", "raison"),
+    [
+        ("", "ExecCondition absent"),
+        ("\n", "ExecCondition absent"),
+        (CONDITION_IGNOREE, "ignore"),
+        (EXEC_CONDITION + CONDITION_IGNOREE, "ignore"),
+    ],
+)
+def test_install_refuse_etape_nothing_to_do_sans_condition_utilisable(
+    sortie: str, raison: str
+) -> None:
+    chain = make_chain()
+    executor = make_target(chain, conditions={"backup-verify.service": sortie})
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert "backup-verify.service" in outcome.messages[0]
+    assert raison in outcome.messages[0]
+    assert mutating(executor) == []
+
+
+def test_install_accepte_etape_nothing_to_do_avec_condition() -> None:
+    chain = make_chain()
+    executor = make_target(chain)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    assert installer.install().success is True
+    assert (
+        "systemctl",
+        "show",
+        "-p",
+        "ExecCondition",
+        "--",
+        "backup-verify.service",
+    ) in [c.argv for c in executor.calls if c.probe]
+
+
+def test_install_sonde_la_condition_en_scope_user() -> None:
+    chain = make_chain(scope="user")
+    executor = make_target(chain, root=False)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    installer.install()
+
+    assert (
+        "systemctl",
+        "--user",
+        "show",
+        "-p",
+        "ExecCondition",
+        "--",
+        "backup-verify.service",
+    ) in [c.argv for c in executor.calls]
+
+
+def test_install_ne_sonde_jamais_la_condition_d_une_etape_non_marquee() -> None:
+    chain = make_chain()
+    executor = make_target(chain)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    installer.install()
+
+    sondes = [c.argv for c in executor.calls if "ExecCondition" in c.argv]
+    assert all("backup-apply.service" not in argv for argv in sondes)
+    assert len(sondes) == 1
+
+
+def test_install_dry_run_sonde_la_condition_sans_ecrire() -> None:
+    chain = make_chain()
+    executor = make_target(chain, conditions={"backup-verify.service": ""})
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install(dry_run=True)
+
+    assert outcome.success is False
+    assert "ExecCondition absent" in outcome.messages[0]
+    assert mutating(executor) == []
 
 
 RUNTIME_MARKER = r"^# linuxtools\.chain"
@@ -306,7 +394,7 @@ def test_install_timer_individuel_admin_supprime_paquet_desactive() -> None:
                 triggered_by="backup-verify.timer sauvegarde-chain.timer notes.path"
             ),
             "backup-apply.service": step_props(
-                success="", triggered_by="apply-pkg.timer backup-verify.timer"
+                triggered_by="apply-pkg.timer backup-verify.timer"
             ),
         },
         timers={

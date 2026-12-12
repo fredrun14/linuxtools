@@ -14,7 +14,13 @@ from linuxtools.commands.base import CommandResult
 from linuxtools.logging.base import Logger
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
-SHOW_STEP = "LoadState,Type,RemainAfterExit,SuccessExitStatus,TriggeredBy"
+SHOW_STEP = "LoadState,Type,RemainAfterExit,TriggeredBy"
+# Ligne réelle de ``systemctl show -p ExecCondition`` (systemd 262, Fedora).
+EXEC_CONDITION = (
+    "ExecCondition={ path=/usr/bin/verify ; argv[]=/usr/bin/verify ; "
+    "ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; "
+    "code=(null) ; status=0/0 }\n"
+)
 SHOW_UNIT = "FragmentPath,Description"
 ADMIN = "/etc/systemd/system"
 RUNTIME_DIR = "/usr/local/libexec/linuxtools-chain"
@@ -77,13 +83,12 @@ def step_props(
     load: str = "loaded",
     kind: str = "oneshot",
     remain: str = "no",
-    success: str = "3",
     triggered_by: str = "",
 ) -> str:
     """Sortie de ``systemctl show -p …`` pour une étape (format Clé=Valeur)."""
     return (
         f"LoadState={load}\nType={kind}\nRemainAfterExit={remain}\n"
-        f"SuccessExitStatus={success}\nTriggeredBy={triggered_by}\n"
+        f"TriggeredBy={triggered_by}\n"
     )
 
 
@@ -97,6 +102,7 @@ def make_target(
     *,
     root: bool = True,
     steps: dict[str, str] | None = None,
+    conditions: dict[str, str] | None = None,
     timers: dict[str, str] | None = None,
 ) -> ScriptedExecutor:
     """Cible saine : tout répond « ok », aucune unité de chaîne n'existe.
@@ -104,8 +110,10 @@ def make_target(
     Args:
         chain: Chaîne installée.
         root: Réponse de ``id -u``.
-        steps: Sortie ``show`` par unité d'étape (défaut : étape saine
-            dont ``SuccessExitStatus`` couvre 3).
+        steps: Sortie ``show`` par unité d'étape (défaut : étape saine).
+        conditions: Sortie de ``show -p ExecCondition`` par unité marquée
+            ``nothing_to_do`` (défaut : une condition qui n'ignore pas les
+            erreurs).
         timers: ``FragmentPath`` par timer individuel.
     """
     user = ["--user"] if chain.scope == "user" else []
@@ -118,6 +126,17 @@ def make_target(
     for step in chain.steps:
         out = (steps or {}).get(step.unit, step_props())
         executor.on(*sysctl, "show", "-p", SHOW_STEP, "--", step.unit, stdout=out)
+    for step in chain.steps:
+        if step.nothing_to_do:
+            executor.on(
+                *sysctl,
+                "show",
+                "-p",
+                "ExecCondition",
+                "--",
+                step.unit,
+                stdout=(conditions or {}).get(step.unit, EXEC_CONDITION),
+            )
     for name in (f"{chain.name}-chain.timer", f"{chain.name}-chain.service"):
         executor.on(*sysctl, "show", "-p", SHOW_UNIT, "--", name, stdout=unit_props())
     executor.on(
