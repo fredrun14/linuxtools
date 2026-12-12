@@ -158,3 +158,25 @@ def test_condition_a_0_lance_appliquer(bench: Bench) -> None:
     assert code == 0
     assert alerts == []
     assert bench.witness.exists()
+
+
+def test_chaine_verif_0_puis_appliquer_notifie_un_succes(bench: Bench) -> None:
+    bench.write_units(condition_exit=0)
+    alerts: list[str] = []
+    successes: list[str] = []
+
+    code = run_chain(
+        default_ctx(),
+        "reel",
+        "stop",
+        [(bench.verify, True), (bench.apply, False)],
+        alerts.append,
+        user=True,
+        notify_success=successes.append,
+    )
+
+    assert code == 0
+    assert alerts == []
+    assert len(successes) == 1
+    assert "2 étapes terminées" in successes[0]
+    assert bench.witness.exists()

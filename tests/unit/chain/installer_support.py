@@ -50,6 +50,7 @@ def make_chain(
     scope: str = "system",
     channel: GotifyChannel | DesktopChannel | None = None,
     steps: Sequence[ChainStep] | None = None,
+    notify_success: bool = False,
 ) -> Chain:
     """Chaîne de test : deux étapes, la première porte ``nothing_to_do = true``."""
     return Chain(
@@ -75,6 +76,7 @@ def make_chain(
                 ChainStep("backup-apply.service"),
             )
         ),
+        notify_success=notify_success,
     )
 
 
