@@ -190,14 +190,22 @@ class ChainInstaller:
                 raise _Refusal(msg)
         return unit_dir, runtime
 
-    def _file_state(self, path: str, pattern: str) -> str:
-        """Rend ``absent``, ``ours`` (``pattern`` en tête de ligne) ou ``foreign``."""
+    def _exists(self, path: str) -> bool:
+        """Sonde l'existence de ``path`` ; échec fermé si indéterminée.
+
+        Raises:
+            _Refusal: Si la sonde n'est ni « présent » ni « absent ».
+        """
         exists = self._executor.probe(build_remote_exists_command(path))
-        if exists.return_code == 1:
-            return "absent"
-        if exists.return_code != 0:
+        if exists.return_code not in (0, 1):
             msg = f"existence de {path} indéterminée"
             raise _Refusal(msg)
+        return exists.return_code == 0
+
+    def _file_state(self, path: str, pattern: str) -> str:
+        """Rend ``absent``, ``ours`` (``pattern`` en tête de ligne) ou ``foreign``."""
+        if not self._exists(path):
+            return "absent"
         marked = self._executor.probe(["grep", "-q", "--", pattern, path])
         if marked.return_code not in (0, 1):
             msg = f"lecture de {path} impossible"
@@ -330,11 +338,14 @@ class ChainInstaller:
         removed = False
         for timer, fragment in fragments.items():
             removable = _under(unit_dir, fragment)
+            # Rejeu toléré seulement si le fichier est déjà parti (F16) : un
+            # échec de ``disable`` sur un timer présent reste bloquant.
+            already_gone = removable and not self._exists(fragment)
             actions.append(
                 _Action(
                     "run",
                     tuple(self._systemctl("disable", "--now", "--", timer)),
-                    tolerant=removable,
+                    tolerant=already_gone,
                 )
             )
             if removable:

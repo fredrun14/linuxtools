@@ -393,6 +393,46 @@ def test_install_rejeu_apres_echec_partiel_tolere_un_timer_deja_supprime() -> No
     assert argvs[-1] == ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer")
 
 
+def test_install_echec_de_desactivation_d_un_timer_dont_le_fichier_existe_refuse() -> (
+    None
+):
+    """F16 : fichier présent + ``disable`` en échec : pas de rm, refus."""
+    chain = make_chain()
+    live = f"{ADMIN}/backup-verify.timer"
+    executor = make_target(
+        chain,
+        steps={"backup-verify.service": step_props(triggered_by="backup-verify.timer")},
+        timers={"backup-verify.timer": live},
+    )
+    executor.on("test", "-e", live, "-o", "-L", live)
+    executor.on("systemctl", "disable", "--now", "--", "backup-verify.timer", rc=1)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert "disable" in outcome.messages[0]
+    assert not [c for c in mutating(executor) if c.argv[0] == "rm"]
+
+
+def test_install_refuse_si_existence_du_fragment_du_timer_indeterminee() -> None:
+    chain = make_chain()
+    live = f"{ADMIN}/backup-verify.timer"
+    executor = make_target(
+        chain,
+        steps={"backup-verify.service": step_props(triggered_by="backup-verify.timer")},
+        timers={"backup-verify.timer": live},
+    )
+    executor.on("test", "-e", live, "-o", "-L", live, rc=2)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert live in outcome.messages[0]
+    assert mutating(executor) == []
+
+
 def test_install_echec_de_desactivation_d_un_timer_de_paquet_reste_bloquant() -> None:
     chain = make_chain()
     pkg = "/usr/lib/systemd/system/apply-pkg.timer"
