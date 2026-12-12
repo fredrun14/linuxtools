@@ -303,17 +303,19 @@ def _resolve(
         brute de la réponse ni message d'exception.
     """
     try:
-        current = version(package)
+        # `version` peut rendre None si les métadonnées sont corrompues.
+        installee: str | None = version(package)
     except PackageNotFoundError:
         return _impossible(package, "0.0.0+unknown", None, "paquet non installé")
 
+    current = installee or "0.0.0+unknown"
     tag, cause = _read_tag(client, owner, repo)
     if tag is None:
         return _impossible(package, current, None, cause)
     if _TAG_RE.fullmatch(tag) is None:
         return _impossible(package, current, None, "version distante non reconnue")
 
-    newer = is_newer(tag, current)
+    newer = is_newer(tag, installee) if installee else None
     if newer is None:
         return _impossible(package, current, tag, "version installée non reconnue")
 

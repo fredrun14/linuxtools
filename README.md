@@ -2126,7 +2126,7 @@ if notice:
 
 ### Lecture anonyme et vérification notifiée (5.1.0)
 
-`check_for_update` exige un client authentifié (jeton). Pour une vérification sans secret, `ForgejoClient.anonymous(url)` (module `webapi`) construit un client **sans en-tête `Authorization`** (10 s par requête, une seule tentative) ; il lit les dépôts publics, les endpoints qui exigent des droits répondent 401 (`AuthError`). `ForgejoClient.get_latest_tag(owner, repo)` rend le nom du dernier **tag** (ou `None`), utile quand le dépôt publie des tags sans release.
+`check_for_update` accepte un client authentifié (jeton) ou anonyme. Pour une vérification sans secret, `ForgejoClient.anonymous(url)` (module `webapi`) construit un client **sans en-tête `Authorization`** (10 s par requête, une seule tentative) ; il lit les dépôts publics, les endpoints qui exigent des droits répondent 401 (`AuthError`). La session par défaut ignore l'environnement (`trust_env = False` : ni `~/.netrc`, ni variables proxy ou CA ambiantes) ; derrière un proxy, injecter sa propre `session`. `ForgejoClient.get_latest_tag(owner, repo)` rend le nom du dernier **tag** (ou `None`), utile quand le dépôt publie des tags sans release.
 
 `check_and_notify_update` compare la version installée au dernier **tag**, écrit **une ligne de journal** et envoie **une notification** au bureau, sans jamais lever (sauf `ValueError` si `package` n'est pas un nom de distribution valide). Trois issues : nouvelle version, déjà à jour, vérification impossible. Un échec de notification (poste sans bureau) est journalisé en warning et le résultat est rendu quand même.
 

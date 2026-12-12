@@ -26,6 +26,13 @@
 
 ### Corrigé
 
+- fix(webapi): `ForgejoClient.anonymous()` crée sa session par défaut avec
+  `trust_env = False` : `~/.netrc` / `$NETRC` ne peut plus injecter d'en-tête
+  `Authorization` ; proxy et CA ambiants ignorés, session injectable (T7, F01).
+- fix(updates): `check_and_notify_update` distingue des causes à texte fixe (réseau,
+  réponse inattendue, accès refusé 401/403, dépôt introuvable 404, injoignable HTTP) ;
+  toute exception du notifier est absorbée (nom de classe seul dans le warning) ;
+  métadonnées sans version : « version installée non reconnue » (T8 à T10, F02 à F06).
 - fix(devtools): `bump-consumers` écrit le trailer `Assisted-by: Claude <noreply@anthropic.com>`
   au lieu de `Co-Authored-By: Claude Sonnet 5.5 <…>`, conformément à la règle des
   dépôts (jamais de co-auteur). L'option `--co-authored-by` devient `--assisted-by`

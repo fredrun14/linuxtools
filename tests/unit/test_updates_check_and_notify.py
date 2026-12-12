@@ -119,9 +119,9 @@ def test_check_and_notify_update_tag_plus_ancien_donne_a_jour() -> None:
         ([_reponse(200, {"x": 1})], "réponse inattendue de Forgejo"),
         ([_reponse(200, [])], "aucun tag publié"),
     ],
-    ids=["401", "403", "404", "503", "json-invalide", "aucun-tag"],
+    ids=["401", "403", "404", "503", "forme-inattendue", "aucun-tag"],
 )
-def test_check_and_notify_update_impossible_sur_401_404_503_json_invalide_aucun_tag_exception(  # noqa: E501
+def test_check_and_notify_update_impossible_sur_401_403_404_503_forme_inattendue_aucun_tag(  # noqa: E501
     reponses: list[Mock], detail: str
 ) -> None:
     """Chaque cause d'échec donne « impossible » avec un texte fixe."""
@@ -201,6 +201,18 @@ def test_check_and_notify_update_absorbe_une_exception_quelconque() -> None:
     assert resultat.checked is False
     assert resultat.detail == "erreur inattendue (RuntimeError)"
     assert "détail-sensible" not in resultat.detail
+
+
+def test_check_and_notify_update_metadonnees_sans_version_donne_impossible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Des métadonnées corrompues (version() à None) ne font pas lever."""
+    monkeypatch.setattr("linuxtools.updates.checker.version", lambda _p: None)
+
+    resultat, _, _ = _verifier(_client_tag("v1.0.0"))
+
+    assert resultat.checked is False
+    assert resultat.detail == "version installée non reconnue"
 
 
 def test_check_and_notify_update_version_installee_non_reconnue_donne_impossible(
