@@ -1,0 +1,376 @@
+"""Installation et désinstallation d'une chaîne de services sur la cible.
+
+Local ou SSH, par un ``CommandExecutor`` injecté : toute écriture passe par
+``install -m 0644 -T /dev/stdin`` (contenu sur stdin, jamais en argument) ;
+les sondes sont en lecture seule et jouées aussi en simulation (``probe``).
+Aucune unité d'étape n'est jamais modifiée.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import PurePosixPath
+
+from platformdirs import user_config_path, user_data_path
+
+from linuxtools.chain.spec import MARKER, Chain
+from linuxtools.cli.dry_run import DryRunContext
+from linuxtools.commands.base import CommandExecutor
+from linuxtools.commands.remote_write import (
+    build_remote_exists_command,
+    build_remote_write_command,
+)
+from linuxtools.deploy.models import DeployTarget, PhaseOutcome
+from linuxtools.deploy.timer_deployer import probe_linger
+from linuxtools.logging.base import Logger
+
+_SHOW_STEP = (
+    "LoadState",
+    "Type",
+    "RemainAfterExit",
+    "SuccessExitStatus",
+    "TriggeredBy",
+)
+_SHOW_UNIT = ("FragmentPath", "Description")
+_SYSTEM_UNIT_DIR = "/etc/systemd/system"
+_SYSTEM_RUNTIME_DIR = "/usr/local/libexec/linuxtools-chain"
+_SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")
+_TIMER_RE = re.compile(r"[A-Za-z0-9._-]+\.timer")
+_EXIT_CODE_RE = re.compile(r"\d{1,3}")
+_UID_RE = re.compile(r"\d{1,10}")
+_FILE_MODE = 0o644
+
+
+class _Refusal(Exception):  # noqa: N818 (signal interne, converti en PhaseOutcome)
+    """Refus motivé d'une sonde ou d'une action : jamais exposé à l'appelant."""
+
+
+@dataclass(frozen=True)
+class _Action:
+    """Action sur la cible, appliquée ou affichée selon ``dry_run``.
+
+    Attributes:
+        kind: ``write`` (écriture par stdin), ``delete`` ou ``run``.
+        argv: Commande à lancer sur la cible.
+        path: Chemin concerné (``write`` et ``delete``).
+        stdin: Contenu à écrire (``write``).
+        preview: Texte affiché en simulation à la place du contenu.
+    """
+
+    kind: str
+    argv: tuple[str, ...]
+    path: str = ""
+    stdin: str | None = None
+    preview: str | None = None
+
+
+def _parse_show(stdout: str, keys: tuple[str, ...], where: str) -> dict[str, str]:
+    """Analyse une sortie ``show -p`` (``Clé=Valeur``) ; échec fermé si incomplète."""
+    found = {
+        key: value
+        for key, sep, value in (line.partition("=") for line in stdout.splitlines())
+        if sep
+    }
+    if any(key not in found for key in keys):
+        msg = f"sortie inattendue de systemctl show pour {where}"
+        raise _Refusal(msg)
+    return found
+
+
+def _under(directory: str, path: str) -> bool:
+    """Vrai si ``path`` est un chemin absolu normalisé situé sous ``directory``."""
+    candidate = PurePosixPath(path)
+    return (
+        candidate.is_absolute()
+        and ".." not in candidate.parts
+        and PurePosixPath(directory) in candidate.parents
+    )
+
+
+def _runtime_source() -> str:
+    """Rend le runtime à copier, précédé du marqueur de la chaîne."""
+    source = (
+        resources.files("linuxtools.chain").joinpath("runtime.py").read_text("utf-8")
+    )
+    return f"# {MARKER} : runtime généré, ne pas modifier\n{source}"
+
+
+class ChainInstaller:
+    """Amène la cible à l'état voulu pour une chaîne (installe, désinstalle).
+
+    Attributes:
+        _chain: Chaîne à installer.
+        _target: Cible (locale ou SSH).
+        _logger: Logger injecté.
+        _executor: Exécuteur ciblant l'hôte.
+    """
+
+    def __init__(
+        self,
+        chain: Chain,
+        target: DeployTarget,
+        logger: Logger,
+        *,
+        executor: CommandExecutor,
+    ) -> None:
+        """Initialise l'installeur.
+
+        Args:
+            chain: Chaîne validée.
+            target: Cible du déploiement.
+            logger: Logger injecté.
+            executor: Exécuteur de commandes ciblant ``target``.
+        """
+        self._chain = chain
+        self._target = target
+        self._logger = logger
+        self._executor = executor
+
+    # -- sondes (lecture seule, jouées aussi en dry-run) -----------------------
+
+    def _systemctl(self, *args: str) -> list[str]:
+        """Construit un argv ``systemctl [--user] …``."""
+        user = ["--user"] if self._chain.scope == "user" else []
+        return ["systemctl", *user, *args]
+
+    def _show(self, keys: tuple[str, ...], unit: str) -> dict[str, str]:
+        """Lit des propriétés d'une unité par ``show -p`` (sonde)."""
+        result = self._executor.probe(
+            self._systemctl("show", "-p", ",".join(keys), unit)
+        )
+        return _parse_show(result.stdout, keys, unit)
+
+    def _check_guards(self) -> None:
+        """Refuse SSH avec scope user, utilisateur en root et système hors root.
+
+        Raises:
+            ValueError: Si la combinaison cible/scope/utilisateur est interdite.
+            _Refusal: Si l'identité de l'utilisateur de la cible est illisible.
+        """
+        user_scope = self._chain.scope == "user"
+        if user_scope and self._target.is_remote:
+            msg = (
+                "scope user via SSH non pris en charge (v1) : utiliser le scope system"
+            )
+            raise ValueError(msg)
+        uid = self._executor.probe(["id", "-u"])
+        value = uid.stdout.strip()
+        if not uid.success or not _UID_RE.fullmatch(value):
+            msg = "identité de l'utilisateur de la cible illisible (id -u)"
+            raise _Refusal(msg)
+        if user_scope and value == "0":
+            msg = "scope user lancé en root : relancer sous l'utilisateur concerné"
+            raise ValueError(msg)
+        if not user_scope and value != "0":
+            msg = "scope system : droits root requis sur la cible"
+            raise ValueError(msg)
+
+    def _paths(self) -> tuple[str, str]:
+        """Rend (dossier des unités, chemin du runtime), validés."""
+        name = self._chain.name
+        if self._chain.scope == "user":
+            unit_dir = str(user_config_path("systemd") / "user")
+            runtime = str(user_data_path("linuxtools-chain") / f"{name}.py")
+        else:
+            unit_dir = _SYSTEM_UNIT_DIR
+            runtime = f"{_SYSTEM_RUNTIME_DIR}/{name}.py"
+        for path in (unit_dir, runtime):
+            if not _SAFE_PATH_RE.fullmatch(path):
+                msg = f"chemin hors du motif [A-Za-z0-9/._-] : {path!r}"
+                raise _Refusal(msg)
+        return unit_dir, runtime
+
+    def _file_state(self, path: str) -> str:
+        """Rend ``absent``, ``ours`` (marqueur présent) ou ``foreign`` (sonde)."""
+        exists = self._executor.probe(build_remote_exists_command(path))
+        if exists.return_code == 1:
+            return "absent"
+        if exists.return_code != 0:
+            msg = f"existence de {path} indéterminée"
+            raise _Refusal(msg)
+        marked = self._executor.probe(["grep", "-qF", "--", MARKER, path])
+        if marked.return_code not in (0, 1):
+            msg = f"lecture de {path} impossible"
+            raise _Refusal(msg)
+        return "ours" if marked.return_code == 0 else "foreign"
+
+    def _probe_steps(self) -> dict[str, None]:
+        """Contrôle les étapes ; rend leurs timers individuels (ordre, sans doublon)."""
+        own_timer = f"{self._chain.name}-chain.timer"
+        timers: dict[str, None] = {}
+        for step in self._chain.steps:
+            props = self._show(_SHOW_STEP, step.unit)
+            if props["LoadState"] != "loaded":
+                msg = f"{step.unit} : unité non chargée sur la cible"
+                raise _Refusal(msg)
+            if props["Type"] != "oneshot":
+                msg = f"{step.unit} : Type={props['Type']} (oneshot requis)"
+                raise _Refusal(msg)
+            if props["RemainAfterExit"] != "no":
+                msg = f"{step.unit} : RemainAfterExit=yes non chaînable"
+                raise _Refusal(msg)
+            if step.nothing_exit is not None:
+                codes = {
+                    int(token)
+                    for token in props["SuccessExitStatus"].split()
+                    if _EXIT_CODE_RE.fullmatch(token)
+                }
+                if step.nothing_exit not in codes:
+                    msg = (
+                        f"{step.unit} : nothing_exit={step.nothing_exit} absent de "
+                        "SuccessExitStatus (à déclarer dans l'unité d'étape)"
+                    )
+                    raise _Refusal(msg)
+            for token in props["TriggeredBy"].split():
+                if token.endswith(".timer") and not _TIMER_RE.fullmatch(token):
+                    msg = f"{step.unit} : nom de timer inattendu {token!r}"
+                    raise _Refusal(msg)
+                if token != own_timer and _TIMER_RE.fullmatch(token):
+                    timers[token] = None
+        return timers
+
+    def _probe_collisions(self, runtime: str) -> None:
+        """Refuse d'écraser une unité ou un runtime étranger (sans marqueur)."""
+        name = self._chain.name
+        for unit in (
+            f"{name}-chain.timer",
+            f"{name}-chain.service",
+            f"{name}-chain-run.service",
+        ):
+            props = self._show(_SHOW_UNIT, unit)
+            if props["FragmentPath"] and MARKER not in props["Description"]:
+                msg = f"{unit} existe déjà sans le marqueur {MARKER} : refus d'écraser"
+                raise _Refusal(msg)
+        if self._file_state(runtime) == "foreign":
+            msg = f"{runtime} existe déjà sans le marqueur {MARKER} : refus d'écraser"
+            raise _Refusal(msg)
+
+    def _probe_environment(self) -> list[str]:
+        """Contrôle calendrier, fichier d'environnement et linger (messages rendus)."""
+        chain = self._chain
+        if chain.on_calendar.startswith("-"):
+            msg = "on_calendar : une expression ne peut pas commencer par '-'"
+            raise _Refusal(msg)
+        analyze = self._executor.probe(
+            ["systemd-analyze", "calendar", chain.on_calendar]
+        )
+        if not analyze.success:
+            msg = f"on_calendar : refusée par systemd-analyze ({chain.on_calendar})"
+            raise _Refusal(msg)
+        env_file = getattr(chain.channel, "environment_file", "")
+        if env_file and not self._executor.probe(["test", "-f", env_file]).success:
+            msg = f"fichier d'environnement Gotify absent sur la cible : {env_file}"
+            raise _Refusal(msg)
+        return [probe_linger(self._executor)] if chain.scope == "user" else []
+
+    def _timer_fragment(self, timer: str) -> str:
+        """Lit le ``FragmentPath`` d'un timer individuel (sonde)."""
+        result = self._executor.probe(
+            self._systemctl("show", "-p", "FragmentPath", timer)
+        )
+        return _parse_show(result.stdout, ("FragmentPath",), timer)["FragmentPath"]
+
+    # -- plan et application ---------------------------------------------------
+
+    def _plan_install(self) -> tuple[list[_Action], list[str]]:
+        """Sonde la cible et rend (actions, messages) ; lève ``_Refusal``."""
+        unit_dir, runtime = self._paths()
+        timers = self._probe_steps()
+        self._probe_collisions(runtime)
+        messages = self._probe_environment()
+        fragments = {timer: self._timer_fragment(timer) for timer in timers}
+
+        source = _runtime_source()
+        actions = [
+            _Action("run", ("mkdir", "-p", "--", unit_dir)),
+            _Action("run", ("mkdir", "-p", "--", str(PurePosixPath(runtime).parent))),
+            self._write(
+                runtime,
+                source,
+                f"runtime de chaîne ({len(source.splitlines())} lignes)",
+            ),
+        ]
+        actions += [
+            self._write(f"{unit_dir}/{name}", content)
+            for name, content in self._chain.units(runtime).items()
+        ]
+        for timer, fragment in fragments.items():
+            actions.append(
+                _Action("run", tuple(self._systemctl("disable", "--now", timer)))
+            )
+            if _under(unit_dir, fragment):
+                actions.append(
+                    _Action("delete", ("rm", "-f", "--", fragment), fragment)
+                )
+            else:
+                messages.append(
+                    f"{timer} désactivé mais conservé (unité de paquet ou chemin "
+                    f"hors {unit_dir}) : {fragment or 'chemin inconnu'}"
+                )
+        actions.append(_Action("run", tuple(self._systemctl("daemon-reload"))))
+        actions.append(
+            _Action(
+                "run",
+                tuple(
+                    self._systemctl(
+                        "enable", "--now", f"{self._chain.name}-chain.timer"
+                    )
+                ),
+            )
+        )
+        return actions, messages
+
+    @staticmethod
+    def _write(path: str, content: str, preview: str | None = None) -> _Action:
+        """Action d'écriture ``install -m 0644 -T /dev/stdin`` (contenu en stdin)."""
+        argv = tuple(build_remote_write_command(_FILE_MODE, path))
+        return _Action("write", argv, path, content, preview)
+
+    def _apply(self, actions: list[_Action], *, dry_run: bool) -> None:
+        """Applique les actions, ou les affiche en simulation.
+
+        Raises:
+            _Refusal: Si une commande échoue (message sans contenu).
+        """
+        ctx = DryRunContext(dry_run=dry_run)
+        for action in actions:
+            if dry_run:
+                if action.kind == "write":
+                    ctx.would_write(action.path, action.preview or action.stdin or "")
+                elif action.kind == "delete":
+                    ctx.would_delete(action.path)
+                else:
+                    ctx.would_run_command(" ".join(action.argv))
+                continue
+            result = self._executor.run(list(action.argv), stdin=action.stdin)
+            if not result.success:
+                what = action.path or " ".join(action.argv)
+                msg = f"échec de {action.argv[0]} ({what}), code {result.return_code}"
+                raise _Refusal(msg)
+            self._logger.log_info(f"OK : {action.path or ' '.join(action.argv)}")
+
+    def install(self, *, dry_run: bool = False) -> PhaseOutcome:
+        """Sonde, planifie puis applique (ou affiche) l'installation de la chaîne.
+
+        Les sondes (lecture seule) sont jouées aussi en ``dry_run`` ; rien
+        n'est écrit ni exécuté de modifiant dans ce cas.
+
+        Args:
+            dry_run: Si True, affiche le plan sans modifier la cible.
+
+        Returns:
+            ``PhaseOutcome`` : succès et messages, ou refus motivé.
+
+        Raises:
+            ValueError: Si SSH et scope user, scope user en root ou scope
+                système hors root.
+        """
+        try:
+            self._check_guards()
+            actions, messages = self._plan_install()
+            self._apply(actions, dry_run=dry_run)
+        except _Refusal as refusal:
+            return PhaseOutcome(success=False, messages=(str(refusal),))
+        return PhaseOutcome(success=True, messages=tuple(messages))
