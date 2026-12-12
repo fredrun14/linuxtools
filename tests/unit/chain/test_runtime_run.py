@@ -7,36 +7,24 @@ from dataclasses import replace
 import pytest
 
 from linuxtools.chain.runtime import StepOutcome, classify_step, run_chain
-from tests.unit.chain.runtime_support import FakeSystemd, StartEffect, make_ctx
+from tests.unit.chain.runtime_support import (
+    FakeSystemd,
+    StartEffect,
+    finished_lines,
+    make_ctx,
+    skipped_lines,
+)
 
 
-def test_classify_step_rien_a_faire_si_code_declare() -> None:
-    systemd = FakeSystemd().add("verifier.service")
-    systemd.effects["verifier.service"].props.update({"ExecMainStatus": "75"})
-
-    outcome, _ = classify_step(make_ctx(systemd), "verifier.service", 75, user=False)
-
-    assert outcome is StepOutcome.NOTHING
-
-
-def test_classify_step_succes_si_horodatage_inchange() -> None:
-    """Un statut périmé (condition sautée) n'est jamais lu comme « rien à faire »."""
-    systemd = FakeSystemd().add(
-        "verifier.service", ExecMainStatus="75", effect=StartEffect()
-    )
-
-    outcome, _ = classify_step(make_ctx(systemd), "verifier.service", 75, user=False)
-
-    assert outcome is StepOutcome.SUCCESS
-
-
-def test_classify_step_succes_si_code_different_ou_non_declare() -> None:
+def test_classify_step_etape_non_marquee_n_appelle_jamais_journalctl() -> None:
     systemd = FakeSystemd().add("appliquer.service")
 
-    declare, _ = classify_step(make_ctx(systemd), "appliquer.service", 75, user=False)
-    libre, _ = classify_step(make_ctx(systemd), "appliquer.service", None, user=False)
+    outcome, _ = classify_step(
+        make_ctx(systemd), "appliquer.service", False, user=False
+    )
 
-    assert (declare, libre) == (StepOutcome.SUCCESS, StepOutcome.SUCCESS)
+    assert outcome is StepOutcome.SUCCESS
+    assert systemd.journalctl_calls() == []
 
 
 def test_classify_step_echec_si_start_echoue_et_relit_result() -> None:
@@ -46,7 +34,7 @@ def test_classify_step_echec_si_start_echoue_et_relit_result() -> None:
     )
 
     outcome, message = classify_step(
-        make_ctx(systemd), "appliquer.service", None, user=True
+        make_ctx(systemd), "appliquer.service", False, user=True
     )
 
     assert (outcome, message) == (StepOutcome.FAILURE, "exit-code")
@@ -58,7 +46,9 @@ def test_classify_step_result_inattendu_devient_unknown() -> None:
         "appliquer.service", effect=StartEffect(returncode=1), Result="PWNED $(x)"
     )
 
-    _, message = classify_step(make_ctx(systemd), "appliquer.service", None, user=False)
+    _, message = classify_step(
+        make_ctx(systemd), "appliquer.service", False, user=False
+    )
 
     assert message == "unknown"
 
@@ -67,7 +57,7 @@ def test_classify_step_echec_si_type_non_oneshot() -> None:
     systemd = FakeSystemd().add("daemon.service", Type="simple")
 
     outcome, message = classify_step(
-        make_ctx(systemd), "daemon.service", None, user=False
+        make_ctx(systemd), "daemon.service", False, user=False
     )
 
     assert (outcome, message) == (StepOutcome.FAILURE, "étape non chaînable")
@@ -77,34 +67,23 @@ def test_classify_step_echec_si_type_non_oneshot() -> None:
 def test_classify_step_echec_si_remainafterexit() -> None:
     systemd = FakeSystemd().add("persist.service", RemainAfterExit="yes")
 
-    outcome, _ = classify_step(make_ctx(systemd), "persist.service", None, user=False)
+    outcome, _ = classify_step(make_ctx(systemd), "persist.service", False, user=False)
 
     assert outcome is StepOutcome.FAILURE
     assert systemd.started() == []
 
 
-@pytest.mark.parametrize(
-    "prop", ["Type", "RemainAfterExit", "ExecMainExitTimestampMonotonic"]
-)
+@pytest.mark.parametrize("prop", ["Type", "RemainAfterExit"])
 def test_classify_step_echec_si_sortie_show_inattendue(prop: str) -> None:
     systemd = FakeSystemd().add("etape.service")
     systemd.raw_show[("etape.service", prop)] = "<vide ou hors motif>"
 
     outcome, message = classify_step(
-        make_ctx(systemd), "etape.service", None, user=False
+        make_ctx(systemd), "etape.service", False, user=False
     )
 
     assert (outcome, message) == (StepOutcome.FAILURE, "sortie systemctl inattendue")
     assert systemd.started() == []
-
-
-def test_classify_step_echec_si_show_apres_start_inattendu() -> None:
-    systemd = FakeSystemd().add("etape.service")
-    systemd.raw_show[("etape.service", "ExecMainStatus")] = ""
-
-    outcome, _ = classify_step(make_ctx(systemd), "etape.service", None, user=False)
-
-    assert outcome is StepOutcome.FAILURE
 
 
 def _fail(returncode: int = 1) -> StartEffect:
@@ -112,7 +91,7 @@ def _fail(returncode: int = 1) -> StartEffect:
 
 
 def _chain(
-    systemd: FakeSystemd, policy: str, steps: list[tuple[str, int | None]]
+    systemd: FakeSystemd, policy: str, steps: list[tuple[str, bool]]
 ) -> tuple[int, list[str]]:
     sent: list[str] = []
     code = run_chain(
@@ -127,7 +106,9 @@ def test_run_chain_execute_les_etapes_dans_l_ordre() -> None:
         systemd.add(unit)
 
     code, sent = _chain(
-        systemd, "stop", [("c.service", None), ("a.service", None), ("b.service", None)]
+        systemd,
+        "stop",
+        [("c.service", False), ("a.service", False), ("b.service", False)],
     )
 
     assert (code, sent) == (0, [])
@@ -137,7 +118,9 @@ def test_run_chain_execute_les_etapes_dans_l_ordre() -> None:
 def test_run_chain_policy_continue_poursuit_apres_echec() -> None:
     systemd = FakeSystemd().add("a.service", _fail()).add("b.service")
 
-    code, sent = _chain(systemd, "continue", [("a.service", None), ("b.service", None)])
+    code, sent = _chain(
+        systemd, "continue", [("a.service", False), ("b.service", False)]
+    )
 
     assert code == 1
     assert systemd.started() == ["a.service", "b.service"]
@@ -147,7 +130,7 @@ def test_run_chain_policy_continue_poursuit_apres_echec() -> None:
 def test_run_chain_policy_stop_arrete_apres_echec() -> None:
     systemd = FakeSystemd().add("a.service", _fail()).add("b.service")
 
-    code, sent = _chain(systemd, "stop", [("a.service", None), ("b.service", None)])
+    code, sent = _chain(systemd, "stop", [("a.service", False), ("b.service", False)])
 
     assert code == 1
     assert systemd.started() == ["a.service"]
@@ -157,21 +140,31 @@ def test_run_chain_policy_stop_arrete_apres_echec() -> None:
 def test_run_chain_rien_a_faire_saute_la_suite_sans_alerte() -> None:
     systemd = (
         FakeSystemd()
-        .add(
-            "verifier.service",
-            StartEffect(
-                props={"ExecMainStatus": "75", "ExecMainExitTimestampMonotonic": "9"}
-            ),
-        )
+        .add("verifier.service", StartEffect(journal=skipped_lines()))
         .add("appliquer.service")
     )
 
     code, sent = _chain(
-        systemd, "stop", [("verifier.service", 75), ("appliquer.service", None)]
+        systemd, "stop", [("verifier.service", True), ("appliquer.service", False)]
     )
 
     assert (code, sent) == (0, [])
     assert systemd.started() == ["verifier.service"]
+
+
+def test_run_chain_etape_marquee_a_faire_lance_la_suite() -> None:
+    systemd = (
+        FakeSystemd()
+        .add("verifier.service", StartEffect(journal=finished_lines()))
+        .add("appliquer.service")
+    )
+
+    code, sent = _chain(
+        systemd, "stop", [("verifier.service", True), ("appliquer.service", False)]
+    )
+
+    assert (code, sent) == (0, [])
+    assert systemd.started() == ["verifier.service", "appliquer.service"]
 
 
 def test_run_chain_ecrit_une_ligne_stderr_par_etape(
@@ -179,7 +172,7 @@ def test_run_chain_ecrit_une_ligne_stderr_par_etape(
 ) -> None:
     systemd = FakeSystemd().add("a.service")
 
-    _chain(systemd, "stop", [("a.service", None)])
+    _chain(systemd, "stop", [("a.service", False)])
 
     assert (
         capsys.readouterr().err
@@ -199,13 +192,13 @@ def test_run_chain_codes_de_sortie_0_1_2() -> None:
         replace(make_ctx(), run=absent),
         "n",
         "stop",
-        [("a.service", None)],
+        [("a.service", False)],
         sent.append,
         user=False,
     )
 
-    assert _chain(ok, "stop", [("a.service", None)])[0] == 0
-    assert _chain(ko, "stop", [("a.service", None)])[0] == 1
+    assert _chain(ok, "stop", [("a.service", False)])[0] == 0
+    assert _chain(ko, "stop", [("a.service", False)])[0] == 1
     assert interne == 2
     assert len(sent) == 1
 
@@ -214,7 +207,7 @@ def test_classify_step_place_les_unites_apres_le_double_tiret() -> None:
     """F01 : une unité ne peut jamais être lue comme une option de systemctl."""
     systemd = FakeSystemd().add("etape.service")
 
-    classify_step(make_ctx(systemd), "etape.service", None, user=False)
+    classify_step(make_ctx(systemd), "etape.service", False, user=False)
 
     assert systemd.calls
     assert all(call[-2:] == ("--", "etape.service") for call in systemd.calls)

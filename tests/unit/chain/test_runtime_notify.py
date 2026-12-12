@@ -210,7 +210,7 @@ def _failed_chain(policy: str, *, user: bool, hostname: str = "hote-test") -> st
         make_ctx(systemd, hostname=hostname),
         "sauvegarde",
         policy,
-        [("a.service", None), ("b.service", None)],
+        [("a.service", False), ("b.service", False)],
         sent.append,
         user=user,
     )

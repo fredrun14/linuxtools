@@ -510,4 +510,6 @@ def test_units_execstart_acceptes_par_le_parseur_du_runtime(chain: Chain) -> Non
             assert args.token_env is None
         if kind == "run":
             assert args.policy == chain.policy
-            assert args.step == [(s.unit, s.nothing_exit) for s in chain.steps]
+            assert args.step == [
+                (s.unit, s.nothing_exit is not None) for s in chain.steps
+            ]

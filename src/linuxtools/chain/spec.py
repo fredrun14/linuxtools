@@ -13,6 +13,7 @@ from pathlib import Path
 from linuxtools.chain.runtime import (
     MAX_EXIT_CODE,
     NAME_RE,
+    NOTHING_MARK,
     SAFE_PATH_RE,
     TOKEN_ENV_RE,
     UNIT_RE,
@@ -194,7 +195,7 @@ class Chain:
                 "--step",
                 step.unit
                 if step.nothing_exit is None
-                else f"{step.unit}={step.nothing_exit}",
+                else f"{step.unit}={NOTHING_MARK}",
             )
         ]
         trigger_name = f"{self.name}-chain.service"
