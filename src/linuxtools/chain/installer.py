@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from platformdirs import user_config_path, user_data_path
 
 from linuxtools.chain.runtime import SAFE_PATH_RE
-from linuxtools.chain.spec import MARKER, Chain
+from linuxtools.chain.spec import MARKER, Chain, ChainStep
 from linuxtools.cli.dry_run import DryRunContext
 from linuxtools.commands.base import CommandExecutor
 from linuxtools.commands.remote_write import (
@@ -199,39 +199,58 @@ class ChainInstaller:
             raise _Refusal(msg)
         return "ours" if marked.return_code == 0 else "foreign"
 
-    def _probe_steps(self) -> dict[str, None]:
-        """Contrôle les étapes ; rend leurs timers individuels (ordre, sans doublon)."""
+    @staticmethod
+    def _check_step(step: ChainStep, props: dict[str, str]) -> None:
+        """Refuse une étape non chaînable (chargement, type, codes de sortie).
+
+        Raises:
+            _Refusal: Si l'unité d'étape ne convient pas à la chaîne.
+        """
+        if props["LoadState"] != "loaded":
+            msg = f"{step.unit} : unité non chargée sur la cible"
+            raise _Refusal(msg)
+        if props["Type"] != "oneshot":
+            msg = f"{step.unit} : Type={props['Type']} (oneshot requis)"
+            raise _Refusal(msg)
+        if props["RemainAfterExit"] != "no":
+            msg = f"{step.unit} : RemainAfterExit=yes non chaînable"
+            raise _Refusal(msg)
+        if step.nothing_exit is not None:
+            codes = {
+                int(token)
+                for token in props["SuccessExitStatus"].split()
+                if _EXIT_CODE_RE.fullmatch(token)
+            }
+            if step.nothing_exit not in codes:
+                msg = (
+                    f"{step.unit} : nothing_exit={step.nothing_exit} absent de "
+                    "SuccessExitStatus (à déclarer dans l'unité d'étape)"
+                )
+                raise _Refusal(msg)
+
+    def _probe_steps(self, messages: list[str]) -> dict[str, None]:
+        """Contrôle les étapes ; rend leurs timers individuels (ordre, sans doublon).
+
+        Args:
+            messages: Reçoit un message par déclencheur d'étape qui n'est pas
+                un timer (``.path``, ``.socket``) : il reste en place.
+        """
         own_timer = f"{self._chain.name}-chain.timer"
         timers: dict[str, None] = {}
         for step in self._chain.steps:
             props = self._show(_SHOW_STEP, step.unit)
-            if props["LoadState"] != "loaded":
-                msg = f"{step.unit} : unité non chargée sur la cible"
-                raise _Refusal(msg)
-            if props["Type"] != "oneshot":
-                msg = f"{step.unit} : Type={props['Type']} (oneshot requis)"
-                raise _Refusal(msg)
-            if props["RemainAfterExit"] != "no":
-                msg = f"{step.unit} : RemainAfterExit=yes non chaînable"
-                raise _Refusal(msg)
-            if step.nothing_exit is not None:
-                codes = {
-                    int(token)
-                    for token in props["SuccessExitStatus"].split()
-                    if _EXIT_CODE_RE.fullmatch(token)
-                }
-                if step.nothing_exit not in codes:
-                    msg = (
-                        f"{step.unit} : nothing_exit={step.nothing_exit} absent de "
-                        "SuccessExitStatus (à déclarer dans l'unité d'étape)"
-                    )
-                    raise _Refusal(msg)
+            self._check_step(step, props)
             for token in props["TriggeredBy"].split():
                 if token.endswith(".timer") and not _TIMER_RE.fullmatch(token):
                     msg = f"{step.unit} : nom de timer inattendu {token!r}"
                     raise _Refusal(msg)
                 if token != own_timer and _TIMER_RE.fullmatch(token):
                     timers[token] = None
+                elif not token.endswith(".timer"):
+                    messages.append(
+                        f"{step.unit} : déclencheur {token} non pris en charge, "
+                        "conservé tel quel (pas un timer)"
+                    )
         return timers
 
     def _probe_collisions(self, runtime: str) -> None:
@@ -280,9 +299,10 @@ class ChainInstaller:
     def _plan_install(self) -> tuple[list[_Action], list[str]]:
         """Sonde la cible et rend (actions, messages) ; lève ``_Refusal``."""
         unit_dir, runtime = self._paths()
-        timers = self._probe_steps()
+        messages: list[str] = []
+        timers = self._probe_steps(messages)
         self._probe_collisions(runtime)
-        messages = self._probe_environment()
+        messages += self._probe_environment()
         fragments = {timer: self._timer_fragment(timer) for timer in timers}
 
         source = _runtime_source()

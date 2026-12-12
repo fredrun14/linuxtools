@@ -582,3 +582,32 @@ def test_install_echec_ferme_si_lecture_du_runtime_impossible() -> None:
     assert outcome.success is False
     assert "lecture" in outcome.messages[0]
     assert mutating(executor) == []
+
+
+def test_install_signale_un_declencheur_d_etape_non_timer_ignore() -> None:
+    chain = make_chain()
+    executor = make_target(
+        chain,
+        steps={
+            "backup-verify.service": step_props(
+                triggered_by="notes.path ecoute.socket"
+            ),
+        },
+    )
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is True
+    assert [m for m in outcome.messages if "backup-verify.service" in m] == [
+        (
+            "backup-verify.service : déclencheur notes.path non pris en charge, "
+            "conservé tel quel (pas un timer)"
+        ),
+        (
+            "backup-verify.service : déclencheur ecoute.socket non pris en charge, "
+            "conservé tel quel (pas un timer)"
+        ),
+    ]
+    argvs = [c.argv for c in mutating(executor)]
+    assert not any("notes.path" in a or "ecoute.socket" in a for v in argvs for a in v)
