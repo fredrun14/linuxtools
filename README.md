@@ -63,7 +63,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **✅ Validation** — Validation de chemins (existence, permissions, world-writable) et données avec support optionnel Pydantic
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
-- **🔑 Secrets** — `CredentialChain` : env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
+- **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
 - **🏗️ Architecture SOLID** — ABCs, injection de dépendances, testabilité maximale
@@ -389,6 +389,7 @@ linuxtools/
 │   │       ├── __init__.py
 │   │       ├── env.py           # EnvCredentialProvider
 │   │       ├── dotenv.py        # DotEnvCredentialProvider
+│   │       ├── systemd_creds.py # SystemdCredentialProvider
 │   │       └── keyring.py       # KeyringCredentialProvider
 │   ├── network/
 │   │   ├── __init__.py
@@ -2949,7 +2950,7 @@ if not checker.verify(Path("/etc/myapp.conf"), my_section):
 
 ## 🔑 Module `credentials`
 
-Gestion des secrets via une chaîne de priorité : variables d'environnement → fichier `.env` → keyring système.
+Gestion des secrets via une chaîne de priorité : secrets systemd (`$CREDENTIALS_DIRECTORY`) → variables d'environnement → fichier `.env` → keyring système.
 
 ### Utilisation
 
@@ -2957,7 +2958,7 @@ Gestion des secrets via une chaîne de priorité : variables d'environnement →
 from linuxtools import CredentialManager, CredentialNotFoundError
 from pathlib import Path
 
-# Chaîne complète : env → .env → keyring
+# Chaîne complète : systemd-creds → env → .env → keyring
 manager = CredentialManager.from_dotenv(
     service="monapp",
     dotenv_path=Path("config/.env"),
@@ -2976,6 +2977,33 @@ except CredentialNotFoundError:
 manager.store("DB_PASSWORD", "nouveau-mot-de-passe")
 ```
 
+Secrets systemd : sous un service qui déclare `LoadCredentialEncrypted=borg_passphrase:...`
+(ou `LoadCredential=`), `SystemdCredentialProvider` lit `$CREDENTIALS_DIRECTORY/<clé en
+minuscules>` : `get("x", "BORG_PASSPHRASE")` lit le fichier `borg_passphrase`. Le provider est
+en tête de chaîne et gagne sur une variable d'environnement de même nom ; hors service
+systemd il est indisponible et la chaîne passe au suivant. Un nom qui sortirait du dossier
+(`..`, `/`, lien symbolique sortant) est refusé (`None` et avertissement). Le contenu est
+rendu tel quel, retour à la ligne final compris (comme `env`) : créer le secret sans `echo`
+seul (`printf %s`).
+
+Exemple : chiffrer le secret (lu sur stdin, sans retour à la ligne final), puis le déclarer
+dans l'unité. `--name=` est obligatoire : sans lui, systemd-creds embarque le nom du fichier de
+sortie (`borg_passphrase.cred`), qui ne correspond pas à `borg_passphrase` et fait échouer le
+service (`status=243/CREDENTIALS`). Unité système : `sudo` (la clé de l'hôte n'est lisible que
+par root) ; unité `systemctl --user` : `--user` à la place de `sudo`.
+
+```bash
+# Unité système
+printf %s 'ma-passphrase' | sudo systemd-creds encrypt --name=borg_passphrase - /etc/credstore.encrypted/borg_passphrase.cred
+# Unité utilisateur (systemctl --user)
+printf %s 'ma-passphrase' | systemd-creds encrypt --user --name=borg_passphrase - borg_passphrase.cred
+```
+
+```ini
+[Service]
+LoadCredentialEncrypted=borg_passphrase:/etc/credstore.encrypted/borg_passphrase.cred
+```
+
 Compatibilité keyring : KWallet (KDE Plasma 6), KeePassXC (Secret Service activé), GNOME Keyring.
 
 Dépendances optionnelles :
@@ -2988,6 +3016,7 @@ pip install keyring        # pour KeyringCredentialProvider
 
 | ABC (Interface) | Implémentation | Description |
 |-----------------|----------------|-------------|
+| `CredentialProvider` | `SystemdCredentialProvider` | Secrets déposés par systemd (`LoadCredential=`, `LoadCredentialEncrypted=`) |
 | `CredentialProvider` | `EnvCredentialProvider` | Secrets depuis variables d'environnement |
 | `CredentialProvider` | `DotEnvCredentialProvider` | Secrets depuis fichier `.env` |
 | `CredentialProvider` | `KeyringCredentialProvider` | Secrets depuis keyring système |
