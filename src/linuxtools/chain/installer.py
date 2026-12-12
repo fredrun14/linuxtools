@@ -43,7 +43,8 @@ _UID_RE = re.compile(r"\d{1,10}")
 _FILE_MODE = 0o644
 # « Fichier de la chaîne » : définition unique, ancrée. Une unité porte le
 # marqueur en tête de sa Description (lue par ``show`` à l'installation, par
-# grep à la désinstallation) ; le runtime, en tête de sa première ligne.
+# grep à la désinstallation) ; le runtime, en tête d'une ligne (le rendu le met
+# en première ligne, mais le grep ne l'exige pas).
 _UNIT_MARKER_PATTERN = f"^Description={re.escape(MARKER)}"
 _RUNTIME_MARKER_PATTERN = f"^# {re.escape(MARKER)}"
 
