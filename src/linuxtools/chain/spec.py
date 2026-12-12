@@ -6,12 +6,18 @@ lu ici : seul le nom de la variable et le fichier d'environnement sont rendus.
 
 from __future__ import annotations
 
-import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from linuxtools.chain.runtime import NAME_RE, UNIT_RE
+from linuxtools.chain.runtime import (
+    MAX_EXIT_CODE,
+    NAME_RE,
+    SAFE_PATH_RE,
+    TOKEN_ENV_RE,
+    UNIT_RE,
+    URL_RE,
+)
 from linuxtools.systemd.base_config import ServiceConfig, TimerConfig
 from linuxtools.systemd.validators import reject_control_chars
 
@@ -19,14 +25,9 @@ from linuxtools.systemd.validators import reject_control_chars
 MARKER = "linuxtools.chain"
 
 _PYTHON = "/usr/bin/python3"
-_MAX_EXIT_CODE = 255
 _SCOPES = ("system", "user")
 _POLICIES = ("continue", "stop")
 
-# Motifs alignés sur ceux du parseur du runtime (voir le test d'interface).
-_URL_RE = re.compile(r"https?://[A-Za-z0-9.:/_-]+")
-_TOKEN_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*")
-_ABS_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")
 
 _CHAIN_KEYS = frozenset({"name", "scope", "on_calendar", "policy", "notify", "step"})
 _CHAIN_OPTIONAL = frozenset({"persistent"})
@@ -62,9 +63,9 @@ class ChainStep:
             raise ValueError(msg)
         code = self.nothing_exit
         if code is not None and (
-            type(code) is not int or not 1 <= code <= _MAX_EXIT_CODE
+            type(code) is not int or not 1 <= code <= MAX_EXIT_CODE
         ):
-            msg = f"nothing_exit : entier de 1 à {_MAX_EXIT_CODE} attendu"
+            msg = f"nothing_exit : entier de 1 à {MAX_EXIT_CODE} attendu"
             raise ValueError(msg)
 
 
@@ -88,9 +89,9 @@ class GotifyChannel:
     def __post_init__(self) -> None:
         """Valide les trois champs contre leur motif strict."""
         for key, value, pattern in (
-            ("url", self.url, _URL_RE),
-            ("token_env", self.token_env, _TOKEN_ENV_RE),
-            ("environment_file", self.environment_file, _ABS_PATH_RE),
+            ("url", self.url, URL_RE),
+            ("token_env", self.token_env, TOKEN_ENV_RE),
+            ("environment_file", self.environment_file, SAFE_PATH_RE),
         ):
             if not pattern.fullmatch(value):
                 msg = f"{key} : valeur invalide {value!r}"
@@ -168,7 +169,7 @@ class Chain:
         Raises:
             ValueError: Si ``runtime_path`` est hors motif.
         """
-        if not _ABS_PATH_RE.fullmatch(runtime_path):
+        if not SAFE_PATH_RE.fullmatch(runtime_path):
             msg = f"runtime_path : chemin absolu invalide {runtime_path!r}"
             raise ValueError(msg)
         user = self.scope == "user"

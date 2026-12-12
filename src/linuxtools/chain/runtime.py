@@ -27,14 +27,16 @@ BUSCTL = "/usr/bin/busctl"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.service")  # sans % $ \ @ espace
 
+URL_RE = re.compile(r"https?://[A-Za-z0-9.:/_-]+")
+TOKEN_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")  # chemin absolu sûr
+MAX_EXIT_CODE = 255
+
 _WORD_RE = re.compile(r"[a-z-]+")
 _NUMBER_RE = re.compile(r"[0-9]+")
 _GOTIFY_PRIORITY = 8  # identique à GotifyNotifier (Urgency.CRITICAL)
 _GOTIFY_TIMEOUT_S = 10
 _BUSY_STATES = frozenset({"active", "activating", "deactivating", "reloading"})
-_URL_RE = re.compile(r"https?://[A-Za-z0-9.:/_-]+")
-_TOKEN_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*")
-_MAX_EXIT_CODE = 255
 _HOST_FILTER_RE = re.compile(r"[^A-Za-z0-9.-]")
 # Gabarits de notification : uniquement des noms validés, des entiers et des
 # valeurs filtrées ; jamais d'extrait de journal (Q-10).
@@ -366,7 +368,7 @@ def _step_arg(value: str) -> tuple[str, int | None]:
         raise argparse.ArgumentTypeError(msg)
     if not separator:
         return unit, None
-    if not (code.isascii() and code.isdigit() and 1 <= int(code) <= _MAX_EXIT_CODE):
+    if not (code.isascii() and code.isdigit() and 1 <= int(code) <= MAX_EXIT_CODE):
         msg = "code de sortie invalide (entier de 1 à 255)"
         raise argparse.ArgumentTypeError(msg)
     return unit, int(code)
@@ -381,10 +383,10 @@ def _build_parser() -> argparse.ArgumentParser:
         sub.add_argument("name", type=_pattern_type(NAME_RE, "nom de chaîne"))
         sub.add_argument("--user", action="store_true")
         channel = sub.add_mutually_exclusive_group(required=True)
-        channel.add_argument("--gotify", type=_pattern_type(_URL_RE, "URL"))
+        channel.add_argument("--gotify", type=_pattern_type(URL_RE, "URL"))
         channel.add_argument("--desktop", action="store_true")
         sub.add_argument(
-            "--token-env", type=_pattern_type(_TOKEN_ENV_RE, "nom de variable")
+            "--token-env", type=_pattern_type(TOKEN_ENV_RE, "nom de variable")
         )
         if command == "run":
             sub.add_argument("--policy", choices=("stop", "continue"), required=True)

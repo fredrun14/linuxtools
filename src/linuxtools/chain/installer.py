@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 
 from platformdirs import user_config_path, user_data_path
 
+from linuxtools.chain.runtime import SAFE_PATH_RE
 from linuxtools.chain.spec import MARKER, Chain
 from linuxtools.cli.dry_run import DryRunContext
 from linuxtools.commands.base import CommandExecutor
@@ -36,7 +37,6 @@ _SHOW_STEP = (
 _SHOW_UNIT = ("FragmentPath", "Description")
 _SYSTEM_UNIT_DIR = "/etc/systemd/system"
 _SYSTEM_RUNTIME_DIR = "/usr/local/libexec/linuxtools-chain"
-_SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")
 _TIMER_RE = re.compile(r"[A-Za-z0-9._-]+\.timer")
 _EXIT_CODE_RE = re.compile(r"\d{1,3}")
 _UID_RE = re.compile(r"\d{1,10}")
@@ -177,7 +177,7 @@ class ChainInstaller:
             unit_dir = _SYSTEM_UNIT_DIR
             runtime = f"{_SYSTEM_RUNTIME_DIR}/{name}.py"
         for path in (unit_dir, runtime):
-            if not _SAFE_PATH_RE.fullmatch(path):
+            if not SAFE_PATH_RE.fullmatch(path):
                 msg = f"chemin hors du motif [A-Za-z0-9/._-] : {path!r}"
                 raise _Refusal(msg)
         return unit_dir, runtime
