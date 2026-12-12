@@ -57,9 +57,7 @@ TEMPLATES = {
         "chaîne {name} : erreur interne (systemctl inutilisable) ; hôte {host} ; "
         "journal : {journal}"
     ),
-    "success": (
-        "chaîne {name} : {count} étapes terminées ; hôte {host} ; journal : {journal}"
-    ),
+    "success": ("chaîne {name} : {count} {steps} ; hôte {host} ; journal : {journal}"),
 }
 # Niveaux de notification : icône, urgence busctl, expiration (ms), priorité
 # Gotify. L'échec reste affiché jusqu'à lecture (expire = 0, priorité 8 comme
@@ -382,8 +380,12 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
         )
         return 1
     if notify_success is not None and all(o is StepOutcome.SUCCESS for o in outcomes):
+        count = len(steps)
+        label = "étape terminée" if count == 1 else "étapes terminées"
         notify_success(
-            _text(ctx, "success", name, {"count": str(len(steps))}, user=user)
+            _text(
+                ctx, "success", name, {"count": str(count), "steps": label}, user=user
+            )
         )
     return 0
 

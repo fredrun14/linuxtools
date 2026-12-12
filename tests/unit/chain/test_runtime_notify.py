@@ -253,7 +253,7 @@ def test_texte_succes_sans_extrait_de_journal() -> None:
 
     assert sent == [
         (
-            "chaîne sauvegarde : 1 étapes terminées ; hôte abc ; "
+            "chaîne sauvegarde : 1 étape terminée ; hôte abc ; "
             "journal : journalctl --user -u sauvegarde-chain-run.service"
         )
     ]
