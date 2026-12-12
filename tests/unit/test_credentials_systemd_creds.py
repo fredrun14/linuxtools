@@ -180,14 +180,25 @@ def test_is_available_faux_dossier_inexistant(
     assert SystemdCredentialProvider().is_available() is False
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignore les droits")
-def test_is_available_faux_dossier_illisible(creds_dir: Path) -> None:
-    """Dossier sans droits : indisponible."""
-    creds_dir.chmod(0o000)
-    try:
-        assert SystemdCredentialProvider().is_available() is False
-    finally:
-        creds_dir.chmod(0o700)
+def test_is_available_faux_dossier_illisible(
+    creds_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dossier sans droits : indisponible.
+
+    ``os.access`` est simulé : root ignore les droits réels (CI), le test
+    doit donc rester vrai quel que soit l'utilisateur.
+    """
+    vus: list[Path] = []
+
+    def refuse(path: Path, mode: int) -> bool:
+        vus.append(path)
+        return mode == 0
+
+    monkeypatch.setattr(os, "access", refuse)
+
+    assert SystemdCredentialProvider().is_available() is False
+    assert vus == [creds_dir]
 
 
 def test_is_available_vrai_avec_dossier_lisible(creds_dir: Path) -> None:
