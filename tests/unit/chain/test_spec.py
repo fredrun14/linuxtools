@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -598,7 +599,14 @@ def test_units_refuse_runtime_path_dangereux(chemin: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "chain", [gotify_chain("user"), gotify_chain("system"), desktop_chain("user")]
+    "chain",
+    [
+        gotify_chain("user"),
+        gotify_chain("system"),
+        desktop_chain("user"),
+        replace(gotify_chain("user"), notify_success=True),
+        replace(desktop_chain("user"), notify_success=True),
+    ],
 )
 def test_units_execstart_acceptes_par_le_parseur_du_runtime(chain: Chain) -> None:
     units = chain.units(RUNTIME)
@@ -626,3 +634,4 @@ def test_units_execstart_acceptes_par_le_parseur_du_runtime(chain: Chain) -> Non
         if kind == "run":
             assert args.policy == chain.policy
             assert args.step == [(s.unit, s.nothing_to_do) for s in chain.steps]
+            assert args.notify_success is chain.notify_success
