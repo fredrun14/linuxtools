@@ -42,7 +42,7 @@ _WORD_RE = re.compile(r"[a-z-]+")
 # Curseur de journald : champs hexadécimaux, motif strict avant tout réemploi.
 _CURSOR_RE = re.compile(r"-- cursor: ((?:[a-z]=[0-9a-f]+;){5}[a-z]=[0-9a-f]+)")
 _JOURNAL_ATTEMPTS = 10
-_JOURNAL_DELAY_S = 0.5  # 10 essais x 0,5 s = attente bornée de 5 s
+_JOURNAL_DELAY_S = 0.5  # 10 essais, 9 pauses x 0,5 s = attente bornée de 4,5 s
 _GOTIFY_PRIORITY = 8  # identique à GotifyNotifier (Urgency.CRITICAL)
 _GOTIFY_TIMEOUT_S = 10
 _BUSY_STATES = frozenset({"active", "activating", "deactivating", "reloading"})
@@ -179,7 +179,7 @@ def skipped_by_condition(
 
     Lit le journal après ``cursor``, filtré sur des champs de confiance
     (``_PID=1`` en système, ``_UID`` en user), jusqu'à la fin du job ; attente
-    bornée de 5 s. La clé est l'invocation de la fin de job.
+    bornée de 4,5 s (10 lectures, 9 pauses). La clé est l'invocation de la fin de job.
 
     Args:
         ctx: Dépendances du runtime.

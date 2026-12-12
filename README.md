@@ -3584,8 +3584,9 @@ de la condition décide. `0` : il y a quelque chose à faire, l'étape s'exécut
 alerte (code 0) ; `255` : échec de la vérification, étape en échec et notification. Un saut
 par `Condition*=` compte comme un succès. Le runtime lit la fin du job dans le journal
 (filtre sur des champs de confiance : `_PID=1` en scope système, `_UID` en scope user) ;
-journal illisible ou délai de 5 s dépassé : échec notifié, jamais un « rien à faire »
-silencieux. Une étape non marquée n'est pas lue dans le journal. `nothing_exit` n'existe
+journal illisible ou délai de 4,5 s (10 lectures) dépassé : échec notifié, jamais un « rien à faire »
+silencieux. Une étape non marquée n'est pas lue dans le journal : si son `ExecCondition=`
+saute malgré tout, l'étape compte comme un succès et la suite est lancée. `nothing_exit` n'existe
 plus : la clé est refusée comme toute clé inconnue.
 
 ```bash

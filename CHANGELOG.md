@@ -13,10 +13,10 @@
   (T1, T2).
 - feat(chain): « rien à faire » par `ExecCondition=` : le runtime lit la fin du job dans
   le journal (0 = à faire, 1-254 = rien à faire sans alerte, 255 = échec, `Condition*=`
-  = succès ; attente bornée de 5 s, journal illisible = échec) (T19, F04, A-12, A-13).
+  = succès ; attente bornée de 4,5 s, journal illisible = échec) (T19, F-04, A-12, A-13).
 - feat(chain): clé TOML `nothing_to_do` (booléen strict) et argv `--step <unité>=nothing`
   à la place de `nothing_exit`, jamais publié : aucune migration ; `nothing_exit` est
-  refusé comme clé inconnue (T20, F04, A-09).
+  refusé comme clé inconnue (T20, F-04, A-09).
 - feat(chain): l'installeur exige une ligne `ExecCondition=` sans `ignore_errors=yes`
   sur une étape `nothing_to_do` (sonde en lecture seule, dry-run compris) ; plus de
   lecture de `SuccessExitStatus` (T21, A-09).

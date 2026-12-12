@@ -240,11 +240,15 @@ class ChainInstaller:
             step: Étape marquée ``nothing_to_do``.
 
         Raises:
-            _Refusal: Si la condition manque ou ignore ses erreurs.
+            _Refusal: Si la sonde échoue, ou si la condition manque ou ignore
+                ses erreurs.
         """
         result = self._executor.probe(
             self._systemctl("show", "-p", "ExecCondition", "--", step.unit)
         )
+        if not result.success:
+            msg = f"{step.unit} : sortie de sonde inattendue (systemctl show en échec)"
+            raise _Refusal(msg)
         lines = [
             line
             for line in result.stdout.splitlines()

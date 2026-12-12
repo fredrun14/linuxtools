@@ -182,7 +182,7 @@ def test_classify_step_journalctl_en_echec_apres_start_est_un_echec() -> None:
     assert (outcome, message) == (StepOutcome.FAILURE, "issue illisible")
 
 
-def test_classify_step_retard_du_journal_sous_5_s_est_classe() -> None:
+def test_classify_step_retard_du_journal_sous_4_5_s_est_classe() -> None:
     systemd, outcome, _ = _marked(StartEffect(journal=skipped_lines(), delay=3))
 
     assert outcome is StepOutcome.NOTHING
@@ -193,7 +193,7 @@ def test_classify_step_delai_depasse_est_un_echec() -> None:
     systemd, outcome, message = _marked(StartEffect(journal=skipped_lines(), delay=99))
 
     assert (outcome, message) == (StepOutcome.FAILURE, "issue illisible")
-    assert sum(systemd.sleeps) == pytest.approx(5.0, abs=0.5)
+    assert sum(systemd.sleeps) == pytest.approx(4.5)
     assert len(systemd.journalctl_calls()) == 1 + 10
 
 

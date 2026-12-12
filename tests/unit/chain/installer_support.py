@@ -103,6 +103,7 @@ def make_target(
     root: bool = True,
     steps: dict[str, str] | None = None,
     conditions: dict[str, str] | None = None,
+    condition_rc: dict[str, int] | None = None,
     timers: dict[str, str] | None = None,
 ) -> ScriptedExecutor:
     """Cible saine : tout répond « ok », aucune unité de chaîne n'existe.
@@ -114,6 +115,7 @@ def make_target(
         conditions: Sortie de ``show -p ExecCondition`` par unité marquée
             ``nothing_to_do`` (défaut : une condition qui n'ignore pas les
             erreurs).
+        condition_rc: Code de retour de cette sonde par unité (défaut : 0).
         timers: ``FragmentPath`` par timer individuel.
     """
     user = ["--user"] if chain.scope == "user" else []
@@ -136,6 +138,7 @@ def make_target(
                 "--",
                 step.unit,
                 stdout=(conditions or {}).get(step.unit, EXEC_CONDITION),
+                rc=(condition_rc or {}).get(step.unit, 0),
             )
     for name in (f"{chain.name}-chain.timer", f"{chain.name}-chain.service"):
         executor.on(*sysctl, "show", "-p", SHOW_UNIT, "--", name, stdout=unit_props())

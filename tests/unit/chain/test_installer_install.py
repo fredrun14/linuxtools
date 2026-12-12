@@ -184,6 +184,24 @@ def test_install_dry_run_sonde_la_condition_sans_ecrire() -> None:
     assert mutating(executor) == []
 
 
+def test_install_refuse_une_sonde_execcondition_en_echec_sans_le_dire_absent() -> None:
+    """F24 : un rc non nul n'est pas un « ExecCondition absent » trompeur."""
+    chain = make_chain()
+    executor = make_target(
+        chain,
+        conditions={"backup-verify.service": EXEC_CONDITION},
+        condition_rc={"backup-verify.service": 1},
+    )
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert "sortie de sonde inattendue" in outcome.messages[0]
+    assert "absent" not in outcome.messages[0]
+    assert mutating(executor) == []
+
+
 RUNTIME_MARKER = r"^# linuxtools\.chain"
 
 
