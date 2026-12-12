@@ -37,6 +37,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module notification](#-module-notification)
 - [Module vaults](#-module-vaults)
 - [Module jobnotify](#-module-jobnotify)
+- [Module chain](#️-module-chain)
 - [Module keepass](#-module-keepass)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
@@ -3529,6 +3530,53 @@ L'installeur en scope `user` refuse de tourner en root.
 
 `show_environment` et `show_property` sont publiques (héritées par
 `UserSystemdExecutor`) : elles servent l'installeur mais restent utilisables seules.
+
+---
+
+## ⛓️ Module `chain`
+
+Enchaîne des services systemd existants (« étapes ») derrière **un seul timer**, décrit en
+TOML : vérifier puis appliquer une mise à jour, sauvegardes dans un ordre fixe… Le module
+génère 3 unités par chaîne (`<nom>-chain.timer`, `<nom>-chain.service`,
+`<nom>-chain-run.service`) et un runtime stdlib seule copié sur la cible ; les unités
+d'étape ne sont jamais modifiées. Local ou SSH, scope système ou utilisateur.
+
+```toml
+name = "maj-stacks"             # ^[a-z0-9][a-z0-9-]{0,40}$
+scope = "system"                # system | user
+on_calendar = "*-*-* 04:30:00"  # contrôlé par systemd-analyze calendar sur la cible
+persistent = true               # facultatif, défaut true
+policy = "stop"                 # continue | stop
+
+[notify]                        # gotify, ou desktop (scope user seul)
+channel = "gotify"
+url = "http://192.168.50.103:8070"
+token_env = "NAS_DIY_TOOLS_GOTIFY_TOKEN"
+environment_file = "/etc/nas-diy-tools/env"
+
+[[step]]
+unit = "stacks-check.service"
+nothing_exit = 3                # facultatif : code « rien à faire », déjà en SuccessExitStatus
+
+[[step]]
+unit = "stacks-apply.service"
+```
+
+```bash
+python -m linuxtools.chain install maj-stacks.toml --dry-run          # simule, sondes en lecture seule
+python -m linuxtools.chain install maj-stacks.toml --host pve         # installe sur un hôte SSH
+python -m linuxtools.chain uninstall maj-stacks.toml                  # retire les unités de la chaîne
+```
+
+| Élément | Comportement |
+|---|---|
+| Étape « rien à faire » | `nothing_exit` : l'étape rend ce code, la suite est sautée sans alerte |
+| Échec d'étape | `policy = "continue"` poursuit, `"stop"` saute la suite ; une notification en fin de run |
+| Double exécution | le déclencheur saute et notifie si la chaîne tourne encore |
+| Jeton Gotify | lu par son nom dans l'environnement (`environment_file`), jamais dans le TOML, l'argv ni les unités |
+| Installation | refusée si une étape n'est pas `oneshot`, ou si `nothing_exit` n'est pas dans `SuccessExitStatus` ; SSH × scope user refusé |
+| Timers individuels | désactivés ; supprimés seulement sous le dossier admin, non restaurés à la désinstallation |
+| API | `Chain`, `ChainStep`, `GotifyChannel`, `DesktopChannel`, `load_chain`, `ChainInstaller` |
 
 ---
 
