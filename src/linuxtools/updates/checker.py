@@ -253,7 +253,8 @@ def _cause(exc: ApiError) -> str:
     """
     status = exc.status_code
     if status is None:
-        # Panne de transport : le client chaîne l'exception requests d'origine.
+        # Contrat de `_request` : échec réseau = ApiError sans status_code,
+        # chaînée (`__cause__`) à la RequestException d'origine.
         if exc.__cause__ is not None:
             return "Forgejo injoignable (réseau)"
         return "réponse inattendue de Forgejo"
