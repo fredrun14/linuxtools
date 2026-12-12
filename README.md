@@ -2124,6 +2124,35 @@ if notice:
 | `format_update_notice(result)` | Formate un message prêt à afficher, ou `None` si rien à signaler |
 | `UpdateCheckResult` | Résultat (`package`, `current_version`, `latest_version`, `update_available`, `checked`, `detail`) |
 
+### Lecture anonyme et vérification notifiée (5.1.0)
+
+`check_for_update` accepte un client authentifié (jeton) ou anonyme. Pour une vérification sans secret, `ForgejoClient.anonymous(url)` (module `webapi`) construit un client **sans en-tête `Authorization`** (10 s par requête, une seule tentative) ; il lit les dépôts publics, les endpoints qui exigent des droits répondent 401 (`AuthError`). La session par défaut ignore l'environnement (`trust_env = False` : ni `~/.netrc`, ni variables proxy ou CA ambiantes) ; derrière un proxy, injecter sa propre `session`. `ForgejoClient.get_latest_tag(owner, repo)` rend le nom du dernier **tag** (ou `None`), utile quand le dépôt publie des tags sans release.
+
+`check_and_notify_update` compare la version installée au dernier **tag**, écrit **une ligne de journal** et envoie **une notification** au bureau, sans jamais lever (sauf `ValueError` si `package` n'est pas un nom de distribution valide). Trois issues : nouvelle version, déjà à jour, vérification impossible. Un échec de notification (poste sans bureau) est journalisé en warning et le résultat est rendu quand même.
+
+```python
+from linuxtools import check_and_notify_update
+from linuxtools.logging import ConsoleLogger
+from linuxtools.notification import DesktopNotifier
+from linuxtools.webapi.apps.forgejo import ForgejoClient  # extra `http`
+
+result = check_and_notify_update(
+    "mon-outil",
+    "fred",
+    "mon-outil",
+    client=ForgejoClient.anonymous("https://git.ricfasohel.fr"),
+    notifier=DesktopNotifier("mon-outil"),
+    logger=ConsoleLogger(),
+)
+print(result.detail)
+```
+
+| Fonction | Description |
+|----------|-------------|
+| `ForgejoClient.anonymous(base_url, *, session=None, timeout=10.0, max_retries=1, logger=None)` | Client sans jeton pour la lecture publique |
+| `ForgejoClient.get_latest_tag(owner, repo)` | Nom du dernier tag, ou `None` ; `ApiError` si la réponse est mal formée |
+| `check_and_notify_update(package, owner, repo, *, client, notifier, logger)` | Vérifie, journalise et notifie ; rend toujours un `UpdateCheckResult` |
+
 ---
 
 ## 🌐 Module `network`

@@ -80,6 +80,32 @@ def test_acces_nom_updates_sans_requests_leve_import_error() -> None:
     assert "linuxtools[http]" in resultat.stderr
 
 
+def test_acces_nom_check_and_notify_update_sans_requests_leve_import_error() -> None:
+    """Accéder à `check_and_notify_update` sans l'extra lève `ImportError`."""
+    # Act
+    resultat = _executer_sans_requests(
+        "import linuxtools; linuxtools.check_and_notify_update"
+    )
+
+    # Assert
+    assert resultat.returncode != 0
+    assert "ModuleNotFoundError" in resultat.stderr  # sous-classe d'ImportError
+    assert "linuxtools[http]" in resultat.stderr
+
+
+def test_check_and_notify_update_reexportee_a_la_racine() -> None:
+    """`linuxtools.check_and_notify_update` est la fonction de `updates`."""
+    # Arrange
+    pytest.importorskip("requests")
+    import linuxtools
+    import linuxtools.updates
+
+    # Act / Assert
+    assert (
+        linuxtools.check_and_notify_update is linuxtools.updates.check_and_notify_update
+    )
+
+
 @pytest.mark.parametrize("module", ["linuxtools.network.router", "linuxtools.updates"])
 def test_import_direct_router_et_updates_sans_requests_leve_import_error(
     module: str,

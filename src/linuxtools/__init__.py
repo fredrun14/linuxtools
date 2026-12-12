@@ -25,8 +25,8 @@ Modules disponibles:
 - distro: Helpers spécifiques à une distribution (fedora_version) —
   seul module lié à une distribution, isolé volontairement
 - updates: Vérification de mise à jour disponible via les releases
-  Forgejo (check_for_update, UpdateCheckResult,
-  format_update_notice)
+  Forgejo (check_for_update, check_and_notify_update,
+  UpdateCheckResult, format_update_notice)
 - vaults: Catalogue des vaults par rôle (VaultCatalog, VaultCatalogError)
 - jobnotify: Job systemd notifié, décrit par ses données (NotifiedJob,
   sondes, Outcome, NotifiedJobInstaller) — chargé à la demande
@@ -284,6 +284,7 @@ if TYPE_CHECKING:
     )
     from linuxtools.updates import (
         UpdateCheckResult,
+        check_and_notify_update,
         check_for_update,
         format_update_notice,
     )
@@ -301,6 +302,7 @@ _NOMS_ROUTEUR = (
 )
 _NOMS_UPDATES = (
     "UpdateCheckResult",
+    "check_and_notify_update",
     "check_for_update",
     "format_update_notice",
 )
@@ -545,6 +547,7 @@ __all__ = [  # noqa: RUF022 — regroupé par domaine (sections commentées)
     "fedora_version",
     # Updates - Vérification de mise à jour via Forgejo
     "UpdateCheckResult",
+    "check_and_notify_update",
     "check_for_update",
     "format_update_notice",
     # Vaults - Catalogue des vaults par rôle

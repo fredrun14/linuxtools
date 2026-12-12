@@ -2,8 +2,38 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(webapi): `ForgejoClient.anonymous(...)`, client sans jeton ni en-tête
+  `Authorization` pour la lecture publique (10 s, une tentative) ; le constructeur
+  authentifié est inchangé (T1).
+- feat(webapi): `ForgejoClient.get_latest_tag(owner, repo)` rend le nom du dernier tag
+  ou `None` ; réponse mal formée : `ApiError` à message constant. `_latest_tag_name` lui
+  délègue (T2).
+- feat(updates): `check_and_notify_update(...)`, vérification de version contre le
+  dernier tag, sans jamais lever (hors `ValueError` pour un nom de paquet invalide) ;
+  tag validé en ASCII, causes d'échec à texte fixe (T3).
+- feat(updates): une ligne de journal et une notification (gabarits par issue :
+  nouvelle version, à jour, impossible) ; échec de notification en warning (T4).
+- feat(updates): `check_and_notify_update` exportée à la racine (import paresseux,
+  extra `http`) et dans `linuxtools.updates` ; docstring de `check_for_update`
+  (client authentifié ou anonyme) (T5).
+
+### Modifié
+
+- `check_for_update` sur une réponse `tags` mal formée rend `checked=False` au lieu de
+  lever une exception (T2).
+
 ### Corrigé
 
+- fix(webapi): `ForgejoClient.anonymous()` crée sa session par défaut avec
+  `trust_env = False` : `~/.netrc` / `$NETRC` ne peut plus injecter d'en-tête
+  `Authorization` ; proxy et CA ambiants ignorés, session injectable (T7, F01).
+- fix(updates): `check_and_notify_update` distingue des causes à texte fixe (réseau,
+  réponse inattendue, accès refusé 401/403, dépôt introuvable 404, injoignable HTTP) ;
+  toute exception du notifier est absorbée (nom de classe seul dans le warning) ;
+  métadonnées sans version (y compris `KeyError` de Python 3.14+) : « version installée
+  non reconnue » (T8 à T11, F02 à F07).
 - fix(devtools): `bump-consumers` écrit le trailer `Assisted-by: Claude <noreply@anthropic.com>`
   au lieu de `Co-Authored-By: Claude Sonnet 5.5 <…>`, conformément à la règle des
   dépôts (jamais de co-auteur). L'option `--co-authored-by` devient `--assisted-by`

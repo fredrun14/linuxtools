@@ -210,7 +210,9 @@ class BaseApiClient(ABC):  # noqa: B024 — base commune, aucune méthode abstra
             AuthError: Sur 401/403.
             NotFoundError: Sur 404.
             RateLimitError: Sur 429 après épuisement des tentatives.
-            ApiError: Sur autre 4xx, 5xx persistant ou erreur réseau.
+            ApiError: Sur autre 4xx, 5xx persistant ou erreur réseau. Contrat :
+                un échec réseau est une `ApiError` sans `status_code`, chaînée
+                (`__cause__`) à la `requests.RequestException` d'origine.
         """
         url = f"{self._base_url}/{path.lstrip('/')}"
         headers = self._auth.headers()
