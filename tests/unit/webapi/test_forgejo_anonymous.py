@@ -1,9 +1,13 @@
 """Tests de la lecture anonyme de ForgejoClient (`anonymous`, `get_latest_tag`)."""
 
+import io
+from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
 import requests
+from requests.adapters import HTTPAdapter
 
 from linuxtools.webapi.apps.forgejo import ForgejoClient
 from linuxtools.webapi.core.exceptions import ApiError, NotFoundError
@@ -156,3 +160,32 @@ def test_get_latest_release_repli_sur_tag_inchange(
     client = ForgejoClient.anonymous("https://git.test", session=session)
 
     assert client.get_latest_release("fred", "homelab") == {"tag_name": "v0.3.0"}
+
+
+def test_anonymous_session_par_defaut_ignore_netrc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un ~/.netrc ne peut pas injecter d'Authorization (vraie Session)."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine git.test login fred password secret\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    envoyees: list[requests.PreparedRequest] = []
+
+    def _capture(
+        _adapter: HTTPAdapter, request: requests.PreparedRequest, **_kw: Any
+    ) -> requests.Response:
+        envoyees.append(request)
+        reponse = requests.Response()
+        reponse.status_code = 200
+        reponse.headers["Content-Type"] = "application/json"
+        reponse.raw = io.BytesIO(b"[]")
+        return reponse
+
+    monkeypatch.setattr(HTTPAdapter, "send", _capture)
+    client = ForgejoClient.anonymous("https://git.test")
+
+    client.get_latest_tag("fred", "outil")
+
+    assert len(envoyees) == 1
+    assert "Authorization" not in envoyees[0].headers

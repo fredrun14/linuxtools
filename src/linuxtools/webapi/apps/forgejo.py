@@ -3,16 +3,15 @@
 from collections.abc import Iterator
 from logging import Logger
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import Any, Self, cast
+
+import requests
 
 from linuxtools.credentials import CredentialManager
 from linuxtools.webapi.core.auth import AuthStrategy, TokenAuth
 from linuxtools.webapi.core.client import BaseApiClient
 from linuxtools.webapi.core.exceptions import ApiError, NotFoundError
 from linuxtools.webapi.core.pagination import iter_list_pages
-
-if TYPE_CHECKING:
-    import requests
 
 _TAGS_FORME_INATTENDUE = "Réponse inattendue de Forgejo (tags)"
 
@@ -90,7 +89,7 @@ class ForgejoClient(BaseApiClient):
         cls,
         base_url: str,
         *,
-        session: "requests.Session | None" = None,
+        session: requests.Session | None = None,
         timeout: float = 10.0,
         max_retries: int = 1,
         logger: Logger | None = None,
@@ -106,9 +105,16 @@ class ForgejoClient(BaseApiClient):
         contourné : seul `BaseApiClient.__init__` est appelé. Une sous-classe
         qui étend ``__init__`` devra surcharger `anonymous`.
 
+        Sans `session` injectée, la session créée ignore l'environnement
+        (``trust_env = False``) : ni ``~/.netrc`` / ``$NETRC``, qui
+        injecteraient un en-tête ``Authorization``, ni variables proxy
+        (``HTTP(S)_PROXY``) ni bundle CA ambiant (``REQUESTS_CA_BUNDLE``).
+        Derrière un proxy ou une CA privée, injecter sa propre session.
+
         Args:
             base_url: URL racine de l'instance Forgejo (constante de l'appelant).
-            session: Session requests injectable (tests).
+            session: Session requests injectable (tests) ; utilisée telle
+                quelle, ``trust_env`` n'est pas modifié.
             timeout: Délai maximal par requête, en secondes.
             max_retries: Nombre de tentatives (1 : aucune relance).
             logger: Logger optionnel.
@@ -119,6 +125,9 @@ class ForgejoClient(BaseApiClient):
         Raises:
             ValueError: Si `base_url` est vide (levée par `BaseApiClient`).
         """
+        if session is None:
+            session = requests.Session()
+            session.trust_env = False
         client = cls.__new__(cls)
         # Contournement voulu de ForgejoClient.__init__ : il exige un jeton.
         BaseApiClient.__init__(
