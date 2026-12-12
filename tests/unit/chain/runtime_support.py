@@ -24,6 +24,8 @@ class StartEffect:
 
     returncode: int = 0
     props: dict[str, str] = field(default_factory=dict)
+    stdout: str = ""
+    stderr: str = ""
 
 
 class FakeSystemd:
@@ -63,7 +65,9 @@ class FakeSystemd:
             return subprocess.CompletedProcess(call, 0, value + "\n", "")
         effect = self.effects[unit]
         self.units[unit].update(effect.props)
-        return subprocess.CompletedProcess(call, effect.returncode, "", "")
+        return subprocess.CompletedProcess(
+            call, effect.returncode, effect.stdout, effect.stderr
+        )
 
 
 def make_ctx(
