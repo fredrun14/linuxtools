@@ -4,6 +4,14 @@
 
 ### Ajouté
 
+- feat(credentials): `SystemdCredentialProvider`, lecture seule de
+  `$CREDENTIALS_DIRECTORY/<clé en minuscules>` (secrets de `LoadCredential=` et
+  `LoadCredentialEncrypted=`) ; nom hors dossier refusé (`None` + avertissement),
+  exporté à la racine (T1, T2).
+- fix(credentials): `SystemdCredentialProvider` rend les fins de ligne `\r\n` et `\r`
+  intactes (lecture binaire puis décodage UTF-8) (T6, F02).
+- test(credentials): test d'intégration `systemd-run --user` avec `LoadCredential=` (T4).
+
 - feat(chain): module `linuxtools.chain`, chaîne de services systemd décrite en TOML :
   un timer, trois unités générées, runtime stdlib seule copié sur la cible (T1, T2) ;
   schéma TOML fermé, scope système ou utilisateur, notification Gotify ou bureau (T3).
@@ -32,6 +40,9 @@
 
 ### Modifié
 
+- feat(credentials): `CredentialChain.default()` et `CredentialManager.from_dotenv`
+  placent `systemd-creds` en tête : un secret systemd gagne sur une variable
+  d'environnement de même nom ; hors systemd, rien ne change (T3).
 - `deploy.timer_deployer` : `probe_linger` devient une fonction de module (T4).
 - refactor(chain): motifs et bornes uniques du runtime, importés par `spec` et
   l'installeur (T10, F02) ; fichier de la chaîne reconnu par une `Description` ancrée

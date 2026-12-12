@@ -42,6 +42,7 @@ from linuxtools.credentials.providers import (
     DotEnvCredentialProvider,
     EnvCredentialProvider,
     KeyringCredentialProvider,
+    SystemdCredentialProvider,
 )
 
 __all__ = [
@@ -58,4 +59,5 @@ __all__ = [
     "DotEnvCredentialProvider",
     "EnvCredentialProvider",
     "KeyringCredentialProvider",
+    "SystemdCredentialProvider",
 ]

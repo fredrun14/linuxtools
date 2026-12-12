@@ -81,6 +81,7 @@ from linuxtools.credentials import (
     # Providers
     EnvCredentialProvider,
     KeyringCredentialProvider,
+    SystemdCredentialProvider,
 )
 from linuxtools.deploy import (
     CheckResult,
@@ -464,6 +465,7 @@ __all__ = [  # noqa: RUF022 — regroupé par domaine (sections commentées)
     "EnvCredentialProvider",
     "DotEnvCredentialProvider",
     "KeyringCredentialProvider",
+    "SystemdCredentialProvider",
     # Credentials - Chaine et facade
     "CredentialChain",
     "CredentialManager",

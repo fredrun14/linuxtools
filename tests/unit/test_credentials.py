@@ -562,22 +562,48 @@ class TestCredentialChain:
         chain = CredentialChain([])
         assert chain.source_name == "chain"
 
-    def test_default_cree_chaine_sans_dotenv(self) -> None:
-        """default() cree la chaine env -> keyring sans dotenv_path."""
+    def test_default_place_systemd_creds_en_tete(self) -> None:
+        """default() place systemd-creds avant env et keyring."""
         chain = CredentialChain.default()
-        assert len(chain._providers) == 2
-        assert chain._providers[0].source_name == "env"
-        assert chain._providers[1].source_name == "keyring"
+        sources = [p.source_name for p in chain._providers]
+        assert sources == ["systemd-creds", "env", "keyring"]
 
-    def test_default_cree_chaine_avec_dotenv(self, tmp_path: Path) -> None:
-        """default() cree la chaine env -> dotenv -> keyring."""
+    def test_default_avec_dotenv_place_systemd_creds_en_tete(
+        self, tmp_path: Path
+    ) -> None:
+        """default() avec dotenv : systemd-creds, env, dotenv, keyring."""
         dotenv_path = tmp_path / ".env"
         dotenv_path.write_text("KEY=val\n")
         chain = CredentialChain.default(dotenv_path=dotenv_path)
-        assert len(chain._providers) == 3
-        assert chain._providers[0].source_name == "env"
-        assert chain._providers[1].source_name == "dotenv"
-        assert chain._providers[2].source_name == "keyring"
+        sources = [p.source_name for p in chain._providers]
+        assert sources == ["systemd-creds", "env", "dotenv", "keyring"]
+
+    def test_chaine_passe_au_suivant_sans_dossier_de_secrets(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Sans CREDENTIALS_DIRECTORY, la chaine rend la valeur de env."""
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+        monkeypatch.setenv("BORG_PASSPHRASE", "valeur-factice-env")
+        chain = CredentialChain.default()
+        credential = chain.get_with_source("svc", "BORG_PASSPHRASE")
+        assert credential is not None
+        assert credential.value == "valeur-factice-env"
+        assert credential.source == "env"
+
+    def test_chaine_prefere_le_secret_systemd_a_l_environnement(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Le secret de CREDENTIALS_DIRECTORY l'emporte sur l'environnement."""
+        creds = tmp_path / "creds"
+        creds.mkdir()
+        (creds / "borg_passphrase").write_text("valeur-factice-systemd")
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds))
+        monkeypatch.setenv("BORG_PASSPHRASE", "valeur-factice-env")
+        chain = CredentialChain.default()
+        credential = chain.get_with_source("svc", "BORG_PASSPHRASE")
+        assert credential is not None
+        assert credential.value == "valeur-factice-systemd"
+        assert credential.source == "systemd-creds"
 
     def test_get_log_info_avec_logger(self) -> None:
         """get() log l'info de source quand un logger est fourni."""
