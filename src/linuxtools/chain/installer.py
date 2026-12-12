@@ -374,3 +374,67 @@ class ChainInstaller:
         except _Refusal as refusal:
             return PhaseOutcome(success=False, messages=(str(refusal),))
         return PhaseOutcome(success=True, messages=tuple(messages))
+
+    def _plan_uninstall(self) -> tuple[list[_Action], list[str]]:
+        """Sonde les fichiers de la chaîne et rend (actions, messages).
+
+        Raises:
+            _Refusal: Si un fichier existe sans le marqueur de chaîne.
+        """
+        unit_dir, runtime = self._paths()
+        name = self._chain.name
+        timer = f"{unit_dir}/{name}-chain.timer"
+        files = [
+            timer,
+            f"{unit_dir}/{name}-chain.service",
+            f"{unit_dir}/{name}-chain-run.service",
+            runtime,
+        ]
+        states = {path: self._file_state(path) for path in files}
+        for path, state in states.items():
+            if state == "foreign":
+                msg = f"{path} existe sans le marqueur {MARKER} : refus de supprimer"
+                raise _Refusal(msg)
+        present = [path for path, state in states.items() if state == "ours"]
+        if not present:
+            return [], ["rien à désinstaller"]
+        actions = []
+        if timer in present:
+            actions.append(
+                _Action(
+                    "run",
+                    tuple(self._systemctl("disable", "--now", f"{name}-chain.timer")),
+                )
+            )
+        actions += [
+            _Action("delete", ("rm", "-f", "--", path), path) for path in present
+        ]
+        actions.append(_Action("run", tuple(self._systemctl("daemon-reload"))))
+        return actions, [
+            "une exécution en cours n'est pas arrêtée",
+            "les timers individuels ne sont pas restaurés",
+        ]
+
+    def uninstall(self, *, dry_run: bool = False) -> PhaseOutcome:
+        """Désactive le timer puis retire les 3 unités et le runtime de la chaîne.
+
+        Un fichier sans le marqueur de chaîne n'est jamais supprimé : la phase
+        est refusée en bloc. Les sondes sont jouées aussi en ``dry_run``.
+
+        Args:
+            dry_run: Si True, affiche le plan sans modifier la cible.
+
+        Returns:
+            ``PhaseOutcome`` : succès et messages, ou refus motivé.
+
+        Raises:
+            ValueError: Si SSH et scope user, scope user en root ou scope
+                système hors root.
+        """
+        try:
+            self._check_guards()
+            actions, messages = self._plan_uninstall()
+            self._apply(actions, dry_run=dry_run)
+        except _Refusal as refusal:
+            return PhaseOutcome(success=False, messages=(str(refusal),))
+        return PhaseOutcome(success=True, messages=tuple(messages))
