@@ -425,6 +425,73 @@ CHANNELS: dict[str, Callable[[Ctx, argparse.Namespace], Callable[[str], None]]] 
 }
 
 
+def _readable_channel(argv: Sequence[str]) -> argparse.Namespace | None:
+    """Lit le canal dans un argv invalide, sans rien exiger d'autre.
+
+    Seuls un ``--desktop`` ou un couple ``--gotify`` / ``--token-env`` aux
+    motifs valides sont retenus (formes ``--opt valeur`` et ``--opt=valeur``).
+
+    Returns:
+        Un espace de noms (``name``, ``gotify``, ``token_env``), ou None si le
+        canal est absent, ambigu ou invalide : la notification est alors
+        impossible et la limite assumée (erreur sur stderr, code 2).
+    """
+    gotify: list[str] = []
+    token_env: list[str] = []
+    desktop = False
+    tokens = list(argv)
+    for index, token in enumerate(tokens):
+        option, equal, inline = token.partition("=")
+        following = tokens[index + 1 : index + 2]
+        value = inline if equal else (following[0] if following else "")
+        if option == "--desktop" and not equal:
+            desktop = True
+        elif option == "--gotify":
+            gotify.append(value)
+        elif option == "--token-env":
+            token_env.append(value)
+    name = tokens[1] if len(tokens) > 1 and NAME_RE.fullmatch(tokens[1]) else "inconnue"
+    if desktop and not gotify and not token_env:
+        return argparse.Namespace(name=name, gotify=None, token_env=None)
+    if (
+        not desktop
+        and len(gotify) == 1
+        and len(token_env) == 1
+        and URL_RE.fullmatch(gotify[0])
+        and TOKEN_ENV_RE.fullmatch(token_env[0])
+    ):
+        return argparse.Namespace(name=name, gotify=gotify[0], token_env=token_env[0])
+    return None
+
+
+def _parse(argv: Sequence[str], ctx: Ctx) -> argparse.Namespace:
+    """Analyse l'argv ; sur erreur, notifie si le canal est lisible puis sort (2).
+
+    Un run cassé échouerait sinon en silence (le déclencheur rend 0 en
+    ``--no-block``). Limite : sans canal lisible dans l'argv invalide, aucune
+    notification n'est possible, seule la ligne d'erreur de stderr reste.
+
+    Raises:
+        SystemExit: Code 2 si les arguments sont invalides ; l'aide (code 0)
+            n'est jamais notifiée.
+    """
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+        if bool(args.gotify) != bool(args.token_env):
+            parser.error("--gotify et --token-env vont ensemble")
+    except SystemExit as exit_:
+        if exit_.code != 2:  # noqa: PLR2004 (code d'erreur d'argparse)
+            raise
+        channel = _readable_channel(argv)
+        if channel is not None:
+            _safe(CHANNELS["gotify" if channel.gotify else "desktop"](ctx, channel))(
+                "arguments du runtime invalides : voir le journal de la chaîne"
+            )
+        raise
+    return args
+
+
 def main(argv: Sequence[str], ctx: Ctx | None = None) -> int:
     """Point d'entrée : sous-commandes ``run`` et ``trigger`` (argparse).
 
@@ -436,13 +503,11 @@ def main(argv: Sequence[str], ctx: Ctx | None = None) -> int:
         Le code de sortie de la sous-commande (0, 1 ou 2).
 
     Raises:
-        SystemExit: Code 2 si les arguments sont invalides (argparse).
+        SystemExit: Code 2 si les arguments sont invalides (argparse), après
+            une notification quand le canal est lisible dans l'argv.
     """
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    if bool(args.gotify) != bool(args.token_env):
-        parser.error("--gotify et --token-env vont ensemble")
     ctx = ctx or default_ctx()
+    args = _parse(argv, ctx)
     notify = _safe(CHANNELS["gotify" if args.gotify else "desktop"](ctx, args))
     if args.command == "trigger":
         return trigger(ctx, args.name, notify, user=args.user)

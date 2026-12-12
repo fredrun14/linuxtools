@@ -166,3 +166,85 @@ def test_main_gotify_et_token_env_vont_ensemble(canal: list[str]) -> None:
         )
 
     assert exc.value.code == 2
+
+
+def _main_invalide(
+    argv: list[str], ctx: runtime.Ctx
+) -> tuple[int, list[Sequence[str]]]:
+    """Lance ``main`` sur un argv invalide ; rend (code de SystemExit, appels)."""
+    appels: list[Sequence[str]] = []
+
+    def run(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        appels.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with pytest.raises(SystemExit) as exc:
+        main(argv, replace(ctx, run=run))
+    return int(str(exc.value.code)), appels
+
+
+def test_main_argv_invalide_notifie_par_le_bureau_et_rend_2() -> None:
+    code, appels = _main_invalide(
+        ["run", "sauvegarde", "--policy", "inconnue", "--desktop"],
+        make_ctx(),
+    )
+
+    assert code == 2
+    notifs = [a for a in appels if a[0] == BUSCTL]
+    assert len(notifs) == 1
+    assert notifs[0][11] == "chaîne sauvegarde"
+
+
+def test_main_argv_invalide_notifie_par_gotify_sans_fuite_du_jeton(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    http = FakeHttp()
+    ctx = replace(make_ctx(environ={"TOKEN_VAR": TOKEN}), urlopen=http)
+    argv = ["run", "n", "--policy", "x", "--gotify=http://gotify.lan",
+            "--token-env", "TOKEN_VAR"]  # fmt: skip
+
+    code, _ = _main_invalide(argv, ctx)
+
+    assert code == 2
+    assert len(http.requests) == 1
+    assert http.requests[0].get_header("X-gotify-key") == TOKEN
+    assert TOKEN not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run", "n", "--policy", "stop", "--step", "a.service"],
+        ["run", "n", "--desktop", "--gotify", "http://h", "--token-env", "T", "-q"],
+        ["run", "n", "--gotify", "ftp://h", "--token-env", "T", "--policy", "x"],
+        ["run", "n", "--gotify", "http://h", "--token-env", "t", "--policy", "x"],
+        ["run", "n", "--gotify", "http://h", "--policy", "x"],
+        ["run", "n", "--gotify"],
+        [],
+    ],
+)
+def test_main_argv_invalide_sans_canal_lisible_ne_notifie_pas(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    http = FakeHttp()
+    ctx = replace(make_ctx(environ={"T": TOKEN}), urlopen=http)
+
+    code, appels = _main_invalide(argv, ctx)
+
+    assert code == 2
+    assert appels == []
+    assert http.requests == []
+    assert "usage" in capsys.readouterr().err
+
+
+def test_main_argv_invalide_avec_nom_illisible_notifie_sous_un_titre_neutre() -> None:
+    _, appels = _main_invalide(["run", "Mauvais_Nom", "--desktop"], make_ctx())
+
+    assert [a[11] for a in appels if a[0] == BUSCTL] == ["chaîne inconnue"]
+
+
+def test_main_aide_ne_notifie_pas() -> None:
+    code, appels = _main_invalide(["run", "--help", "--desktop"], make_ctx())
+
+    assert code == 0
+    assert appels == []
