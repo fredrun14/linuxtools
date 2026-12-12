@@ -133,8 +133,12 @@ def journal_cursor(ctx: Ctx, *, user: bool) -> str | None:
     return None
 
 
-def _read_entries(out: str) -> list[dict[str, object]] | None:
-    """Décode les lignes JSON du journal ; None si l'une est invalide."""
+def _read_entries(out: str, field: str) -> list[dict[str, object]] | None:
+    """Décode les lignes JSON du journal ; None si l'une est invalide.
+
+    Une valeur de ``field`` qui n'est pas une chaîne (tableau d'un champ
+    multi-valué, nombre) rend l'issue illisible : jamais d'exception.
+    """
     entries: list[dict[str, object]] = []
     for line in out.splitlines():
         try:
@@ -142,6 +146,8 @@ def _read_entries(out: str) -> list[dict[str, object]] | None:
         except ValueError:
             return None
         if not isinstance(entry, dict):
+            return None
+        if not isinstance(entry.get(field, ""), str):
             return None
         entries.append(entry)
     return entries
@@ -203,7 +209,7 @@ def skipped_by_condition(
             *trusted,
             user=user,
         )
-        entries = None if out is None else _read_entries(out)
+        entries = None if out is None else _read_entries(out, field)
         if entries is None:
             return None
         decided = _skipped(entries, field)

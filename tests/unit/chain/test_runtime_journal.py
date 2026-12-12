@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,6 +15,7 @@ from linuxtools.chain.runtime import (
     _step_arg,
     classify_step,
     journal_cursor,
+    run_chain,
     skipped_by_condition,
 )
 from tests.unit.chain.runtime_support import (
@@ -101,6 +103,37 @@ def test_classify_step_saut_d_invocation_vide_ne_fait_rien_taire() -> None:
     _, outcome, _ = _marked(StartEffect(journal=lines))
 
     assert outcome is StepOutcome.SUCCESS
+
+
+def _multi_valued(message_id: str, **fields: object) -> str:
+    """Ligne du journal dont le champ d'invocation est un tableau (multi-valué)."""
+    entry = {"MESSAGE_ID": message_id, "USER_INVOCATION_ID": ["a", "b"], **fields}
+    return json.dumps(entry)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        pytest.param(
+            (
+                _multi_valued(SKIPPED_ID, UNIT_RESULT="exec-condition"),
+                journal_line(JOB_DONE_ID, INVOCATION, user=True, JOB_RESULT="done"),
+            ),
+            id="saut",
+        ),
+        pytest.param(
+            (_multi_valued(JOB_DONE_ID, JOB_RESULT="done"),),
+            id="fin-de-job",
+        ),
+    ],
+)
+def test_classify_step_invocation_multivaluee_est_une_issue_illisible(
+    lines: tuple[str, ...],
+) -> None:
+    """F18 : un tableau JSON ne plante pas le runtime, c'est un échec notifié."""
+    _, outcome, message = _marked(StartEffect(journal=lines), user=True)
+
+    assert (outcome, message) == (StepOutcome.FAILURE, "issue illisible")
 
 
 def test_classify_step_echec_si_start_echoue_sans_lire_le_journal() -> None:
@@ -289,3 +322,82 @@ def test_step_arg_accepte_la_marque_nothing(
 def test_step_arg_refuse_toute_autre_marque_ou_unite(valeur: str) -> None:
     with pytest.raises(argparse.ArgumentTypeError):
         _step_arg(valeur)
+
+
+SENTINEL = "SENTINELLE-F19-ne-doit-jamais-sortir"
+
+
+def _sentinel_line(message_id: str, **fields: object) -> str:
+    """Ligne du journal dont chaque champ porte la sentinelle."""
+    entry = {
+        "MESSAGE_ID": message_id,
+        "INVOCATION_ID": SENTINEL,
+        "MESSAGE": SENTINEL,
+        "UNIT_RESULT": SENTINEL,
+        "JOB_RESULT": SENTINEL,
+        **fields,
+    }
+    return json.dumps(entry)
+
+
+@pytest.mark.parametrize(
+    ("effect", "raw", "notified"),
+    [
+        pytest.param(
+            StartEffect(
+                journal=(
+                    _sentinel_line(SKIPPED_ID, UNIT_RESULT="exec-condition"),
+                    _sentinel_line(JOB_DONE_ID),
+                )
+            ),
+            None,
+            False,
+            id="saut",
+        ),
+        pytest.param(
+            StartEffect(journal=(_sentinel_line(JOB_DONE_ID, JOB_RESULT="failed"),)),
+            None,
+            False,
+            id="fin-de-job-sentinelle",
+        ),
+        pytest.param(
+            StartEffect(journal=(_sentinel_line(JOB_DONE_ID),), delay=99),
+            None,
+            True,
+            id="delai-depasse",
+        ),
+        pytest.param(
+            StartEffect(),
+            f"{SENTINEL} pas du json\n",
+            True,
+            id="json-invalide",
+        ),
+        pytest.param(
+            StartEffect(
+                journal=(_sentinel_line(JOB_DONE_ID, INVOCATION_ID=[SENTINEL]),)
+            ),
+            None,
+            True,
+            id="champ-multivalue",
+        ),
+    ],
+)
+def test_run_chain_ne_journalise_ni_ne_notifie_rien_du_journal(
+    effect: StartEffect,
+    raw: str | None,
+    notified: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F19 : aucun contenu du journal (sentinelle) dans stderr ni la notification."""
+    systemd = FakeSystemd().add(UNIT, effect)
+    systemd.journal_raw = raw
+    sent: list[str] = []
+
+    run_chain(
+        make_ctx(systemd), "sauvegarde", "stop", [(UNIT, True)], sent.append, user=False
+    )
+
+    captured = capsys.readouterr()
+    assert SENTINEL not in captured.err + captured.out
+    assert all(SENTINEL not in text for text in sent)
+    assert bool(sent) is notified
