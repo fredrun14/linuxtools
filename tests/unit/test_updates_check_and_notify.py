@@ -112,13 +112,14 @@ def test_check_and_notify_update_tag_plus_ancien_donne_a_jour() -> None:
 @pytest.mark.parametrize(
     ("reponses", "detail"),
     [
-        ([_reponse(401, {})], "Forgejo injoignable (HTTP 401)"),
-        ([_reponse(404, {})], "Forgejo injoignable (HTTP 404)"),
+        ([_reponse(401, {})], "accès refusé (HTTP 401)"),
+        ([_reponse(403, {})], "accès refusé (HTTP 403)"),
+        ([_reponse(404, {})], "dépôt introuvable (HTTP 404)"),
         ([_reponse(503, {})], "Forgejo injoignable (HTTP 503)"),
-        ([_reponse(200, {"x": 1})], "Forgejo injoignable"),
+        ([_reponse(200, {"x": 1})], "réponse inattendue de Forgejo"),
         ([_reponse(200, [])], "aucun tag publié"),
     ],
-    ids=["401", "404", "503", "json-invalide", "aucun-tag"],
+    ids=["401", "403", "404", "503", "json-invalide", "aucun-tag"],
 )
 def test_check_and_notify_update_impossible_sur_401_404_503_json_invalide_aucun_tag_exception(  # noqa: E501
     reponses: list[Mock], detail: str
@@ -132,6 +133,19 @@ def test_check_and_notify_update_impossible_sur_401_404_503_json_invalide_aucun_
     assert resultat.detail == detail
 
 
+def test_check_and_notify_update_json_invalide_donne_reponse_inattendue() -> None:
+    """Un corps 200 non JSON (vraie erreur de décodage) : réponse inattendue."""
+    reponse = _reponse(200, None)
+    reponse.content = b"<html>pas du json</html>"
+    reponse.json.side_effect = ValueError("corps-sensible")
+
+    resultat, _, _ = _verifier(_client(reponse))
+
+    assert resultat.checked is False
+    assert resultat.detail == "réponse inattendue de Forgejo"
+    assert "corps-sensible" not in resultat.detail
+
+
 def test_check_and_notify_update_impossible_sur_erreur_reseau() -> None:
     """Une erreur de transport donne « impossible » sans code HTTP."""
     session = Mock()
@@ -142,7 +156,7 @@ def test_check_and_notify_update_impossible_sur_erreur_reseau() -> None:
         resultat, _, _ = _verifier(client)
 
     assert resultat.checked is False
-    assert resultat.detail == "Forgejo injoignable"
+    assert resultat.detail == "Forgejo injoignable (réseau)"
     assert "secret-interne" not in resultat.detail
 
 

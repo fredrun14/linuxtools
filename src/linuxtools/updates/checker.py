@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from http import HTTPStatus
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
@@ -241,6 +242,31 @@ def _impossible(
     )
 
 
+def _cause(exc: ApiError) -> str:
+    """Traduit une `ApiError` en cause à texte fixe.
+
+    Args:
+        exc: Erreur levée par le client (son message n'est jamais repris).
+
+    Returns:
+        Le texte fixe de la cause : réseau, réponse inattendue (forme ou
+        JSON invalide), accès refusé, dépôt introuvable ou autre statut.
+    """
+    status = exc.status_code
+    if status is None:
+        # Panne de transport : le client chaîne l'exception requests d'origine.
+        if exc.__cause__ is not None:
+            return "Forgejo injoignable (réseau)"
+        return "réponse inattendue de Forgejo"
+    if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        return f"accès refusé (HTTP {status})"
+    if status == HTTPStatus.NOT_FOUND:
+        return f"dépôt introuvable (HTTP {status})"
+    if status < HTTPStatus.BAD_REQUEST:
+        return "réponse inattendue de Forgejo"
+    return f"Forgejo injoignable (HTTP {status})"
+
+
 def _read_tag(client: ForgejoClient, owner: str, repo: str) -> tuple[str | None, str]:
     """Lit le dernier tag sans jamais lever.
 
@@ -257,9 +283,7 @@ def _read_tag(client: ForgejoClient, owner: str, repo: str) -> tuple[str | None,
     try:
         return client.get_latest_tag(owner, repo), "aucun tag publié"
     except ApiError as exc:
-        if exc.status_code is None:
-            return None, "Forgejo injoignable"
-        return None, f"Forgejo injoignable (HTTP {exc.status_code})"
+        return None, _cause(exc)
     except Exception as exc:  # noqa: BLE001 — frontière : ne jamais lever
         return None, f"erreur inattendue ({type(exc).__name__})"
 
