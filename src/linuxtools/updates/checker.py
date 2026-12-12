@@ -17,7 +17,6 @@ from http import HTTPStatus
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from linuxtools.notification.exceptions import NotificationError
 from linuxtools.notification.models import Notification, Urgency
 from linuxtools.updates.version_compare import is_newer
 from linuxtools.webapi.core.exceptions import ApiError
@@ -369,7 +368,8 @@ def _notifier(result: UpdateCheckResult, notifier: Notifier, logger: Logger) -> 
     Args:
         result: Résultat de la vérification.
         notifier: Canal de notification.
-        logger: Logger linuxtools (avertissement si l'envoi échoue).
+        logger: Logger linuxtools (avertissement si l'envoi échoue, quelle
+            que soit l'exception du notifier).
     """
     titre, message, urgence, icone = _GABARITS[_issue(result)]
     valeurs = {
@@ -386,8 +386,9 @@ def _notifier(result: UpdateCheckResult, notifier: Notifier, logger: Logger) -> 
                 icon=icone,
             )
         )
-    except NotificationError:
-        logger.log_warning("notification non envoyée")
+    except Exception as exc:  # noqa: BLE001 — frontière best-effort : ne jamais lever
+        # Texte fixe : jamais le message de l'exception (peut être sensible).
+        logger.log_warning(f"notification non envoyée ({type(exc).__name__})")
 
 
 def format_update_notice(result: UpdateCheckResult) -> str | None:

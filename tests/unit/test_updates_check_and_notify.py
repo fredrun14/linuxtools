@@ -293,7 +293,9 @@ def test_notification_en_echec_journalise_un_warning_et_rend_le_resultat() -> No
 
     assert resultat.checked is True
     assert resultat.update_available is True
-    logger.log_warning.assert_called_once_with("notification non envoyée")
+    logger.log_warning.assert_called_once_with(
+        "notification non envoyée (NotificationSendError)"
+    )
 
 
 def test_notification_via_desktopnotifier_sur_executeur_en_echec() -> None:
@@ -313,7 +315,9 @@ def test_notification_via_desktopnotifier_sur_executeur_en_echec() -> None:
 
     assert resultat.update_available is True
     assert executeur.argvs()[0][0] == "notify-send"
-    logger.log_warning.assert_called_once_with("notification non envoyée")
+    logger.log_warning.assert_called_once_with(
+        "notification non envoyée (NotificationSendError)"
+    )
 
 
 def test_journal_et_notification_sans_donnee_brute_ni_exception() -> None:
@@ -326,3 +330,23 @@ def test_journal_et_notification_sans_donnee_brute_ni_exception() -> None:
     sorties = [str(appel) for appel in logger.mock_calls + notifier.mock_calls]
     assert not any("jeton-abc123" in sortie for sortie in sorties)
     logger.log_warning.assert_called_once_with("erreur inattendue (RuntimeError)")
+
+
+def test_notifier_qui_leve_oserror_ne_fait_pas_remonter_l_exception() -> None:
+    """Toute exception du notifier est absorbée, le résultat est inchangé."""
+    notifier = MagicMock(spec=Notifier)
+    notifier.send.side_effect = OSError("détail-sensible")
+    logger = MagicMock(spec=Logger)
+
+    resultat = check_and_notify_update(
+        "linuxtools",
+        "fred",
+        "linuxtools",
+        client=_client_tag("v999.0.0"),
+        notifier=notifier,
+        logger=logger,
+    )
+
+    assert resultat.checked is True
+    assert resultat.update_available is True
+    logger.log_warning.assert_called_once_with("notification non envoyée (OSError)")
