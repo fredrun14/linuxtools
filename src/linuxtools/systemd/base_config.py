@@ -345,6 +345,8 @@ class ServiceConfig(BaseSystemdConfig):
         io_scheduling_class: ``IOSchedulingClass=`` ("realtime",
             "best-effort", "idle") ; non rendu si vide.
         syslog_identifier: ``SyslogIdentifier=`` ; non rendu si vide.
+        exec_condition: Commande de l'``ExecCondition=`` (code 0 = lancer,
+            1 à 254 = sauter sans échec, 255 = échec) ; vide = aucune ligne.
     """
 
     _VALID_TYPES: ClassVar[tuple[str, ...]] = (
@@ -400,6 +402,7 @@ class ServiceConfig(BaseSystemdConfig):
     nice: int | None = None
     io_scheduling_class: str = ""
     syslog_identifier: str = ""
+    exec_condition: str = ""
 
     def __post_init__(self) -> None:
         """Valide que les champs requis sont présents et cohérents."""
@@ -535,11 +538,15 @@ class ServiceConfig(BaseSystemdConfig):
         on_failure_line = _optional_line("OnFailure", self.on_failure, "on_failure")
         if on_failure_line:
             lines.append(on_failure_line)
+        exec_condition_line = _optional_line(
+            "ExecCondition", self.exec_condition, "exec_condition"
+        )
         lines.extend(
             [
                 "",
                 "[Service]",
                 f"Type={self.type}",
+                *([exec_condition_line] if exec_condition_line else []),
                 f"ExecStart={reject_control_chars(self.exec_start, 'exec_start')}",
             ]
         )

@@ -246,6 +246,41 @@ class TestServiceConfigLoader(unittest.TestCase):
         assert result.no_new_privileges
         assert result.read_write_paths == ("/var/lib/app",)
 
+    def test_load_lit_exec_condition(self) -> None:
+        """Vérifie que load lit exec_condition."""
+        config = {
+            "service": {
+                "description": "T",
+                "exec_start": "/usr/bin/true",
+                "exec_condition": "/opt/app check",
+            }
+        }
+        loader = ServiceConfigLoader("/fake/path.toml", MockConfigLoader(config))
+
+        assert loader.load().exec_condition == "/opt/app check"
+
+    def test_load_exec_condition_absente_vaut_vide(self) -> None:
+        """Vérifie que exec_condition vaut vide si absente."""
+        config = {"service": {"description": "T", "exec_start": "/usr/bin/true"}}
+        loader = ServiceConfigLoader("/fake/path.toml", MockConfigLoader(config))
+
+        assert loader.load().exec_condition == ""
+
+    def test_load_with_exec_override_lit_exec_condition(self) -> None:
+        """Vérifie que l'override lit aussi exec_condition."""
+        config = {
+            "service": {
+                "description": "T",
+                "exec_start": "/ignoré",
+                "exec_condition": "/opt/app check",
+            }
+        }
+        loader = ServiceConfigLoader("/fake/path.toml", MockConfigLoader(config))
+
+        result = loader.load_with_exec_override("/usr/bin/true")
+
+        assert result.exec_condition == "/opt/app check"
+
 
 class TestTimerConfigLoader(unittest.TestCase):
     """Tests pour TimerConfigLoader."""
