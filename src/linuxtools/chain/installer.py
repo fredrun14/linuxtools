@@ -57,6 +57,8 @@ class _Action:
         path: Chemin concerné (``write`` et ``delete``).
         stdin: Contenu à écrire (``write``).
         preview: Texte affiché en simulation à la place du contenu.
+        tolerant: Si True, un échec de la commande est consigné sans bloquer
+            (rejeu après un échec partiel : unité déjà supprimée).
     """
 
     kind: str
@@ -64,6 +66,7 @@ class _Action:
     path: str = ""
     stdin: str | None = None
     preview: str | None = None
+    tolerant: bool = False
 
 
 def _parse_show(stdout: str, keys: tuple[str, ...], where: str) -> dict[str, str]:
@@ -296,11 +299,21 @@ class ChainInstaller:
             self._write(f"{unit_dir}/{name}", content)
             for name, content in self._chain.units(runtime).items()
         ]
+        # Ordre de la conception : écriture -> reload -> timers individuels ->
+        # reload (si des rm) -> enable ; un échec partiel se rejoue sans blocage.
+        actions.append(_Action("run", tuple(self._systemctl("daemon-reload"))))
+        removed = False
         for timer, fragment in fragments.items():
+            removable = _under(unit_dir, fragment)
             actions.append(
-                _Action("run", tuple(self._systemctl("disable", "--now", "--", timer)))
+                _Action(
+                    "run",
+                    tuple(self._systemctl("disable", "--now", "--", timer)),
+                    tolerant=removable,
+                )
             )
-            if _under(unit_dir, fragment):
+            if removable:
+                removed = True
                 actions.append(
                     _Action("delete", ("rm", "-f", "--", fragment), fragment)
                 )
@@ -309,7 +322,8 @@ class ChainInstaller:
                     f"{timer} désactivé mais conservé (unité de paquet ou chemin "
                     f"hors {unit_dir}) : {fragment or 'chemin inconnu'}"
                 )
-        actions.append(_Action("run", tuple(self._systemctl("daemon-reload"))))
+        if removed:
+            actions.append(_Action("run", tuple(self._systemctl("daemon-reload"))))
         actions.append(
             _Action(
                 "run",
@@ -345,6 +359,12 @@ class ChainInstaller:
                     ctx.would_run_command(" ".join(action.argv))
                 continue
             result = self._executor.run(list(action.argv), stdin=action.stdin)
+            if not result.success and action.tolerant:
+                command = " ".join(action.argv)
+                self._logger.log_warning(
+                    f"ignoré (rejeu) : {command}, code {result.return_code}"
+                )
+                continue
             if not result.success:
                 what = action.path or " ".join(action.argv)
                 msg = f"échec de {action.argv[0]} ({what}), code {result.return_code}"

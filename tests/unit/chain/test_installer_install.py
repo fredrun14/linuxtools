@@ -317,9 +317,69 @@ def test_install_timer_individuel_admin_supprime_paquet_desactive() -> None:
     assert not any(a[:1] == ("rm",) and pkg in a for a in argvs)
     assert any("apply-pkg.timer" in m and "paquet" in m for m in outcome.messages)
     assert argvs[-1] == ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer")
-    assert argvs.index(
-        ("rm", "-f", "--", f"{ADMIN}/backup-verify.timer")
-    ) < argvs.index(("systemctl", "daemon-reload"))
+    reload_ = ("systemctl", "daemon-reload")
+    rm = ("rm", "-f", "--", f"{ADMIN}/backup-verify.timer")
+    disable = ("systemctl", "disable", "--now", "--", "backup-verify.timer")
+    first_write = next(i for i, a in enumerate(argvs) if a[:1] == ("install",))
+    reloads = [i for i, a in enumerate(argvs) if a == reload_]
+    # F03 : écriture -> reload -> timers individuels -> reload (rm) -> enable
+    assert len(reloads) == 2
+    assert first_write < reloads[0] < argvs.index(disable) < argvs.index(rm)
+    assert argvs.index(rm) < reloads[1] < len(argvs) - 1
+
+
+def test_install_sans_rm_ne_recharge_qu_une_fois() -> None:
+    chain = make_chain()
+    pkg = "/usr/lib/systemd/system/apply-pkg.timer"
+    executor = make_target(
+        chain,
+        steps={"backup-verify.service": step_props(triggered_by="apply-pkg.timer")},
+        timers={"apply-pkg.timer": pkg},
+    )
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    assert installer.install().success is True
+
+    argvs = [c.argv for c in mutating(executor)]
+    assert argvs.count(("systemctl", "daemon-reload")) == 1
+    assert not any(a[:1] == ("rm",) for a in argvs)
+
+
+def test_install_rejeu_apres_echec_partiel_tolere_un_timer_deja_supprime() -> None:
+    """F03 : le fichier du timer a déjà été supprimé par un run interrompu."""
+    chain = make_chain()
+    stale = f"{ADMIN}/backup-verify.timer"
+    executor = make_target(
+        chain,
+        steps={"backup-verify.service": step_props(triggered_by="backup-verify.timer")},
+        timers={"backup-verify.timer": stale},
+    )
+    executor.on("systemctl", "disable", "--now", "--", "backup-verify.timer", rc=1)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is True
+    argvs = [c.argv for c in mutating(executor)]
+    assert ("rm", "-f", "--", stale) in argvs
+    assert argvs[-1] == ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer")
+
+
+def test_install_echec_de_desactivation_d_un_timer_de_paquet_reste_bloquant() -> None:
+    chain = make_chain()
+    pkg = "/usr/lib/systemd/system/apply-pkg.timer"
+    executor = make_target(
+        chain,
+        steps={"backup-verify.service": step_props(triggered_by="apply-pkg.timer")},
+        timers={"apply-pkg.timer": pkg},
+    )
+    executor.on("systemctl", "disable", "--now", "--", "apply-pkg.timer", rc=1)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install()
+
+    assert outcome.success is False
+    assert "disable" in outcome.messages[0]
 
 
 @pytest.mark.parametrize(
@@ -380,7 +440,6 @@ def test_install_echec_ferme_si_fragmentpath_du_timer_illisible() -> None:
         ("install",),
         ("systemctl", "daemon-reload"),
         ("systemctl", "enable"),
-        ("systemctl", "disable"),
         ("rm",),
     ],
 )
