@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [5.2.0] - 2026-12-13
+
 ### Ajouté
 
 - feat(credentials): `SystemdCredentialProvider`, lecture seule de
@@ -11,7 +13,6 @@
 - fix(credentials): `SystemdCredentialProvider` rend les fins de ligne `\r\n` et `\r`
   intactes (lecture binaire puis décodage UTF-8) (T6, F02).
 - test(credentials): test d'intégration `systemd-run --user` avec `LoadCredential=` (T4).
-
 - feat(chain): module `linuxtools.chain`, chaîne de services systemd décrite en TOML :
   un timer, trois unités générées, runtime stdlib seule copié sur la cible (T1, T2) ;
   schéma TOML fermé, scope système ou utilisateur, notification Gotify ou bureau (T3).
@@ -33,6 +34,38 @@
 - feat(chain): message pour un déclencheur d'étape non-timer conservé (T14, F08) ;
   refus d'une étape nommée comme une unité de la chaîne (T15, F09) ; argv invalide du
   runtime notifié quand le canal est lisible (T13, F05).
+- feat(systemd): champ `exec_condition` de `ServiceConfig` et des loaders de service :
+  rendu de `ExecCondition=` avant `ExecStart=` (T1).
+- feat(chain): clé TOML `notify_success` (booléen strict, faux par défaut) : le runtime
+  notifie un succès unique, seulement si toutes les étapes ont réussi ; option
+  `--notify-success` du service `run` (T2, T3).
+- test(chain): dry-run de l'installeur et banc systemd réel de la notification de
+  succès (T4).
+
+### Modifié
+
+- feat(credentials): `CredentialChain.default()` et `CredentialManager.from_dotenv`
+  placent `systemd-creds` en tête : un secret systemd gagne sur une variable
+  d'environnement de même nom ; hors systemd, rien ne change (T3).
+- `deploy.timer_deployer` : `probe_linger` devient une fonction de module (T4).
+- refactor(chain): motifs et bornes uniques du runtime, importés par `spec` et
+  l'installeur (T10, F02) ; fichier de la chaîne reconnu par une `Description` ancrée
+  (T16, F10) ; durcissement des unités limité au scope système (T12, F04).
+- refactor(chain): niveaux de notification en table `LEVELS` (icône, urgence,
+  expiration, priorité Gotify) ; `CHANNELS[...]` reçoit le niveau (T3).
+
+### Corrigé
+
+- fix(chain): une unité à tiret initial est refusée et `--` précède les unités dans les
+  commandes `systemctl` (T9, F01) ; installation rejouable après un échec partiel,
+  `daemon-reload` avant le traitement des timers individuels (T11, F03).
+- fix(chain): le rejeu d'une installation ne tolère l'échec de `disable --now` d'un
+  timer que si son fichier est déjà absent (T17, F16).
+
+## [5.1.0] - 2026-12-12
+
+### Ajouté
+
 - feat(webapi): `ForgejoClient.anonymous(...)`, client sans jeton ni en-tête
   `Authorization` pour la lecture publique (10 s, une tentative) ; le constructeur
   authentifié est inchangé (T1).
@@ -50,23 +83,11 @@
 
 ### Modifié
 
-- feat(credentials): `CredentialChain.default()` et `CredentialManager.from_dotenv`
-  placent `systemd-creds` en tête : un secret systemd gagne sur une variable
-  d'environnement de même nom ; hors systemd, rien ne change (T3).
-- `deploy.timer_deployer` : `probe_linger` devient une fonction de module (T4).
-- refactor(chain): motifs et bornes uniques du runtime, importés par `spec` et
-  l'installeur (T10, F02) ; fichier de la chaîne reconnu par une `Description` ancrée
-  (T16, F10) ; durcissement des unités limité au scope système (T12, F04).
 - `check_for_update` sur une réponse `tags` mal formée rend `checked=False` au lieu de
   lever une exception (T2).
 
 ### Corrigé
 
-- fix(chain): une unité à tiret initial est refusée et `--` précède les unités dans les
-  commandes `systemctl` (T9, F01) ; installation rejouable après un échec partiel,
-  `daemon-reload` avant le traitement des timers individuels (T11, F03).
-- fix(chain): le rejeu d'une installation ne tolère l'échec de `disable --now` d'un
-  timer que si son fichier est déjà absent (T17, F16).
 - fix(webapi): `ForgejoClient.anonymous()` crée sa session par défaut avec
   `trust_env = False` : `~/.netrc` / `$NETRC` ne peut plus injecter d'en-tête
   `Authorization` ; proxy et CA ambiants ignorés, session injectable (T7, F01).

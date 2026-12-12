@@ -1371,7 +1371,9 @@ config = ServiceConfig(
     working_directory="/opt/myapp",
     restart="on-failure",
     restart_sec=5,
-    environment={"PYTHONPATH": "/opt/myapp"}
+    environment={"PYTHONPATH": "/opt/myapp"},
+    # facultatif : ligne ExecCondition= (0 = lancer, 1-254 = sauter sans échec, 255 = échec)
+    exec_condition="/usr/local/bin/mon-outil verifier",
 )
 
 # Installer avec un nom spécifique
@@ -1581,6 +1583,7 @@ for mount in mounts:
 description = "Mon service"
 exec_start = "/usr/bin/mon-app"
 type = "oneshot"
+exec_condition = "/usr/local/bin/mon-outil verifier"   # facultatif, rendu avant ExecStart=
 
 [timer]
 description = "Timer quotidien"
@@ -3576,6 +3579,7 @@ scope = "system"                # system | user
 on_calendar = "*-*-* 04:30:00"  # contrôlé par systemd-analyze calendar sur la cible
 persistent = true               # facultatif, défaut true
 policy = "stop"                 # continue | stop
+notify_success = true           # facultatif, défaut false : une notification si tout a réussi
 
 [notify]                        # gotify, ou desktop (scope user seul)
 channel = "gotify"
@@ -3601,6 +3605,7 @@ python -m linuxtools.chain uninstall maj-stacks.toml                  # retire l
 |---|---|
 | Étape « rien à faire » | `nothing_to_do = true` : l'unité porte sa vérification en `ExecCondition=` ; la suite est sautée sans alerte (voir la convention ci-dessous) |
 | Échec d'étape | `policy = "continue"` poursuit, `"stop"` saute la suite ; une notification en fin de run |
+| Succès | `notify_success = true` : une seule notification (priorité Gotify 5, texte sans extrait de journal) quand toutes les étapes ont réussi ; ni échec ni étape « rien à faire » ne la déclenche ; faux par défaut |
 | Double exécution | le déclencheur saute et notifie si la chaîne tourne encore |
 | Jeton Gotify | lu par son nom dans l'environnement (`environment_file`), jamais dans le TOML, l'argv ni les unités |
 | Installation | refusée si une étape n'est pas `oneshot`, ou si une étape `nothing_to_do` n'a pas de ligne `ExecCondition=` (ou la porte avec `-`, `ignore_errors=yes`) ; SSH × scope user refusé |
