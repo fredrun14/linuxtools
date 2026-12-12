@@ -88,6 +88,30 @@ def test_main_run_enchaine_et_notifie_par_le_bureau() -> None:
     assert notifs[0][11] == "chaîne sauvegarde"
 
 
+def _busctl_notifs(argv: list[str]) -> list[Sequence[str]]:
+    """Lance ``main`` sur une chaîne dont l'unique étape réussit ; rend les busctl."""
+    systemd = FakeSystemd().add("a.service")
+    appels: list[Sequence[str]] = []
+
+    def run(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        appels.append(cmd)
+        return systemd(cmd)
+
+    assert main(argv, replace(make_ctx(), run=run)) == 0
+    return [a for a in appels if a[0] == BUSCTL]
+
+
+def test_main_notify_success_construit_le_notifieur_de_succes() -> None:
+    notifs = _busctl_notifs([*RUN, "--step", "a.service", "--notify-success"])
+
+    assert len(notifs) == 1
+    assert notifs[0][10] == "dialog-information"
+
+
+def test_main_sans_option_pas_de_notifieur_de_succes() -> None:
+    assert _busctl_notifs([*RUN, "--step", "a.service"]) == []
+
+
 def test_main_run_notifie_gotify_sans_jeton_en_argv() -> None:
     systemd = FakeSystemd().add("a.service", StartEffect(returncode=1))
     http = FakeHttp()

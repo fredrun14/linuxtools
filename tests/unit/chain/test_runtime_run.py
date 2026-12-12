@@ -211,3 +211,78 @@ def test_classify_step_place_les_unites_apres_le_double_tiret() -> None:
 
     assert systemd.calls
     assert all(call[-2:] == ("--", "etape.service") for call in systemd.calls)
+
+
+def _chain_success(
+    systemd: FakeSystemd, steps: list[tuple[str, bool]], *, with_success: bool = True
+) -> tuple[int, list[str], list[str]]:
+    """Rejoue une chaîne ; rend le code, les échecs et les succès notifiés."""
+    failures: list[str] = []
+    successes: list[str] = []
+    code = run_chain(
+        make_ctx(systemd),
+        "sauvegarde",
+        "stop",
+        steps,
+        failures.append,
+        user=False,
+        notify_success=successes.append if with_success else None,
+    )
+    return code, failures, successes
+
+
+def test_run_chain_tout_success_notifie_une_fois() -> None:
+    systemd = (
+        FakeSystemd()
+        .add("verifier.service", StartEffect(journal=finished_lines()))
+        .add("appliquer.service")
+    )
+
+    code, failures, successes = _chain_success(
+        systemd, [("verifier.service", True), ("appliquer.service", False)]
+    )
+
+    assert code == 0
+    assert failures == []
+    assert successes == [
+        (
+            "chaîne sauvegarde : 2 étapes terminées ; hôte hote-test ; "
+            "journal : journalctl -u sauvegarde-chain-run.service"
+        )
+    ]
+
+
+def test_run_chain_nothing_ne_notifie_pas_de_succes() -> None:
+    systemd = (
+        FakeSystemd()
+        .add("verifier.service", StartEffect(journal=skipped_lines()))
+        .add("appliquer.service")
+    )
+
+    code, failures, successes = _chain_success(
+        systemd, [("verifier.service", True), ("appliquer.service", False)]
+    )
+
+    assert (code, failures, successes) == (0, [], [])
+
+
+def test_run_chain_echec_ne_notifie_pas_de_succes() -> None:
+    systemd = FakeSystemd().add("a.service", _fail()).add("b.service")
+
+    code, failures, successes = _chain_success(
+        systemd, [("a.service", False), ("b.service", False)]
+    )
+
+    assert code == 1
+    assert len(failures) == 1
+    assert successes == []
+
+
+def test_run_chain_sans_notify_success_rend_0_sans_notifier() -> None:
+    systemd = FakeSystemd().add("a.service")
+
+    code, failures, successes = _chain_success(
+        systemd, [("a.service", False)], with_success=False
+    )
+
+    assert (code, failures, successes) == (0, [], [])

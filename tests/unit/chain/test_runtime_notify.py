@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import urllib.error
 import urllib.request
@@ -74,7 +75,7 @@ def test_notify_gotify_charge_utile_identique_a_gotifynotifier() -> None:
     )
     http = FakeHttp()
 
-    notify_gotify(_ctx(http), URL, "TOKEN_VAR", "titre", "corps é")
+    notify_gotify(_ctx(http), URL, "TOKEN_VAR", "titre", "corps é", "failure")
 
     mine, ref = http.requests[0], reference.requests[0]
     assert mine.data == ref.data
@@ -89,7 +90,7 @@ def test_notify_gotify_jeton_absent_des_messages_et_de_l_argv(
 ) -> None:
     """Le jeton ne sort que dans l'en-tête HTTP, jamais en stderr ni en argv."""
     for http in (FakeHttp(error=OSError(TOKEN)), FakeHttp(status=500), FakeHttp()):
-        notify_gotify(_ctx(http), URL, "TOKEN_VAR", "titre", f"corps {URL}")
+        notify_gotify(_ctx(http), URL, "TOKEN_VAR", "titre", f"corps {URL}", "failure")
         request = http.requests[0]
         assert isinstance(request.data, bytes)
         assert TOKEN not in request.data.decode()
@@ -107,8 +108,10 @@ def test_notify_gotify_erreur_a_texte_fixe(
         OSError("detail-secret-os"),
     ]
     for erreur in erreurs:
-        notify_gotify(_ctx(FakeHttp(error=erreur)), URL, "TOKEN_VAR", "t", "m")
-    notify_gotify(_ctx(FakeHttp(status=500)), URL, "TOKEN_VAR", "t", "m")
+        notify_gotify(
+            _ctx(FakeHttp(error=erreur)), URL, "TOKEN_VAR", "t", "m", "failure"
+        )
+    notify_gotify(_ctx(FakeHttp(status=500)), URL, "TOKEN_VAR", "t", "m", "failure")
 
     lignes = capsys.readouterr().err.splitlines()
     assert len(lignes) == 4
@@ -121,7 +124,7 @@ def test_notify_gotify_jeton_manquant_ne_fait_aucune_requete(
 ) -> None:
     http = FakeHttp()
 
-    notify_gotify(_ctx(http, environ={}), URL, "TOKEN_VAR", "t", "m")
+    notify_gotify(_ctx(http, environ={}), URL, "TOKEN_VAR", "t", "m", "failure")
 
     assert http.requests == []
     assert capsys.readouterr().err == (
@@ -134,7 +137,7 @@ def test_notify_gotify_refuse_un_schema_non_http(
 ) -> None:
     http = FakeHttp()
 
-    notify_gotify(_ctx(http), "file:///etc/passwd", "TOKEN_VAR", "t", "m")
+    notify_gotify(_ctx(http), "file:///etc/passwd", "TOKEN_VAR", "t", "m", "failure")
 
     assert http.requests == []
     assert "URL Gotify invalide" in capsys.readouterr().err
@@ -147,7 +150,7 @@ def test_notify_desktop_argv_busctl() -> None:
         appels.append(argv)
         return subprocess.CompletedProcess(argv, 0, "u 7\n", "")
 
-    notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps $(x)")
+    notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps $(x)", "failure")
 
     assert appels == [
         [
@@ -183,11 +186,77 @@ def test_notify_desktop_echec_a_texte_fixe(
             raise FileNotFoundError("detail-secret")
         return subprocess.CompletedProcess(argv, 1, "", "detail-secret")
 
-    notify_desktop(replace(make_ctx(), run=run), "t", "m")
+    notify_desktop(replace(make_ctx(), run=run), "t", "m", "failure")
 
     assert capsys.readouterr().err == (
         "notification bureau impossible (busctl ou bus de session indisponible)\n"
     )
+
+
+def test_desktop_argv_succes_icone_urgence_expiration() -> None:
+    appels: list[Sequence[str]] = []
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        appels.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "u 7\n", "")
+
+    notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps", "success")
+
+    argv = appels[0]
+    assert argv[10] == "dialog-information"
+    assert argv[17] == "1"
+    assert argv[18] == "-1"
+
+
+def test_desktop_argv_echec_inchange() -> None:
+    appels: list[Sequence[str]] = []
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        appels.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "u 7\n", "")
+
+    notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps", "failure")
+
+    argv = appels[0]
+    assert (argv[10], argv[17], argv[18]) == ("dialog-error", "2", "0")
+
+
+@pytest.mark.parametrize(("level", "priorite"), [("success", 5), ("failure", 8)])
+def test_gotify_priorite_succes_5_echec_8(level: str, priorite: int) -> None:
+    http = FakeHttp()
+
+    notify_gotify(_ctx(http), URL, "TOKEN_VAR", "t", "m", level)
+
+    assert isinstance(http.requests[0].data, bytes)
+    assert json.loads(http.requests[0].data)["priority"] == priorite
+
+
+def test_texte_succes_sans_extrait_de_journal() -> None:
+    """[SEC] Succès : nom, nombre d'étapes, hôte filtré et commande journalctl."""
+    systemd = FakeSystemd().add(
+        "a.service",
+        StartEffect(
+            stdout="LIGNE-DE-JOURNAL-SECRETE", stderr="LIGNE-DE-JOURNAL-SECRETE"
+        ),
+    )
+    sent: list[str] = []
+
+    run_chain(
+        make_ctx(systemd, hostname="a;b$c"),
+        "sauvegarde",
+        "stop",
+        [("a.service", False)],
+        lambda _text: None,
+        user=True,
+        notify_success=sent.append,
+    )
+
+    assert sent == [
+        (
+            "chaîne sauvegarde : 1 étapes terminées ; hôte abc ; "
+            "journal : journalctl --user -u sauvegarde-chain-run.service"
+        )
+    ]
 
 
 def _failed_chain(policy: str, *, user: bool, hostname: str = "hote-test") -> str:
