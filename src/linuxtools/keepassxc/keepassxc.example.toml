@@ -1,0 +1,11 @@
+# Configuration de linuxtools.keepassxc (base KeePassXC dédiée aux scripts).
+# À copier dans ~/.config/keepassxc-tools/keepassxc.toml (règle XDG).
+# Chemins absolus ; « ~ » accepté. Jamais le mot de passe lui-même.
+database = "~/secrets/scripts.kdbx"
+
+# Au moins un de key_file et password_file (les deux sont permis).
+key_file      = "~/secrets/scripts.keyx"
+# password_file = "~/secrets/scripts.pass"   # une ligne, mode 0600
+
+# Durée avant effacement du presse-papiers, en secondes (1 à 300).
+clipboard_delay = 10
