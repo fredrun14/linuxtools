@@ -44,6 +44,8 @@
 - fix(chain): une unité à tiret initial est refusée et `--` précède les unités dans les
   commandes `systemctl` (T9, F01) ; installation rejouable après un échec partiel,
   `daemon-reload` avant le traitement des timers individuels (T11, F03).
+- fix(chain): le rejeu d'une installation ne tolère l'échec de `disable --now` d'un
+  timer que si son fichier est déjà absent (T17, F16).
 - fix(webapi): `ForgejoClient.anonymous()` crée sa session par défaut avec
   `trust_env = False` : `~/.netrc` / `$NETRC` ne peut plus injecter d'en-tête
   `Authorization` ; proxy et CA ambiants ignorés, session injectable (T7, F01).
