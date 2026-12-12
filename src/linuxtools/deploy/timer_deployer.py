@@ -25,6 +25,36 @@ if TYPE_CHECKING:
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]*\$?$")
 
 
+def probe_linger(executor: CommandExecutor) -> str:
+    """Lit l'état du linger de l'utilisateur de la cible (lecture seule).
+
+    Ne provoque jamais d'échec de phase et n'exécute jamais
+    `enable-linger`. Le nom d'utilisateur lu sur la cible est validé
+    (`_USER_RE`) avant d'être passé à `loginctl`.
+
+    Args:
+        executor: Exécuteur de commandes ciblant l'hôte.
+
+    Returns:
+        Le message de rapport sur l'état du linger.
+    """
+    who = executor.run(["id", "-un"])
+    user = who.stdout.strip() if who.success else ""
+    if not _USER_RE.fullmatch(user):
+        return "Linger indéterminé (utilisateur introuvable)."
+    result = executor.run(["loginctl", "show-user", user, "-p", "Linger", "--value"])
+    state = result.stdout.strip() if result.success else ""
+    if state == "yes":
+        return f"Linger actif pour {user}."
+    if state == "no":
+        return (
+            f"Linger inactif pour {user} : le timer ne tournera pas "
+            f"hors session. À lancer : sudo loginctl enable-linger "
+            f"{user}"
+        )
+    return f"Linger indéterminé pour {user}."
+
+
 class TimerDeployer:
     """Installe un couple service+timer systemd sur la cible.
 
@@ -71,39 +101,8 @@ class TimerDeployer:
         if spec.scope == "user":
             if not self._deploy_user(spec, target, executor, logger):
                 return PhaseOutcome(success=False)
-            return PhaseOutcome(success=True, messages=(self._probe_linger(executor),))
+            return PhaseOutcome(success=True, messages=(probe_linger(executor),))
         return PhaseOutcome(self._deploy_system(spec, target, executor, logger))
-
-    def _probe_linger(self, executor: CommandExecutor) -> str:
-        """Lit l'état du linger de l'utilisateur de la cible (lecture seule).
-
-        Ne provoque jamais d'échec de phase et n'exécute jamais
-        `enable-linger`. Le nom d'utilisateur lu sur la cible est validé
-        (`_USER_RE`) avant d'être passé à `loginctl`.
-
-        Args:
-            executor: Exécuteur de commandes ciblant l'hôte.
-
-        Returns:
-            Le message de rapport sur l'état du linger.
-        """
-        who = executor.run(["id", "-un"])
-        user = who.stdout.strip() if who.success else ""
-        if not _USER_RE.fullmatch(user):
-            return "Linger indéterminé (utilisateur introuvable)."
-        result = executor.run(
-            ["loginctl", "show-user", user, "-p", "Linger", "--value"]
-        )
-        state = result.stdout.strip() if result.success else ""
-        if state == "yes":
-            return f"Linger actif pour {user}."
-        if state == "no":
-            return (
-                f"Linger inactif pour {user} : le timer ne tournera pas "
-                f"hors session. À lancer : sudo loginctl enable-linger "
-                f"{user}"
-            )
-        return f"Linger indéterminé pour {user}."
 
     def _deploy_system(
         self,
