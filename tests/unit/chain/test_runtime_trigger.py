@@ -36,6 +36,7 @@ def test_trigger_demarre_si_run_inactif() -> None:
         "--user",
         "start",
         "--no-block",
+        "--",
         RUN_UNIT,
     )
 

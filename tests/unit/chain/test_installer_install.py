@@ -81,6 +81,7 @@ def test_install_refuse_unite_etrangere_sans_marqueur(unit: str) -> None:
         "show",
         "-p",
         SHOW_UNIT,
+        "--",
         unit,
         stdout=unit_props(f"{ADMIN}/{unit}", "Unité d'un autre outil"),
     )
@@ -102,6 +103,7 @@ def test_install_accepte_unite_existante_avec_marqueur() -> None:
         "show",
         "-p",
         SHOW_UNIT,
+        "--",
         "sauvegarde-chain-run.service",
         stdout=unit_props(f"{ADMIN}/sauvegarde-chain-run.service", f"{MARKER} : run"),
     )
@@ -130,11 +132,11 @@ def test_install_refuse_runtime_etranger_sans_marqueur() -> None:
     [
         (
             "show_step_vide",
-            ("systemctl", "show", "-p", SHOW_STEP, "backup-verify.service"),
+            ("systemctl", "show", "-p", SHOW_STEP, "--", "backup-verify.service"),
         ),
         (
             "show_unite_vide",
-            ("systemctl", "show", "-p", SHOW_UNIT, "sauvegarde-chain.timer"),
+            ("systemctl", "show", "-p", SHOW_UNIT, "--", "sauvegarde-chain.timer"),
         ),
         ("uid_illisible", ("id", "-u")),
         ("existence_ambigue", ("test", "-e")),
@@ -240,7 +242,7 @@ def test_install_ecrit_runtime_unites_et_active_le_timer() -> None:
         ("install", "-m", "644", "-T", "/dev/stdin", RUNTIME),
         *(("install", "-m", "644", "-T", "/dev/stdin", f"{ADMIN}/{u}") for u in UNITS),
         ("systemctl", "daemon-reload"),
-        ("systemctl", "enable", "--now", "sauvegarde-chain.timer"),
+        ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer"),
     ]
     stdins = {c.argv[-1]: c.stdin for c in mutating(executor) if c.argv[0] == "install"}
     assert (stdins[RUNTIME] or "").startswith(f"# {MARKER}")
@@ -307,12 +309,14 @@ def test_install_timer_individuel_admin_supprime_paquet_desactive() -> None:
 
     assert outcome.success is True
     argvs = [c.argv for c in mutating(executor)]
-    assert argvs.count(("systemctl", "disable", "--now", "backup-verify.timer")) == 1
-    assert ("systemctl", "disable", "--now", "apply-pkg.timer") in argvs
+    assert (
+        argvs.count(("systemctl", "disable", "--now", "--", "backup-verify.timer")) == 1
+    )
+    assert ("systemctl", "disable", "--now", "--", "apply-pkg.timer") in argvs
     assert ("rm", "-f", "--", f"{ADMIN}/backup-verify.timer") in argvs
     assert not any(a[:1] == ("rm",) and pkg in a for a in argvs)
     assert any("apply-pkg.timer" in m and "paquet" in m for m in outcome.messages)
-    assert argvs[-1] == ("systemctl", "enable", "--now", "sauvegarde-chain.timer")
+    assert argvs[-1] == ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer")
     assert argvs.index(
         ("rm", "-f", "--", f"{ADMIN}/backup-verify.timer")
     ) < argvs.index(("systemctl", "daemon-reload"))
@@ -335,7 +339,7 @@ def test_install_timer_hors_repertoire_admin_n_est_jamais_supprime(
     outcome = installer.install()
 
     assert outcome.success is True
-    assert ("systemctl", "disable", "--now", "t.timer") in [
+    assert ("systemctl", "disable", "--now", "--", "t.timer") in [
         c.argv for c in mutating(executor)
     ]
     assert not [c for c in mutating(executor) if c.argv[0] == "rm"]
@@ -360,7 +364,9 @@ def test_install_echec_ferme_si_fragmentpath_du_timer_illisible() -> None:
     executor = make_target(
         chain, steps={"backup-verify.service": step_props(triggered_by="t.timer")}
     )
-    executor.on("systemctl", "show", "-p", "FragmentPath", "t.timer", stdout="?\n")
+    executor.on(
+        "systemctl", "show", "-p", "FragmentPath", "--", "t.timer", stdout="?\n"
+    )
     installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
 
     assert installer.install().success is False
@@ -396,7 +402,7 @@ def test_install_echec_d_une_commande_modifiante_arrete_la_phase(
     assert outcome.success is False
     assert verbe[-1] in outcome.messages[0] or verbe[0] in outcome.messages[0]
     # un échec arrête la suite : jamais d'activation après un échec
-    assert ("systemctl", "enable", "--now", "sauvegarde-chain.timer") not in [
+    assert ("systemctl", "enable", "--now", "--", "sauvegarde-chain.timer") not in [
         c.argv for c in mutating(executor)
     ] or verbe == ("systemctl", "enable")
 
@@ -446,6 +452,7 @@ def test_install_scope_user_ecrit_sous_xdg_avec_systemctl_user(
         "--user",
         "enable",
         "--now",
+        "--",
         "sauvegarde-chain.timer",
     )
 
@@ -498,7 +505,9 @@ def test_install_dry_run_n_ecrit_rien(capsys: pytest.CaptureFixture[str]) -> Non
     assert f"[DRY-RUN] Écriture dans {ADMIN}/sauvegarde-chain.timer" in out
     assert f"[DRY-RUN] Écriture dans {RUNTIME}" in out
     assert f"[DRY-RUN] Suppression de {ADMIN}/t.timer" in out
-    assert "[DRY-RUN] Commande : systemctl enable --now sauvegarde-chain.timer" in out
+    assert (
+        "[DRY-RUN] Commande : systemctl enable --now -- sauvegarde-chain.timer" in out
+    )
 
 
 def test_install_echec_ferme_si_lecture_du_runtime_impossible() -> None:

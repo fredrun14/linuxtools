@@ -25,7 +25,7 @@ from typing import Any
 SYSTEMCTL = "/usr/bin/systemctl"
 BUSCTL = "/usr/bin/busctl"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-UNIT_RE = re.compile(r"[A-Za-z0-9._-]+\.service")  # sans % $ \ @ espace
+UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.service")  # sans % $ \ @ espace
 
 _WORD_RE = re.compile(r"[a-z-]+")
 _NUMBER_RE = re.compile(r"[0-9]+")
@@ -79,7 +79,7 @@ def _show(
     ctx: Ctx, unit: str, prop: str, pattern: re.Pattern[str], *, user: bool
 ) -> str | None:
     """Lit une propriété d'unité ; None si la sortie n'a pas la forme attendue."""
-    result = ctx.run(_systemctl("show", "-p", prop, "--value", unit, user=user))
+    result = ctx.run(_systemctl("show", "-p", prop, "--value", "--", unit, user=user))
     value = result.stdout.strip()
     if result.returncode != 0 or not pattern.fullmatch(value):
         return None
@@ -109,7 +109,7 @@ def classify_step(
         return StepOutcome.FAILURE, _UNEXPECTED
     if kind != "oneshot" or remain == "yes":
         return StepOutcome.FAILURE, _NOT_CHAINABLE
-    started = ctx.run(_systemctl("start", unit, user=user))
+    started = ctx.run(_systemctl("start", "--", unit, user=user))
     result = _show(ctx, unit, "Result", _WORD_RE, user=user) or "unknown"
     if started.returncode != 0:
         return StepOutcome.FAILURE, result
@@ -241,7 +241,7 @@ def trigger(ctx: Ctx, name: str, notify: Callable[[str], None], *, user: bool) -
             _log(f"chain={name} déclenchement sauté : run en cours ({state})")
             notify("déclenchement sauté : chaîne encore en cours")
             return 0
-        started = ctx.run(_systemctl("start", "--no-block", run_unit, user=user))
+        started = ctx.run(_systemctl("start", "--no-block", "--", run_unit, user=user))
         if started.returncode != 0:
             _log(f"chain={name} démarrage du run refusé par systemctl")
             notify(f"chaîne {name} : démarrage du run refusé")

@@ -208,3 +208,13 @@ def test_run_chain_codes_de_sortie_0_1_2() -> None:
     assert _chain(ko, "stop", [("a.service", None)])[0] == 1
     assert interne == 2
     assert len(sent) == 1
+
+
+def test_classify_step_place_les_unites_apres_le_double_tiret() -> None:
+    """F01 : une unité ne peut jamais être lue comme une option de systemctl."""
+    systemd = FakeSystemd().add("etape.service")
+
+    classify_step(make_ctx(systemd), "etape.service", None, user=False)
+
+    assert systemd.calls
+    assert all(call[-2:] == ("--", "etape.service") for call in systemd.calls)

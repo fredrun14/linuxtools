@@ -256,6 +256,7 @@ def test_load_chain_refuse_toml_invalide_avec_le_fichier(tmp_path: Path) -> None
         "a;b.service",
         "a.timer",
         "../x.service",
+        "-Hx.service",
         "",
     ],
 )

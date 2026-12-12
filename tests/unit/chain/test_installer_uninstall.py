@@ -57,7 +57,7 @@ def test_uninstall_retire_unites_et_runtime() -> None:
 
     assert outcome.success is True
     assert [c.argv for c in mutating(executor)] == [
-        ("systemctl", "disable", "--now", "sauvegarde-chain.timer"),
+        ("systemctl", "disable", "--now", "--", "sauvegarde-chain.timer"),
         *(("rm", "-f", "--", path) for path in FILES),
         ("systemctl", "daemon-reload"),
     ]
@@ -141,4 +141,6 @@ def test_uninstall_dry_run_n_ecrit_rien(capsys: pytest.CaptureFixture[str]) -> N
     assert executor.calls  # les sondes ont bien été jouées
     for path in FILES:
         assert f"[DRY-RUN] Suppression de {path}" in out
-    assert "[DRY-RUN] Commande : systemctl disable --now sauvegarde-chain.timer" in out
+    assert (
+        "[DRY-RUN] Commande : systemctl disable --now -- sauvegarde-chain.timer" in out
+    )

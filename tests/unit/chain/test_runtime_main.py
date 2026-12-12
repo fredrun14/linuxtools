@@ -28,11 +28,13 @@ RUN = ["run", "sauvegarde", "--policy", "stop", "--desktop"]
         "a\nb.service",
         "a.timer",
         "../x.service",
+        "-Hx.service",
+        "--version.service",
     ],
 )
 def test_main_rejette_unite_avec_pourcent_ou_dollar(unit: str) -> None:
     with pytest.raises(SystemExit) as exc:
-        main([*RUN, "--step", unit], make_ctx())
+        main([*RUN, f"--step={unit}"], make_ctx())
 
     assert exc.value.code == 2
 

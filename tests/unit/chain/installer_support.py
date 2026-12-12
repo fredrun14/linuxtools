@@ -117,14 +117,15 @@ def make_target(
     executor.on("test", "-e", rc=1)
     for step in chain.steps:
         out = (steps or {}).get(step.unit, step_props())
-        executor.on(*sysctl, "show", "-p", SHOW_STEP, step.unit, stdout=out)
+        executor.on(*sysctl, "show", "-p", SHOW_STEP, "--", step.unit, stdout=out)
     for name in (f"{chain.name}-chain.timer", f"{chain.name}-chain.service"):
-        executor.on(*sysctl, "show", "-p", SHOW_UNIT, name, stdout=unit_props())
+        executor.on(*sysctl, "show", "-p", SHOW_UNIT, "--", name, stdout=unit_props())
     executor.on(
         *sysctl,
         "show",
         "-p",
         SHOW_UNIT,
+        "--",
         f"{chain.name}-chain-run.service",
         stdout=unit_props(),
     )
@@ -134,6 +135,7 @@ def make_target(
             "show",
             "-p",
             "FragmentPath",
+            "--",
             timer,
             stdout=f"FragmentPath={fragment}\n",
         )

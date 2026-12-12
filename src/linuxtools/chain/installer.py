@@ -138,7 +138,7 @@ class ChainInstaller:
     def _show(self, keys: tuple[str, ...], unit: str) -> dict[str, str]:
         """Lit des propriétés d'une unité par ``show -p`` (sonde)."""
         result = self._executor.probe(
-            self._systemctl("show", "-p", ",".join(keys), unit)
+            self._systemctl("show", "-p", ",".join(keys), "--", unit)
         )
         return _parse_show(result.stdout, keys, unit)
 
@@ -268,7 +268,7 @@ class ChainInstaller:
     def _timer_fragment(self, timer: str) -> str:
         """Lit le ``FragmentPath`` d'un timer individuel (sonde)."""
         result = self._executor.probe(
-            self._systemctl("show", "-p", "FragmentPath", timer)
+            self._systemctl("show", "-p", "FragmentPath", "--", timer)
         )
         return _parse_show(result.stdout, ("FragmentPath",), timer)["FragmentPath"]
 
@@ -298,7 +298,7 @@ class ChainInstaller:
         ]
         for timer, fragment in fragments.items():
             actions.append(
-                _Action("run", tuple(self._systemctl("disable", "--now", timer)))
+                _Action("run", tuple(self._systemctl("disable", "--now", "--", timer)))
             )
             if _under(unit_dir, fragment):
                 actions.append(
@@ -315,7 +315,7 @@ class ChainInstaller:
                 "run",
                 tuple(
                     self._systemctl(
-                        "enable", "--now", f"{self._chain.name}-chain.timer"
+                        "enable", "--now", "--", f"{self._chain.name}-chain.timer"
                     )
                 ),
             )
@@ -403,7 +403,9 @@ class ChainInstaller:
             actions.append(
                 _Action(
                     "run",
-                    tuple(self._systemctl("disable", "--now", f"{name}-chain.timer")),
+                    tuple(
+                        self._systemctl("disable", "--now", "--", f"{name}-chain.timer")
+                    ),
                 )
             )
         actions += [
