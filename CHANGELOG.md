@@ -8,10 +8,20 @@
   un timer, trois unités générées, runtime stdlib seule copié sur la cible (T1, T2) ;
   schéma TOML fermé, scope système ou utilisateur, notification Gotify ou bureau (T3).
 - feat(chain): `python -m linuxtools.chain install|uninstall <toml>`, local ou SSH,
-  `--dry-run` ; sondes en lecture seule, refus d'une étape non `oneshot` ou dont
-  `nothing_exit` n'est pas dans `SuccessExitStatus` (T4, T5, T6).
-- feat(chain): une étape qui rend `nothing_exit` saute la suite sans alerte ; une
-  seconde exécution simultanée de la chaîne est sautée et notifiée (T1, T2).
+  `--dry-run` ; sondes en lecture seule, refus d'une étape non `oneshot` (T4, T5, T6).
+- feat(chain): une seconde exécution simultanée de la chaîne est sautée et notifiée
+  (T1, T2).
+- feat(chain): « rien à faire » par `ExecCondition=` : le runtime lit la fin du job dans
+  le journal (0 = à faire, 1-254 = rien à faire sans alerte, 255 = échec, `Condition*=`
+  = succès ; attente bornée de 5 s, journal illisible = échec) (T19, F04, A-12, A-13).
+- feat(chain): clé TOML `nothing_to_do` (booléen strict) et argv `--step <unité>=nothing`
+  à la place de `nothing_exit`, jamais publié : aucune migration ; `nothing_exit` est
+  refusé comme clé inconnue (T20, F04, A-09).
+- feat(chain): l'installeur exige une ligne `ExecCondition=` sans `ignore_errors=yes`
+  sur une étape `nothing_to_do` (sonde en lecture seule, dry-run compris) ; plus de
+  lecture de `SuccessExitStatus` (T21, A-09).
+- test(chain): tests d'intégration sur un vrai gestionnaire systemd user (unités
+  jetables) : condition à 1, 255 et 0 (T22, A-12 à A-14).
 - feat(chain): message pour un déclencheur d'étape non-timer conservé (T14, F08) ;
   refus d'une étape nommée comme une unité de la chaîne (T15, F09) ; argv invalide du
   runtime notifié quand le canal est lisible (T13, F05).
