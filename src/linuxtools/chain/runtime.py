@@ -17,6 +17,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -24,16 +25,24 @@ from typing import Any
 
 SYSTEMCTL = "/usr/bin/systemctl"
 BUSCTL = "/usr/bin/busctl"
+JOURNALCTL = "/usr/bin/journalctl"
+# Identifiants de message de systemd (constants, vérifiés sur systemd 262).
+SKIPPED_MESSAGE_ID = "0e4284a0caca4bfc81c0bb6786972673"  # « Skipped due to … »
+JOB_DONE_MESSAGE_ID = "39f53479d3a045ac8e11786248231fbf"  # fin de job
+# Suffixe d'argv ``--step <unité>=nothing`` : l'unité porte son ExecCondition=.
+NOTHING_MARK = "nothing"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.service")  # sans % $ \ @ espace
 
 URL_RE = re.compile(r"https?://[A-Za-z0-9.:/_-]+")
 TOKEN_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")  # chemin absolu sûr
-MAX_EXIT_CODE = 255
 
 _WORD_RE = re.compile(r"[a-z-]+")
-_NUMBER_RE = re.compile(r"[0-9]+")
+# Curseur de journald : champs hexadécimaux, motif strict avant tout réemploi.
+_CURSOR_RE = re.compile(r"-- cursor: ((?:[a-z]=[0-9a-f]+;){5}[a-z]=[0-9a-f]+)")
+_JOURNAL_ATTEMPTS = 10
+_JOURNAL_DELAY_S = 0.5  # 10 essais, 9 pauses x 0,5 s = attente bornée de 4,5 s
 _GOTIFY_PRIORITY = 8  # identique à GotifyNotifier (Urgency.CRITICAL)
 _GOTIFY_TIMEOUT_S = 10
 _BUSY_STATES = frozenset({"active", "activating", "deactivating", "reloading"})
@@ -52,6 +61,11 @@ TEMPLATES = {
 }
 _NOT_CHAINABLE = "étape non chaînable"
 _UNEXPECTED = "sortie systemctl inattendue"
+_JOURNAL_UNREADABLE = "journal illisible"
+_OUTCOME_UNREADABLE = "issue illisible"
+# Champ d'invocation du gestionnaire et filtre de confiance, par scope : seuls
+# des champs posés par journald (_PID, _UID) ne sont pas forgeables par l'unité.
+_INVOCATION_FIELD = {False: "INVOCATION_ID", True: "USER_INVOCATION_ID"}
 
 
 class StepOutcome(enum.Enum):
@@ -70,6 +84,8 @@ class Ctx:
     environ: Mapping[str, str]
     hostname: str
     urlopen: Callable[..., object]
+    sleep: Callable[[float], None]
+    uid: int
 
 
 def _systemctl(*args: str, user: bool) -> list[str]:
@@ -88,40 +104,178 @@ def _show(
     return value
 
 
-def classify_step(
-    ctx: Ctx, unit: str, nothing_exit: int | None, *, user: bool
-) -> tuple[StepOutcome, str]:
-    """Démarre l'étape et rend son issue et un message court (Result, code).
+def _journalctl(ctx: Ctx, *args: str, user: bool) -> str | None:
+    """Lance ``journalctl`` ; None si le programme ou le journal est inutilisable."""
+    try:
+        result = ctx.run([JOURNALCTL, *(["--user"] if user else []), *args])
+    except OSError:
+        return None
+    return result.stdout if result.returncode == 0 else None
 
-    Toute sortie inattendue de ``systemctl`` donne un échec (échec fermé).
+
+def journal_cursor(ctx: Ctx, *, user: bool) -> str | None:
+    """Lit le curseur de fin du journal, pris avant de démarrer l'étape.
+
+    Args:
+        ctx: Dépendances du runtime.
+        user: Interroge le journal de l'utilisateur (``--user``).
+
+    Returns:
+        Le curseur (motif strict), ou None si le journal est illisible.
+    """
+    out = _journalctl(ctx, "-n", "0", "--show-cursor", user=user)
+    if out is None:
+        return None
+    for line in out.splitlines():
+        found = _CURSOR_RE.fullmatch(line)
+        if found:
+            return found.group(1)
+    return None
+
+
+def _read_entries(out: str, field: str) -> list[dict[str, object]] | None:
+    """Décode les lignes JSON du journal ; None si l'une est invalide.
+
+    Une valeur de ``field`` qui n'est pas une chaîne (tableau d'un champ
+    multi-valué, nombre) rend l'issue illisible : jamais d'exception.
+    """
+    entries: list[dict[str, object]] = []
+    for line in out.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(entry, dict):
+            return None
+        if not isinstance(entry.get(field, ""), str):
+            return None
+        entries.append(entry)
+    return entries
+
+
+def _skipped(entries: list[dict[str, object]], field: str) -> bool | None:
+    """Décide du saut dans les entrées ; None tant que la fin de job manque."""
+    skipped = {
+        e.get(field)
+        for e in entries
+        if e.get("MESSAGE_ID") == SKIPPED_MESSAGE_ID
+        and e.get("UNIT_RESULT") == "exec-condition"
+    }
+    for entry in entries:
+        if entry.get("MESSAGE_ID") == JOB_DONE_MESSAGE_ID:
+            invocation = entry.get(field)
+            return (
+                isinstance(invocation, str)
+                and invocation != ""
+                and invocation in skipped
+            )
+    return None
+
+
+def skipped_by_condition(
+    ctx: Ctx, unit: str, cursor: str, *, user: bool
+) -> bool | None:
+    """Dit si l'invocation qui vient de finir a été sautée par ``ExecCondition=``.
+
+    Lit le journal après ``cursor``, filtré sur des champs de confiance
+    (``_PID=1`` en système, ``_UID`` en user), jusqu'à la fin du job ; attente
+    bornée de 4,5 s (10 lectures, 9 pauses). La clé est l'invocation de la fin de job.
 
     Args:
         ctx: Dépendances du runtime.
         unit: Nom de l'unité de l'étape (motif ``UNIT_RE``).
-        nothing_exit: Code de sortie signifiant « rien à faire », ou None.
+        cursor: Curseur pris avant ``start`` (revalidé par motif).
+        user: Interroge le journal de l'utilisateur (``--user``).
+
+    Returns:
+        True si saut par condition d'exécution, False sinon (succès franc ou
+        ``Condition*=``), None si l'issue est illisible.
+    """
+    if not _CURSOR_RE.fullmatch(f"-- cursor: {cursor}"):
+        return None
+    field = _INVOCATION_FIELD[user]
+    trusted = (
+        [f"USER_UNIT={unit}", f"_UID={ctx.uid}"] if user else [f"UNIT={unit}", "_PID=1"]
+    )
+    for attempt in range(_JOURNAL_ATTEMPTS):
+        if attempt:
+            ctx.sleep(_JOURNAL_DELAY_S)
+        out = _journalctl(
+            ctx,
+            f"--after-cursor={cursor}",
+            "-o",
+            "json",
+            f"--output-fields=MESSAGE_ID,{field},UNIT_RESULT,JOB_RESULT",
+            *trusted,
+            user=user,
+        )
+        entries = None if out is None else _read_entries(out, field)
+        if entries is None:
+            return None
+        decided = _skipped(entries, field)
+        if decided is not None:
+            return decided
+    return None
+
+
+def _unchainable(ctx: Ctx, unit: str, *, user: bool) -> str | None:
+    """Message de refus si l'unité n'est pas un oneshot chaînable, sinon None."""
+    kind = _show(ctx, unit, "Type", _WORD_RE, user=user)
+    remain = _show(ctx, unit, "RemainAfterExit", _WORD_RE, user=user)
+    if kind is None or remain is None:
+        return _UNEXPECTED
+    if kind != "oneshot" or remain == "yes":
+        return _NOT_CHAINABLE
+    return None
+
+
+def _journal_outcome(
+    ctx: Ctx, unit: str, cursor: str, result: str, *, user: bool
+) -> tuple[StepOutcome, str]:
+    """Issue d'une étape marquée dont le ``start`` a réussi, lue dans le journal."""
+    skipped = skipped_by_condition(ctx, unit, cursor, user=user)
+    if skipped is None:
+        return StepOutcome.FAILURE, _OUTCOME_UNREADABLE
+    if skipped:
+        return StepOutcome.NOTHING, "rien à faire"
+    return StepOutcome.SUCCESS, result
+
+
+def classify_step(
+    ctx: Ctx,
+    unit: str,
+    nothing_to_do: bool,  # noqa: FBT001 (signature décidée par la conception)
+    *,
+    user: bool,
+) -> tuple[StepOutcome, str]:
+    """Démarre l'étape et rend son issue et un message court.
+
+    Toute sortie inattendue de ``systemctl`` ou du journal donne un échec
+    (échec fermé) : jamais un « rien à faire » silencieux.
+
+    Args:
+        ctx: Dépendances du runtime.
+        unit: Nom de l'unité de l'étape (motif ``UNIT_RE``).
+        nothing_to_do: L'unité porte un ``ExecCondition=`` (1-254 = rien à
+            faire) ; seule une étape marquée est lue dans le journal.
         user: Interroge le gestionnaire utilisateur (``--user``).
 
     Returns:
         L'issue de l'étape et un message court sans secret.
     """
-    kind = _show(ctx, unit, "Type", _WORD_RE, user=user)
-    remain = _show(ctx, unit, "RemainAfterExit", _WORD_RE, user=user)
-    before = _show(ctx, unit, "ExecMainExitTimestampMonotonic", _NUMBER_RE, user=user)
-    if kind is None or remain is None or before is None:
-        return StepOutcome.FAILURE, _UNEXPECTED
-    if kind != "oneshot" or remain == "yes":
-        return StepOutcome.FAILURE, _NOT_CHAINABLE
+    cursor = journal_cursor(ctx, user=user) if nothing_to_do else None
+    if nothing_to_do and cursor is None:
+        return StepOutcome.FAILURE, _JOURNAL_UNREADABLE
+    refusal = _unchainable(ctx, unit, user=user)
+    if refusal is not None:
+        return StepOutcome.FAILURE, refusal
     started = ctx.run(_systemctl("start", "--", unit, user=user))
     result = _show(ctx, unit, "Result", _WORD_RE, user=user) or "unknown"
     if started.returncode != 0:
         return StepOutcome.FAILURE, result
-    status = _show(ctx, unit, "ExecMainStatus", _NUMBER_RE, user=user)
-    after = _show(ctx, unit, "ExecMainExitTimestampMonotonic", _NUMBER_RE, user=user)
-    if status is None or after is None:
-        return StepOutcome.FAILURE, _UNEXPECTED
-    if after != before and nothing_exit is not None and int(status) == nothing_exit:
-        return StepOutcome.NOTHING, f"rien à faire (code {status})"
-    return StepOutcome.SUCCESS, result
+    if cursor is None:
+        return StepOutcome.SUCCESS, result
+    return _journal_outcome(ctx, unit, cursor, result, user=user)
 
 
 def default_run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -165,7 +319,7 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
     ctx: Ctx,
     name: str,
     policy: str,
-    steps: Sequence[tuple[str, int | None]],
+    steps: Sequence[tuple[str, bool]],
     notify: Callable[[str], None],
     *,
     user: bool,
@@ -176,7 +330,7 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
         ctx: Dépendances du runtime.
         name: Nom de la chaîne.
         policy: ``"stop"`` (arrêt au premier échec) ou ``"continue"``.
-        steps: Couples (unité, code « rien à faire » ou None), dans l'ordre.
+        steps: Couples (unité, marquée ``ExecCondition=``), dans l'ordre.
         notify: Envoie le texte de la notification d'échec (une fois au plus).
         user: Pilote le gestionnaire utilisateur (``--user``).
 
@@ -186,9 +340,9 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
     """
     failed: list[str] = []
     suite = "exécutée"
-    for index, (unit, nothing_exit) in enumerate(steps):
+    for index, (unit, nothing_to_do) in enumerate(steps):
         try:
-            outcome, message = classify_step(ctx, unit, nothing_exit, user=user)
+            outcome, message = classify_step(ctx, unit, nothing_to_do, user=user)
         except OSError:
             _log(f"chain={name} erreur interne : systemctl inutilisable")
             notify(_text(ctx, "internal", name, {}, user=user))
@@ -345,6 +499,8 @@ def default_ctx() -> Ctx:
         environ=os.environ,
         hostname=socket.gethostname(),
         urlopen=urllib.request.urlopen,
+        sleep=time.sleep,
+        uid=os.getuid(),
     )
 
 
@@ -360,18 +516,16 @@ def _pattern_type(pattern: re.Pattern[str], label: str) -> Callable[[str], str]:
     return check
 
 
-def _step_arg(value: str) -> tuple[str, int | None]:
-    """Analyse ``<unité>[=<code>]`` (unité au motif ``UNIT_RE``, code 1-255)."""
-    unit, separator, code = value.partition("=")
+def _step_arg(value: str) -> tuple[str, bool]:
+    """Analyse ``<unité>[=nothing]`` (unité au motif ``UNIT_RE``)."""
+    unit, separator, mark = value.partition("=")
     if not UNIT_RE.fullmatch(unit):
         msg = "unité invalide"
         raise argparse.ArgumentTypeError(msg)
-    if not separator:
-        return unit, None
-    if not (code.isascii() and code.isdigit() and 1 <= int(code) <= MAX_EXIT_CODE):
-        msg = "code de sortie invalide (entier de 1 à 255)"
+    if separator and mark != NOTHING_MARK:
+        msg = f"marque invalide ({NOTHING_MARK!r} attendu)"
         raise argparse.ArgumentTypeError(msg)
-    return unit, int(code)
+    return unit, bool(separator)
 
 
 def _build_parser() -> argparse.ArgumentParser:

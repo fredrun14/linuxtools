@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from linuxtools.chain.runtime import (
-    MAX_EXIT_CODE,
     NAME_RE,
+    NOTHING_MARK,
     SAFE_PATH_RE,
     TOKEN_ENV_RE,
     UNIT_RE,
@@ -33,7 +33,7 @@ _CHAIN_KEYS = frozenset({"name", "scope", "on_calendar", "policy", "notify", "st
 _CHAIN_OPTIONAL = frozenset({"persistent"})
 _NOTIFY_OPTIONAL = frozenset({"url", "token_env", "environment_file"})
 _STEP_KEYS = frozenset({"unit"})
-_STEP_OPTIONAL = frozenset({"nothing_exit"})
+_STEP_OPTIONAL = frozenset({"nothing_to_do"})
 # Clés de [notify] par canal (table fermée).
 _CHANNEL_KEYS = {
     "gotify": frozenset({"channel", "url", "token_env", "environment_file"}),
@@ -47,25 +47,25 @@ class ChainStep:
 
     Attributes:
         unit: Nom complet de l'unité ``.service`` de l'étape.
-        nothing_exit: Code de sortie signifiant « rien à faire » (1-255) ou None.
+        nothing_to_do: L'unité porte sa vérification en ``ExecCondition=``
+            (0 = à faire, 1-254 = rien à faire, 255 = échec).
 
     Raises:
-        ValueError: Si l'unité ou le code est invalide.
+        ValueError: Si l'unité est invalide ou ``nothing_to_do`` n'est pas un
+            booléen.
     """
 
     unit: str
-    nothing_exit: int | None = None
+    nothing_to_do: bool = False
 
     def __post_init__(self) -> None:
-        """Valide l'unité (motif strict) et le code de sortie."""
+        """Valide l'unité (motif strict) et le booléen ``nothing_to_do``."""
         if not UNIT_RE.fullmatch(self.unit):
             msg = f"unit : nom d'unité invalide {self.unit!r}"
             raise ValueError(msg)
-        code = self.nothing_exit
-        if code is not None and (
-            type(code) is not int or not 1 <= code <= MAX_EXIT_CODE
-        ):
-            msg = f"nothing_exit : entier de 1 à {MAX_EXIT_CODE} attendu"
+        flag: object = self.nothing_to_do  # contrôle à l'exécution (appel à la main)
+        if type(flag) is not bool:
+            msg = "nothing_to_do : booléen attendu"
             raise ValueError(msg)
 
 
@@ -192,9 +192,7 @@ class Chain:
             for step in self.steps
             for arg in (
                 "--step",
-                step.unit
-                if step.nothing_exit is None
-                else f"{step.unit}={step.nothing_exit}",
+                step.unit if not step.nothing_to_do else f"{step.unit}={NOTHING_MARK}",
             )
         ]
         trigger_name = f"{self.name}-chain.service"
@@ -299,8 +297,12 @@ def _load_step(raw: object) -> ChainStep:
     """Construit une étape depuis une table ``[[step]]``."""
     table = _table(raw, "step")
     _check_keys(table, "[[step]]", _STEP_KEYS, _STEP_OPTIONAL)
-    code = _get(table, "nothing_exit", int) if "nothing_exit" in table else None
-    return ChainStep(unit=_get(table, "unit", str), nothing_exit=code)
+    return ChainStep(
+        unit=_get(table, "unit", str),
+        nothing_to_do=_get(table, "nothing_to_do", bool)
+        if "nothing_to_do" in table
+        else False,
+    )
 
 
 def load_chain(path: Path) -> Chain:

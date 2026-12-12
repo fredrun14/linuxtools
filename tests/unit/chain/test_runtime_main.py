@@ -48,6 +48,7 @@ def test_main_rejette_unite_avec_pourcent_ou_dollar(unit: str) -> None:
         ["run", "n", "--policy", "stop", "--desktop", "--step", "a.service=0"],
         ["run", "n", "--policy", "stop", "--desktop", "--step", "a.service=256"],
         ["run", "n", "--policy", "stop", "--desktop", "--step", "a.service=x"],
+        ["run", "n", "--policy", "stop", "--desktop", "--step", "a.service=75"],
         ["run", "n", "--policy", "stop"],
         ["run", "n", "--policy", "stop", "--desktop", "--gotify", "http://h"],
         ["run", "n", "--policy", "stop", "--gotify", "http://h"],
@@ -77,7 +78,7 @@ def test_main_run_enchaine_et_notifie_par_le_bureau() -> None:
         return systemd(argv)
 
     code = main(
-        [*RUN, "--step", "a.service=75", "--user"], replace(make_ctx(), run=run)
+        [*RUN, "--step", "a.service=nothing", "--user"], replace(make_ctx(), run=run)
     )
 
     assert code == 1

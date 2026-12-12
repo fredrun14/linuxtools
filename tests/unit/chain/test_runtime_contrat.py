@@ -110,7 +110,7 @@ def test_runtime_binaires_en_chemins_absolus(tree: ast.Module) -> None:
     """Tout argv lancé par ``ctx.run`` a pour tête un chemin absolu."""
     constants = _constants(tree)
     functions = _functions(tree)
-    for nom in ("SYSTEMCTL", "BUSCTL"):
+    for nom in ("SYSTEMCTL", "BUSCTL", "JOURNALCTL"):
         assert constants.get(nom, "").startswith("/"), nom
 
     appels = [

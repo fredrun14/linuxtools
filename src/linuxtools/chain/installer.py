@@ -31,14 +31,12 @@ _SHOW_STEP = (
     "LoadState",
     "Type",
     "RemainAfterExit",
-    "SuccessExitStatus",
     "TriggeredBy",
 )
 _SHOW_UNIT = ("FragmentPath", "Description")
 _SYSTEM_UNIT_DIR = "/etc/systemd/system"
 _SYSTEM_RUNTIME_DIR = "/usr/local/libexec/linuxtools-chain"
 _TIMER_RE = re.compile(r"[A-Za-z0-9._-]+\.timer")
-_EXIT_CODE_RE = re.compile(r"\d{1,3}")
 _UID_RE = re.compile(r"\d{1,10}")
 _FILE_MODE = 0o644
 # « Fichier de la chaîne » : définition unique, ancrée. Une unité porte le
@@ -215,7 +213,7 @@ class ChainInstaller:
 
     @staticmethod
     def _check_step(step: ChainStep, props: dict[str, str]) -> None:
-        """Refuse une étape non chaînable (chargement, type, codes de sortie).
+        """Refuse une étape non chaînable (chargement, type, RemainAfterExit).
 
         Raises:
             _Refusal: Si l'unité d'étape ne convient pas à la chaîne.
@@ -229,18 +227,45 @@ class ChainInstaller:
         if props["RemainAfterExit"] != "no":
             msg = f"{step.unit} : RemainAfterExit=yes non chaînable"
             raise _Refusal(msg)
-        if step.nothing_exit is not None:
-            codes = {
-                int(token)
-                for token in props["SuccessExitStatus"].split()
-                if _EXIT_CODE_RE.fullmatch(token)
-            }
-            if step.nothing_exit not in codes:
-                msg = (
-                    f"{step.unit} : nothing_exit={step.nothing_exit} absent de "
-                    "SuccessExitStatus (à déclarer dans l'unité d'étape)"
-                )
-                raise _Refusal(msg)
+
+    def _check_condition(self, step: ChainStep) -> None:
+        """Refuse une étape ``nothing_to_do`` sans ``ExecCondition=`` utilisable.
+
+        La propriété est lue hors de ``_parse_show`` : ``systemctl show -p
+        ExecCondition`` omet la ligne quand elle est vide. Une ligne portant
+        ``ignore_errors=yes`` (préfixe ``-``) ignore les codes de sortie : aucun
+        saut n'y est possible. Lecture seule, jamais d'écriture sur l'étape.
+
+        Args:
+            step: Étape marquée ``nothing_to_do``.
+
+        Raises:
+            _Refusal: Si la sonde échoue, ou si la condition manque ou ignore
+                ses erreurs.
+        """
+        result = self._executor.probe(
+            self._systemctl("show", "-p", "ExecCondition", "--", step.unit)
+        )
+        if not result.success:
+            msg = f"{step.unit} : sortie de sonde inattendue (systemctl show en échec)"
+            raise _Refusal(msg)
+        lines = [
+            line
+            for line in result.stdout.splitlines()
+            if line.startswith("ExecCondition={")
+        ]
+        if not lines:
+            msg = (
+                f"{step.unit} : ExecCondition absent : "
+                "à porter par l'unité de vérification"
+            )
+            raise _Refusal(msg)
+        if any("ignore_errors=yes" in line for line in lines):
+            msg = (
+                f"{step.unit} : ExecCondition avec préfixe '-' "
+                "(ignore_errors=yes) : aucun saut possible"
+            )
+            raise _Refusal(msg)
 
     def _probe_steps(self, messages: list[str]) -> dict[str, None]:
         """Contrôle les étapes ; rend leurs timers individuels (ordre, sans doublon).
@@ -254,6 +279,8 @@ class ChainInstaller:
         for step in self._chain.steps:
             props = self._show(_SHOW_STEP, step.unit)
             self._check_step(step, props)
+            if step.nothing_to_do:
+                self._check_condition(step)
             for token in props["TriggeredBy"].split():
                 if token.endswith(".timer") and not _TIMER_RE.fullmatch(token):
                     msg = f"{step.unit} : nom de timer inattendu {token!r}"

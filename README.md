@@ -3585,7 +3585,7 @@ environment_file = "/etc/nas-diy-tools/env"
 
 [[step]]
 unit = "stacks-check.service"
-nothing_exit = 3                # facultatif : code « rien à faire », déjà en SuccessExitStatus
+nothing_to_do = true            # facultatif : l'unité porte un ExecCondition= (voir ci-dessous)
 
 [[step]]
 unit = "stacks-apply.service"
@@ -3599,13 +3599,29 @@ python -m linuxtools.chain uninstall maj-stacks.toml                  # retire l
 
 | Élément | Comportement |
 |---|---|
-| Étape « rien à faire » | `nothing_exit` : l'étape rend ce code, la suite est sautée sans alerte |
+| Étape « rien à faire » | `nothing_to_do = true` : l'unité porte sa vérification en `ExecCondition=` ; la suite est sautée sans alerte (voir la convention ci-dessous) |
 | Échec d'étape | `policy = "continue"` poursuit, `"stop"` saute la suite ; une notification en fin de run |
 | Double exécution | le déclencheur saute et notifie si la chaîne tourne encore |
 | Jeton Gotify | lu par son nom dans l'environnement (`environment_file`), jamais dans le TOML, l'argv ni les unités |
-| Installation | refusée si une étape n'est pas `oneshot`, ou si `nothing_exit` n'est pas dans `SuccessExitStatus` ; SSH × scope user refusé |
+| Installation | refusée si une étape n'est pas `oneshot`, ou si une étape `nothing_to_do` n'a pas de ligne `ExecCondition=` (ou la porte avec `-`, `ignore_errors=yes`) ; SSH × scope user refusé |
 | Timers individuels | désactivés ; supprimés seulement sous le dossier admin, non restaurés à la désinstallation |
 | API | `Chain`, `ChainStep`, `GotifyChannel`, `DesktopChannel`, `load_chain`, `ChainInstaller` |
+
+**Convention `ExecCondition=`** (étape marquée `nothing_to_do = true`) : le code de sortie
+de la condition décide. `0` : il y a quelque chose à faire, l'étape s'exécute ;
+`1` à `254` : rien à faire, l'étape est sautée par systemd et la chaîne s'arrête sans
+alerte (code 0) ; `255` : échec de la vérification, étape en échec et notification. Un saut
+par `Condition*=` compte comme un succès. Le runtime lit la fin du job dans le journal
+(filtre sur des champs de confiance : `_PID=1` en scope système, `_UID` en scope user) ;
+journal illisible ou délai de 4,5 s (10 lectures) dépassé : échec notifié, jamais un « rien à faire »
+silencieux. Une étape non marquée n'est pas lue dans le journal : si son `ExecCondition=`
+saute malgré tout, l'étape compte comme un succès et la suite est lancée. `nothing_exit` n'existe
+plus : la clé est refusée comme toute clé inconnue.
+
+```bash
+python -m linuxtools.chain --help          # install | uninstall
+python -m linuxtools.chain install --help  # toml, --host, --user, --ssh-option, --dry-run
+```
 
 ---
 
