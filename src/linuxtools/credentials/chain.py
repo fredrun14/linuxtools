@@ -18,6 +18,9 @@ from linuxtools.credentials.providers.env import (
 from linuxtools.credentials.providers.keyring import (
     KeyringCredentialProvider,
 )
+from linuxtools.credentials.providers.systemd_creds import (
+    SystemdCredentialProvider,
+)
 from linuxtools.logging.base import Logger
 
 
@@ -157,7 +160,7 @@ class CredentialChain(CredentialProvider):
         dotenv_path: str | Path | None = None,
         logger: Logger | None = None,
     ) -> "CredentialChain":
-        """Cree la chaine standard env -> dotenv -> keyring.
+        """Cree la chaine standard systemd-creds -> env -> dotenv -> keyring.
 
         Args:
             dotenv_path: Chemin optionnel vers un fichier .env.
@@ -169,6 +172,7 @@ class CredentialChain(CredentialProvider):
             standards dans l'ordre de priorite.
         """
         providers: list[CredentialProvider] = [
+            SystemdCredentialProvider(logger=logger),
             EnvCredentialProvider(logger=logger),
         ]
         if dotenv_path is not None:

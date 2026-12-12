@@ -9,9 +9,13 @@ from linuxtools.credentials.providers.env import (
 from linuxtools.credentials.providers.keyring import (
     KeyringCredentialProvider,
 )
+from linuxtools.credentials.providers.systemd_creds import (
+    SystemdCredentialProvider,
+)
 
 __all__ = [
     "DotEnvCredentialProvider",
     "EnvCredentialProvider",
     "KeyringCredentialProvider",
+    "SystemdCredentialProvider",
 ]

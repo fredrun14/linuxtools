@@ -153,7 +153,7 @@ class CredentialManager:
     ) -> "CredentialManager":
         """Cree un manager avec la chaine standard et le keyring store.
 
-        Chaine : env -> dotenv (si dotenv_path fourni) -> keyring
+        Chaine : systemd-creds -> env -> dotenv (si dotenv_path fourni) -> keyring
         Store  : KeyringCredentialProvider
 
         Args:
