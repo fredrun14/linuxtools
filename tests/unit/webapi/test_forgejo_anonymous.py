@@ -6,7 +6,7 @@ import pytest
 import requests
 
 from linuxtools.webapi.apps.forgejo import ForgejoClient
-from linuxtools.webapi.core.exceptions import ApiError
+from linuxtools.webapi.core.exceptions import ApiError, NotFoundError
 from tests.unit.webapi.helpers import ResponseFactory
 
 
@@ -71,3 +71,88 @@ def test_anonymous_rend_une_instance_de_forgejo_client() -> None:
     client = ForgejoClient.anonymous("https://git.test")
 
     assert isinstance(client, ForgejoClient)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, None, "texte", [1], [{}], [{"name": 3}]],
+    ids=["dict", "none", "chaine", "entier", "sans_name", "name_non_str"],
+)
+def test_get_latest_tag_forme_inattendue_leve_apierror(
+    make_response: ResponseFactory,
+    payload: object,
+) -> None:
+    """Une réponse mal formée lève ApiError, sans donnée brute dans le message."""
+    session = Mock()
+    session.request.return_value = make_response(200, payload)
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    with pytest.raises(ApiError) as info:
+        client.get_latest_tag("fred", "homelab")
+
+    assert str(info.value) == "Réponse inattendue de Forgejo (tags)"
+
+
+def test_get_latest_tag_interroge_tags_avec_limit_1(
+    make_response: ResponseFactory,
+) -> None:
+    """get_latest_tag appelle /tags avec limit=1."""
+    session = Mock()
+    session.request.return_value = make_response(200, [{"name": "v0.3.0"}])
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    client.get_latest_tag("fred", "homelab")
+
+    args, kwargs = session.request.call_args
+    assert args == ("GET", "https://git.test/api/v1/repos/fred/homelab/tags")
+    assert kwargs["params"] == {"limit": 1}
+
+
+def test_get_latest_tag_rend_le_nom_du_dernier_tag(
+    make_response: ResponseFactory,
+) -> None:
+    """get_latest_tag rend le nom du premier tag de la liste."""
+    session = Mock()
+    session.request.return_value = make_response(
+        200, [{"name": "v0.3.0", "id": "a"}, {"name": "v0.2.0"}]
+    )
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    assert client.get_latest_tag("fred", "homelab") == "v0.3.0"
+
+
+def test_get_latest_tag_liste_vide_donne_none(
+    make_response: ResponseFactory,
+) -> None:
+    """Un dépôt sans tag donne None."""
+    session = Mock()
+    session.request.return_value = make_response(200, [])
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    assert client.get_latest_tag("fred", "homelab") is None
+
+
+def test_get_latest_tag_404_leve_notfounderror(
+    make_response: ResponseFactory,
+) -> None:
+    """Un dépôt introuvable propage NotFoundError."""
+    session = Mock()
+    session.request.return_value = make_response(404)
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    with pytest.raises(NotFoundError):
+        client.get_latest_tag("fred", "absent")
+
+
+def test_get_latest_release_repli_sur_tag_inchange(
+    make_response: ResponseFactory,
+) -> None:
+    """Sans release (404), get_latest_release retombe sur le dernier tag."""
+    session = Mock()
+    session.request.side_effect = [
+        make_response(404),
+        make_response(200, [{"name": "v0.3.0"}]),
+    ]
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    assert client.get_latest_release("fred", "homelab") == {"tag_name": "v0.3.0"}

@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from linuxtools.credentials import CredentialManager
 from linuxtools.webapi.core.auth import AuthStrategy, TokenAuth
 from linuxtools.webapi.core.client import BaseApiClient
-from linuxtools.webapi.core.exceptions import NotFoundError
+from linuxtools.webapi.core.exceptions import ApiError, NotFoundError
 from linuxtools.webapi.core.pagination import iter_list_pages
 
 if TYPE_CHECKING:
     import requests
+
+_TAGS_FORME_INATTENDUE = "Réponse inattendue de Forgejo (tags)"
 
 
 class _AnonymousAuth(AuthStrategy):
@@ -185,6 +187,34 @@ class ForgejoClient(BaseApiClient):
             return {"tag_name": tag_name}
         return cast("dict[str, Any]", release)
 
+    def get_latest_tag(self, owner: str, repo: str) -> str | None:
+        """Retourne le nom du tag le plus récemment créé, ou None.
+
+        Le tri (le plus récent en premier) est celui de l'API Forgejo. Le
+        format de version n'est pas validé ici.
+
+        Args:
+            owner: Propriétaire du dépôt.
+            repo: Nom du dépôt.
+
+        Returns:
+            Le nom du tag (ex. "v1.2.3"), ou None si le dépôt n'a aucun tag.
+
+        Raises:
+            NotFoundError: Si le dépôt est introuvable (404).
+            ApiError: Si la réponse n'a pas la forme attendue.
+        """
+        tags = self.get(f"/api/v1/repos/{owner}/{repo}/tags", params={"limit": 1})
+        # Message constant : aucune donnée de la réponse ne doit fuir.
+        if not isinstance(tags, list):
+            raise ApiError(_TAGS_FORME_INATTENDUE)
+        if not tags:
+            return None
+        first = tags[0]
+        if not isinstance(first, dict) or not isinstance(first.get("name"), str):
+            raise ApiError(_TAGS_FORME_INATTENDUE)
+        return cast("str", first["name"])
+
     def _latest_tag_name(self, owner: str, repo: str) -> str | None:
         """Retourne le nom du tag le plus récemment créé, ou None.
 
@@ -194,19 +224,13 @@ class ForgejoClient(BaseApiClient):
 
         Returns:
             Le nom du tag (ex. "v1.2.3"), ou None si le dépôt n'a
-            aucun tag. Le tri (le plus récent en premier) est celui
-            de l'API Forgejo elle-même, pas recalculé ici.
+            aucun tag ou est introuvable. Le tri (le plus récent en
+            premier) est celui de l'API Forgejo elle-même.
         """
         try:
-            tags = self.get(
-                f"/api/v1/repos/{owner}/{repo}/tags",
-                params={"limit": 1},
-            )
+            return self.get_latest_tag(owner, repo)
         except NotFoundError:
             return None
-        if not tags:
-            return None
-        return cast("str", tags[0]["name"])
 
     def iter_repos(self) -> Iterator[dict[str, Any]]:
         """Itère sur les dépôts de l'utilisateur courant."""
