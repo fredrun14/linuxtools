@@ -8,6 +8,7 @@ que linuxtools.deploy.check_target_version).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
@@ -17,7 +18,14 @@ from linuxtools.webapi.core.exceptions import ApiError
 
 if TYPE_CHECKING:
     from linuxtools.logging.base import Logger
+    from linuxtools.notification.base import Notifier
     from linuxtools.webapi.apps.forgejo import ForgejoClient
+
+# Nom de distribution (PEP 508) : validé avant tout usage dans une sortie.
+_PACKAGE_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+# Tag accepté : chiffres ASCII uniquement (`[0-9]` et `fullmatch`, pas `\d`
+# ni `^...$`, pour exclure les chiffres Unicode et le `\n` final).
+_TAG_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){2}")
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,126 @@ def check_for_update(
         current_version=current_version,
         latest_version=latest_version,
         update_available=comparison,
+        checked=True,
+        detail=detail,
+    )
+
+
+def check_and_notify_update(  # noqa: PLR0913 — API publique, tous les paramètres nommés
+    package: str,
+    owner: str,
+    repo: str,
+    *,
+    client: ForgejoClient,
+    notifier: Notifier,  # noqa: ARG001 — utilisé dès T4 (notification)
+    logger: Logger,  # noqa: ARG001 — utilisé dès T4 (journal)
+) -> UpdateCheckResult:
+    """Vérifie la version, journalise et notifie, sans jamais lever.
+
+    Compare la version installée de `package` au dernier **tag** de
+    `owner/repo` (lecture anonyme possible : `ForgejoClient.anonymous`).
+    Trois issues, portées par `UpdateCheckResult` : nouvelle version
+    (`checked` et `update_available`), déjà à jour (`checked`), vérification
+    impossible (`not checked`). Une ligne de journal et une notification
+    par appel. La durée est celle du client et du notifier injectés.
+
+    Args:
+        package: Nom de distribution installé (PEP 508).
+        owner: Propriétaire du dépôt Forgejo.
+        repo: Nom du dépôt Forgejo.
+        client: Client Forgejo (anonyme ou non).
+        notifier: Canal de notification (ex. `DesktopNotifier`).
+        logger: Logger linuxtools.
+
+    Returns:
+        Le résultat, toujours renseigné.
+
+    Raises:
+        ValueError: Si `package` n'est pas un nom de distribution valide
+            (erreur de programmation, jamais une donnée externe).
+    """
+    if _PACKAGE_RE.fullmatch(package) is None:
+        raise ValueError("nom de paquet invalide")
+    return _resolve(package, owner, repo, client)
+
+
+def _impossible(
+    package: str, current: str, latest: str | None, detail: str
+) -> UpdateCheckResult:
+    """Construit le résultat « vérification impossible »."""
+    return UpdateCheckResult(
+        package=package,
+        current_version=current,
+        latest_version=latest,
+        update_available=False,
+        checked=False,
+        detail=detail,
+    )
+
+
+def _read_tag(client: ForgejoClient, owner: str, repo: str) -> tuple[str | None, str]:
+    """Lit le dernier tag sans jamais lever.
+
+    Args:
+        client: Client Forgejo.
+        owner: Propriétaire du dépôt Forgejo.
+        repo: Nom du dépôt Forgejo.
+
+    Returns:
+        Le couple (tag, cause) ; `cause` est un texte fixe, utile seulement
+        quand le tag est None (jamais de message d'exception ni de donnée
+        brute).
+    """
+    try:
+        return client.get_latest_tag(owner, repo), "aucun tag publié"
+    except ApiError as exc:
+        if exc.status_code is None:
+            return None, "Forgejo injoignable"
+        return None, f"Forgejo injoignable (HTTP {exc.status_code})"
+    except Exception as exc:  # noqa: BLE001 — frontière : ne jamais lever
+        return None, f"erreur inattendue ({type(exc).__name__})"
+
+
+def _resolve(
+    package: str, owner: str, repo: str, client: ForgejoClient
+) -> UpdateCheckResult:
+    """Classe la situation de version (ne lève jamais).
+
+    Args:
+        package: Nom de distribution validé.
+        owner: Propriétaire du dépôt Forgejo.
+        repo: Nom du dépôt Forgejo.
+        client: Client Forgejo.
+
+    Returns:
+        Le résultat ; `detail` est toujours un texte fixe, sans donnée
+        brute de la réponse ni message d'exception.
+    """
+    try:
+        current = version(package)
+    except PackageNotFoundError:
+        return _impossible(package, "0.0.0+unknown", None, "paquet non installé")
+
+    tag, cause = _read_tag(client, owner, repo)
+    if tag is None:
+        return _impossible(package, current, None, cause)
+    if _TAG_RE.fullmatch(tag) is None:
+        return _impossible(package, current, None, "version distante non reconnue")
+
+    newer = is_newer(tag, current)
+    if newer is None:
+        return _impossible(package, current, tag, "version installée non reconnue")
+
+    detail = (
+        f"{package} {current} -> {tag} disponible"
+        if newer
+        else f"{package} {current} déjà à jour"
+    )
+    return UpdateCheckResult(
+        package=package,
+        current_version=current,
+        latest_version=tag,
+        update_available=newer,
         checked=True,
         detail=detail,
     )
