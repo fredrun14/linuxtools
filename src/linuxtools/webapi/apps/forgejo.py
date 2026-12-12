@@ -3,13 +3,28 @@
 from collections.abc import Iterator
 from logging import Logger
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 from linuxtools.credentials import CredentialManager
-from linuxtools.webapi.core.auth import TokenAuth
+from linuxtools.webapi.core.auth import AuthStrategy, TokenAuth
 from linuxtools.webapi.core.client import BaseApiClient
 from linuxtools.webapi.core.exceptions import NotFoundError
 from linuxtools.webapi.core.pagination import iter_list_pages
+
+if TYPE_CHECKING:
+    import requests
+
+
+class _AnonymousAuth(AuthStrategy):
+    """Stratégie sans authentification : aucun en-tête n'est envoyé."""
+
+    def headers(self) -> dict[str, str]:
+        """Retourne un dictionnaire vide (lecture anonyme).
+
+        Returns:
+            Un dictionnaire d'en-têtes vide.
+        """
+        return {}
 
 
 class ForgejoClient(BaseApiClient):
@@ -67,6 +82,53 @@ class ForgejoClient(BaseApiClient):
         token = manager.require("FORGEJO_TOKEN")
         url = base_url or manager.require("FORGEJO_URL")
         return cls(url, token, logger=logger)
+
+    @classmethod
+    def anonymous(
+        cls,
+        base_url: str,
+        *,
+        session: "requests.Session | None" = None,
+        timeout: float = 10.0,
+        max_retries: int = 1,
+        logger: Logger | None = None,
+    ) -> Self:
+        """Construit un client sans jeton, pour la lecture publique.
+
+        Les endpoints qui exigent des droits (``get_user``, ``iter_repos``...)
+        répondent 401 et lèvent `AuthError`, comme avec un jeton à portée
+        réduite. Les défauts conviennent à une lecture ponctuelle bornée :
+        10 s par requête, une seule tentative.
+
+        ``ForgejoClient.__init__`` (qui exige un jeton) est volontairement
+        contourné : seul `BaseApiClient.__init__` est appelé. Une sous-classe
+        qui étend ``__init__`` devra surcharger `anonymous`.
+
+        Args:
+            base_url: URL racine de l'instance Forgejo (constante de l'appelant).
+            session: Session requests injectable (tests).
+            timeout: Délai maximal par requête, en secondes.
+            max_retries: Nombre de tentatives (1 : aucune relance).
+            logger: Logger optionnel.
+
+        Returns:
+            Un `ForgejoClient` sans en-tête `Authorization`.
+
+        Raises:
+            ValueError: Si `base_url` est vide (levée par `BaseApiClient`).
+        """
+        client = cls.__new__(cls)
+        # Contournement voulu de ForgejoClient.__init__ : il exige un jeton.
+        BaseApiClient.__init__(
+            client,
+            base_url,
+            _AnonymousAuth(),
+            session=session,
+            timeout=timeout,
+            max_retries=max_retries,
+            logger=logger,
+        )
+        return client
 
     def _iter_list(self, path: str) -> Iterator[dict[str, Any]]:
         """Itère sur un endpoint paginé renvoyant un tableau JSON nu.

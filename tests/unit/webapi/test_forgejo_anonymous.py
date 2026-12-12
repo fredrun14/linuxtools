@@ -1,0 +1,73 @@
+"""Tests de la lecture anonyme de ForgejoClient (`anonymous`, `get_latest_tag`)."""
+
+from unittest.mock import Mock, patch
+
+import pytest
+import requests
+
+from linuxtools.webapi.apps.forgejo import ForgejoClient
+from linuxtools.webapi.core.exceptions import ApiError
+from tests.unit.webapi.helpers import ResponseFactory
+
+
+def test_anonymous_n_envoie_aucun_en_tete_authorization(
+    make_response: ResponseFactory,
+) -> None:
+    """Le client anonyme n'envoie aucun en-tête Authorization."""
+    session = Mock()
+    session.request.return_value = make_response(200, {"version": "14.0.5"})
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    client.get_version()
+
+    _, kwargs = session.request.call_args
+    assert "Authorization" not in kwargs["headers"]
+    assert kwargs["headers"] == {}
+
+
+def test_anonymous_transmet_timeout_10_a_la_session(
+    make_response: ResponseFactory,
+) -> None:
+    """Le délai par défaut de 10 s est transmis à la session."""
+    session = Mock()
+    session.request.return_value = make_response(200, {"version": "14.0.5"})
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    client.get_version()
+
+    _, kwargs = session.request.call_args
+    assert kwargs["timeout"] == 10.0
+
+
+def test_anonymous_une_seule_requete_sur_erreur_reseau() -> None:
+    """Une erreur réseau n'est pas relancée : un seul appel à la session."""
+    session = Mock()
+    session.request.side_effect = requests.ConnectionError("boom")
+    client = ForgejoClient.anonymous("https://git.test", session=session)
+
+    with (
+        patch("linuxtools.webapi.core.client.time.sleep"),
+        pytest.raises(ApiError),
+    ):
+        client.get_version()
+
+    assert session.request.call_count == 1
+
+
+def test_anonymous_url_vide_leve_valueerror() -> None:
+    """Une URL vide est refusée, comme pour BaseApiClient."""
+    with pytest.raises(ValueError, match="base_url"):
+        ForgejoClient.anonymous("  ")
+
+
+def test_forgejo_client_jeton_vide_leve_toujours_valueerror() -> None:
+    """Le constructeur authentifié est inchangé : un jeton vide est refusé."""
+    with pytest.raises(ValueError, match="token"):
+        ForgejoClient("https://git.test", "")
+
+
+def test_anonymous_rend_une_instance_de_forgejo_client() -> None:
+    """Le client anonyme est un vrai ForgejoClient (substituabilité)."""
+    client = ForgejoClient.anonymous("https://git.test")
+
+    assert isinstance(client, ForgejoClient)
