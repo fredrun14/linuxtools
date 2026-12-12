@@ -727,6 +727,26 @@ def test_install_dry_run_n_ecrit_rien(capsys: pytest.CaptureFixture[str]) -> Non
     )
 
 
+def test_install_dry_run_montre_notify_success_sans_ecrire(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    chain = make_chain(notify_success=True)
+    executor = make_target(chain)
+    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
+
+    outcome = installer.install(dry_run=True)
+
+    out = capsys.readouterr().out
+    run_unit = next(
+        bloc
+        for bloc in out.split("[DRY-RUN]")
+        if "sauvegarde-chain-run.service" in bloc
+    )
+    assert outcome.success is True
+    assert mutating(executor) == []
+    assert "--notify-success" in run_unit
+
+
 def test_install_echec_ferme_si_lecture_du_runtime_impossible() -> None:
     chain = make_chain()
     executor = make_target(chain)

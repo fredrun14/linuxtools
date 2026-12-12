@@ -43,7 +43,6 @@ _WORD_RE = re.compile(r"[a-z-]+")
 _CURSOR_RE = re.compile(r"-- cursor: ((?:[a-z]=[0-9a-f]+;){5}[a-z]=[0-9a-f]+)")
 _JOURNAL_ATTEMPTS = 10
 _JOURNAL_DELAY_S = 0.5  # 10 essais, 9 pauses x 0,5 s = attente bornée de 4,5 s
-_GOTIFY_PRIORITY = 8  # identique à GotifyNotifier (Urgency.CRITICAL)
 _GOTIFY_TIMEOUT_S = 10
 _BUSY_STATES = frozenset({"active", "activating", "deactivating", "reloading"})
 _HOST_FILTER_RE = re.compile(r"[^A-Za-z0-9.-]")
@@ -58,6 +57,14 @@ TEMPLATES = {
         "chaîne {name} : erreur interne (systemctl inutilisable) ; hôte {host} ; "
         "journal : {journal}"
     ),
+    "success": ("chaîne {name} : {count} {steps} ; hôte {host} ; journal : {journal}"),
+}
+# Niveaux de notification : icône, urgence busctl, expiration (ms), priorité
+# Gotify. L'échec reste affiché jusqu'à lecture (expire = 0, priorité 8 comme
+# GotifyNotifier avec Urgency.CRITICAL) ; le succès suit le délai du serveur.
+LEVELS: dict[str, tuple[str, int, int, int]] = {
+    "failure": ("dialog-error", 2, 0, 8),
+    "success": ("dialog-information", 1, -1, 5),
 }
 _NOT_CHAINABLE = "étape non chaînable"
 _UNEXPECTED = "sortie systemctl inattendue"
@@ -323,6 +330,7 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
     notify: Callable[[str], None],
     *,
     user: bool,
+    notify_success: Callable[[str], None] | None = None,
 ) -> int:
     """Exécute les étapes dans l'ordre ; rend 0, 1 (échec) ou 2 (erreur interne).
 
@@ -333,12 +341,15 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
         steps: Couples (unité, marquée ``ExecCondition=``), dans l'ordre.
         notify: Envoie le texte de la notification d'échec (une fois au plus).
         user: Pilote le gestionnaire utilisateur (``--user``).
+        notify_success: Envoie le texte du succès (une fois, quand toutes les
+            étapes sont en ``SUCCESS``) ; None = aucun succès notifié.
 
     Returns:
         0 si tout va bien ou si « rien à faire », 1 si une étape a échoué,
         2 en cas d'erreur interne (``systemctl`` introuvable).
     """
     failed: list[str] = []
+    outcomes: list[StepOutcome] = []
     suite = "exécutée"
     for index, (unit, nothing_to_do) in enumerate(steps):
         try:
@@ -348,6 +359,7 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
             notify(_text(ctx, "internal", name, {}, user=user))
             return 2
         _log(f"chain={name} step={unit} issue={outcome.value} {message}")
+        outcomes.append(outcome)
         if outcome is StepOutcome.NOTHING:
             break
         if outcome is StepOutcome.FAILURE:
@@ -367,6 +379,14 @@ def run_chain(  # noqa: PLR0913 (signature décidée par le plan)
             )
         )
         return 1
+    if notify_success is not None and all(o is StepOutcome.SUCCESS for o in outcomes):
+        count = len(steps)
+        label = "étape terminée" if count == 1 else "étapes terminées"
+        notify_success(
+            _text(
+                ctx, "success", name, {"count": str(count), "steps": label}, user=user
+            )
+        )
     return 0
 
 
@@ -409,8 +429,10 @@ def trigger(ctx: Ctx, name: str, notify: Callable[[str], None], *, user: bool) -
     return 0
 
 
-def notify_gotify(ctx: Ctx, url: str, token_env: str, title: str, message: str) -> None:
-    """Envoie la notification Gotify (priorité 8, timeout 10 s).
+def notify_gotify(  # noqa: PLR0913, PLR0917 (un paramètre par donnée de la notification)
+    ctx: Ctx, url: str, token_env: str, title: str, message: str, level: str
+) -> None:
+    """Envoie la notification Gotify (priorité du niveau, timeout 10 s).
 
     Le jeton est lu dans ``ctx.environ[token_env]`` et ne sort que dans
     l'en-tête HTTP : jamais en argv, jamais dans une ligne de journal. Toute
@@ -422,6 +444,7 @@ def notify_gotify(ctx: Ctx, url: str, token_env: str, title: str, message: str) 
         token_env: Nom de la variable d'environnement portant le jeton.
         title: Titre de la notification.
         message: Corps de la notification.
+        level: Clé de ``LEVELS`` (``failure`` ou ``success``) : la priorité.
     """
     token = ctx.environ.get(token_env)
     if not token:
@@ -431,7 +454,7 @@ def notify_gotify(ctx: Ctx, url: str, token_env: str, title: str, message: str) 
         _log("notification Gotify impossible : URL Gotify invalide")
         return
     payload = json.dumps(
-        {"title": title, "message": message, "priority": _GOTIFY_PRIORITY}
+        {"title": title, "message": message, "priority": LEVELS[level][3]}
     ).encode("utf-8")
     # URL validée http(s) ci-dessus et par argparse.
     request = urllib.request.Request(  # noqa: S310
@@ -450,8 +473,9 @@ def notify_gotify(ctx: Ctx, url: str, token_env: str, title: str, message: str) 
         _log("notification Gotify échouée (réseau ou réponse refusée)")
 
 
-def _desktop_argv(title: str, message: str) -> list[str]:
-    """Construit l'appel ``busctl --user ... Notify`` (urgence critique)."""
+def _desktop_argv(title: str, message: str, level: str) -> list[str]:
+    """Construit l'appel ``busctl --user ... Notify`` (icône, urgence, expiration)."""
+    icon, urgency, expire, _priority = LEVELS[level]
     return [
         BUSCTL,
         "--user",
@@ -463,28 +487,29 @@ def _desktop_argv(title: str, message: str) -> list[str]:
         "susssasa{sv}i",
         "linuxtools-chain",
         "0",  # nouvelle notification
-        "dialog-error",
+        icon,
         title,
         message,
         "0",  # aucune action
         "1",  # un seul hint ...
         "urgency",
         "y",
-        "2",  # ... d'urgence critique
-        "0",  # expire = 0 : reste affichée jusqu'à lecture
+        str(urgency),  # ... d'urgence du niveau (2 = critique)
+        str(expire),  # 0 : reste affichée jusqu'à lecture ; -1 : délai du serveur
     ]
 
 
-def notify_desktop(ctx: Ctx, title: str, message: str) -> None:
+def notify_desktop(ctx: Ctx, title: str, message: str, level: str) -> None:
     """Notification bureau par ``busctl --user ... Notify``.
 
     Args:
         ctx: Dépendances du runtime.
         title: Titre de la notification.
         message: Corps de la notification.
+        level: Clé de ``LEVELS`` (``failure`` ou ``success``).
     """
     try:
-        result = ctx.run(_desktop_argv(title, message))
+        result = ctx.run(_desktop_argv(title, message, level))
         failed = result.returncode != 0
     except OSError:
         failed = True
@@ -543,6 +568,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "--token-env", type=_pattern_type(TOKEN_ENV_RE, "nom de variable")
         )
         if command == "run":
+            sub.add_argument("--notify-success", action="store_true")
             sub.add_argument("--policy", choices=("stop", "continue"), required=True)
             sub.add_argument("--step", action="append", type=_step_arg, required=True)
     return parser
@@ -560,20 +586,25 @@ def _safe(notify: Callable[[str], None]) -> Callable[[str], None]:
     return guarded
 
 
-def _gotify_notify(ctx: Ctx, args: argparse.Namespace) -> Callable[[str], None]:
-    """Notifieur Gotify de la chaîne."""
+def _gotify_notify(
+    ctx: Ctx, args: argparse.Namespace, level: str
+) -> Callable[[str], None]:
+    """Notifieur Gotify de la chaîne, au niveau donné."""
     return lambda text: notify_gotify(
-        ctx, args.gotify, args.token_env, f"chaîne {args.name}", text
+        ctx, args.gotify, args.token_env, f"chaîne {args.name}", text, level
     )
 
 
-def _desktop_notify(ctx: Ctx, args: argparse.Namespace) -> Callable[[str], None]:
-    """Notifieur bureau de la chaîne."""
-    return lambda text: notify_desktop(ctx, f"chaîne {args.name}", text)
+def _desktop_notify(
+    ctx: Ctx, args: argparse.Namespace, level: str
+) -> Callable[[str], None]:
+    """Notifieur bureau de la chaîne, au niveau donné."""
+    return lambda text: notify_desktop(ctx, f"chaîne {args.name}", text, level)
 
 
-# Canaux : table fermée ; un troisième canal = une entrée et un ADR.
-CHANNELS: dict[str, Callable[[Ctx, argparse.Namespace], Callable[[str], None]]] = {
+# Canaux : table fermée ; un troisième canal = une entrée et un ADR. Le
+# troisième paramètre est la clé de LEVELS (« failure » ou « success »).
+CHANNELS: dict[str, Callable[[Ctx, argparse.Namespace, str], Callable[[str], None]]] = {
     "gotify": _gotify_notify,
     "desktop": _desktop_notify,
 }
@@ -639,9 +670,11 @@ def _parse(argv: Sequence[str], ctx: Ctx) -> argparse.Namespace:
             raise
         channel = _readable_channel(argv)
         if channel is not None:
-            _safe(CHANNELS["gotify" if channel.gotify else "desktop"](ctx, channel))(
-                "arguments du runtime invalides : voir le journal de la chaîne"
-            )
+            _safe(
+                CHANNELS["gotify" if channel.gotify else "desktop"](
+                    ctx, channel, "failure"
+                )
+            )("arguments du runtime invalides : voir le journal de la chaîne")
         raise
     return args
 
@@ -662,10 +695,22 @@ def main(argv: Sequence[str], ctx: Ctx | None = None) -> int:
     """
     ctx = ctx or default_ctx()
     args = _parse(argv, ctx)
-    notify = _safe(CHANNELS["gotify" if args.gotify else "desktop"](ctx, args))
+    channel = CHANNELS["gotify" if args.gotify else "desktop"]
+    notify = _safe(channel(ctx, args, "failure"))
     if args.command == "trigger":
         return trigger(ctx, args.name, notify, user=args.user)
-    return run_chain(ctx, args.name, args.policy, args.step, notify, user=args.user)
+    notify_success = (
+        _safe(channel(ctx, args, "success")) if args.notify_success else None
+    )
+    return run_chain(
+        ctx,
+        args.name,
+        args.policy,
+        args.step,
+        notify,
+        user=args.user,
+        notify_success=notify_success,
+    )
 
 
 if __name__ == "__main__":

@@ -77,6 +77,45 @@ class TestServiceConfigToUnitFile:
             "SyslogIdentifier=s\n\n[Install]\nWantedBy=default.target\n"
         )
 
+    def test_to_unit_file_exec_condition_avant_exec_start(self) -> None:
+        """ExecCondition= est rendu juste avant ExecStart=."""
+        config = ServiceConfig(
+            description="T",
+            exec_start="/usr/bin/true",
+            type="oneshot",
+            exec_condition="/opt/app check",
+        )
+
+        result = config.to_unit_file()
+
+        assert (
+            "Type=oneshot\nExecCondition=/opt/app check\nExecStart=/usr/bin/true\n"
+            in result
+        )
+
+    def test_to_unit_file_sans_exec_condition_rendu_inchange(self) -> None:
+        """Sans exec_condition, aucune ligne ExecCondition= n'est rendue."""
+        config = ServiceConfig(description="T", exec_start="/bin/x")
+
+        result = config.to_unit_file()
+
+        assert result == (
+            "[Unit]\nDescription=T\n\n"
+            "[Service]\nType=simple\nExecStart=/bin/x\n\n"
+            "[Install]\nWantedBy=multi-user.target\n"
+        )
+
+    def test_to_unit_file_exec_condition_caractere_de_controle_refuse(self) -> None:
+        """Un caractère de contrôle dans exec_condition est refusé."""
+        config = ServiceConfig(
+            description="T",
+            exec_start="/bin/x",
+            exec_condition="/bin/c\nExecStart=/bin/evil",
+        )
+
+        with pytest.raises(ValueError, match="exec_condition"):
+            config.to_unit_file()
+
     def test_basic_service_contains_required_sections(self) -> None:
         """Vérifie que le fichier .service contient toutes les sections."""
         config = ServiceConfig(

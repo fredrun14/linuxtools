@@ -86,6 +86,7 @@ class ServiceConfigLoader(ConfigFileLoader[ServiceConfig]):
             protect_home=data.get("protect_home", False),
             private_tmp=data.get("private_tmp", False),
             read_write_paths=tuple(data.get("read_write_paths", ())),
+            exec_condition=data.get("exec_condition", ""),
         )
 
     def load_with_exec_override(
@@ -129,4 +130,5 @@ class ServiceConfigLoader(ConfigFileLoader[ServiceConfig]):
             protect_home=data.get("protect_home", False),
             private_tmp=data.get("private_tmp", False),
             read_write_paths=tuple(data.get("read_write_paths", ())),
+            exec_condition=data.get("exec_condition", ""),
         )

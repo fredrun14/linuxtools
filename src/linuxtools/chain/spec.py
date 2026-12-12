@@ -30,7 +30,7 @@ _POLICIES = ("continue", "stop")
 
 
 _CHAIN_KEYS = frozenset({"name", "scope", "on_calendar", "policy", "notify", "step"})
-_CHAIN_OPTIONAL = frozenset({"persistent"})
+_CHAIN_OPTIONAL = frozenset({"persistent", "notify_success"})
 _NOTIFY_OPTIONAL = frozenset({"url", "token_env", "environment_file"})
 _STEP_KEYS = frozenset({"unit"})
 _STEP_OPTIONAL = frozenset({"nothing_to_do"})
@@ -115,6 +115,8 @@ class Chain:
         policy: ``continue`` ou ``stop`` après un échec d'étape.
         channel: Canal de notification des échecs.
         steps: Étapes dans l'ordre d'exécution.
+        notify_success: Notifie un succès quand toutes les étapes ont réussi
+            (aucune sautée ni en échec).
 
     Raises:
         ValueError: Si une valeur est invalide ou la combinaison interdite.
@@ -127,9 +129,14 @@ class Chain:
     policy: str
     channel: GotifyChannel | DesktopChannel
     steps: tuple[ChainStep, ...]
+    notify_success: bool = False
 
     def __post_init__(self) -> None:
         """Valide les valeurs et les combinaisons de la chaîne."""
+        flag: object = self.notify_success  # contrôle à l'exécution (appel à la main)
+        if type(flag) is not bool:
+            msg = "notify_success : booléen attendu"
+            raise ValueError(msg)
         if not NAME_RE.fullmatch(self.name):
             msg = f"name : nom de chaîne invalide {self.name!r}"
             raise ValueError(msg)
@@ -186,6 +193,7 @@ class Chain:
             raise ValueError(msg)
         user = self.scope == "user"
         tail = [*self._channel_args(), *(["--user"] if user else [])]
+        run_tail = [*tail, *(["--notify-success"] if self.notify_success else [])]
         base = [_PYTHON, "-I", runtime_path]
         steps = [
             arg
@@ -211,7 +219,7 @@ class Chain:
             ),
             run_name: self._service(
                 f"{MARKER} : exécution de la chaîne {self.name}",
-                [*base, "run", self.name, "--policy", self.policy, *steps, *tail],
+                [*base, "run", self.name, "--policy", self.policy, *steps, *run_tail],
             ),
         }
 
@@ -330,6 +338,9 @@ def load_chain(path: Path) -> Chain:
         msg = "step : au moins une table [[step]] attendue"
         raise ValueError(msg)
     persistent = _get(data, "persistent", bool) if "persistent" in data else True
+    notify_success = (
+        _get(data, "notify_success", bool) if "notify_success" in data else False
+    )
     return Chain(
         name=_get(data, "name", str),
         scope=_get(data, "scope", str),
@@ -338,4 +349,5 @@ def load_chain(path: Path) -> Chain:
         policy=_get(data, "policy", str),
         channel=_load_channel(_table(data["notify"], "notify")),
         steps=tuple(_load_step(raw) for raw in raw_steps),
+        notify_success=notify_success,
     )
