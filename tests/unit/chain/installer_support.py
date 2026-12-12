@@ -45,7 +45,7 @@ def make_chain(
     channel: GotifyChannel | DesktopChannel | None = None,
     steps: Sequence[ChainStep] | None = None,
 ) -> Chain:
-    """Chaîne de test : deux étapes, la première déclare ``nothing_exit = 3``."""
+    """Chaîne de test : deux étapes, la première porte ``nothing_to_do = true``."""
     return Chain(
         name="sauvegarde",
         scope=scope,
@@ -65,7 +65,7 @@ def make_chain(
         steps=tuple(
             steps
             or (
-                ChainStep("backup-verify.service", nothing_exit=3),
+                ChainStep("backup-verify.service", nothing_to_do=True),
                 ChainStep("backup-apply.service"),
             )
         ),

@@ -37,7 +37,6 @@ UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.service")  # sans % $ \ @ esp
 URL_RE = re.compile(r"https?://[A-Za-z0-9.:/_-]+")
 TOKEN_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9/._-]+")  # chemin absolu sûr
-MAX_EXIT_CODE = 255
 
 _WORD_RE = re.compile(r"[a-z-]+")
 # Curseur de journald : champs hexadécimaux, motif strict avant tout réemploi.

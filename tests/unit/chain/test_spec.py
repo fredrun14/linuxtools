@@ -33,7 +33,7 @@ environment_file = "/etc/linuxtools/chain.env"
 
 [[step]]
 unit = "backup-verify.service"
-nothing_exit = 3
+nothing_to_do = true
 
 [[step]]
 unit = "backup-apply.service"
@@ -75,7 +75,7 @@ def gotify_chain(scope: str = "user") -> Chain:
             token_env="GOTIFY_TOKEN",
             environment_file="/etc/linuxtools/chain.env",
         ),
-        steps=(ChainStep("a.service", 3), ChainStep("b.service")),
+        steps=(ChainStep("a.service", nothing_to_do=True), ChainStep("b.service")),
     )
 
 
@@ -108,7 +108,7 @@ def test_load_chain_refuse_cle_inconnue(tmp_path: Path) -> None:
     ("old", "new"),
     [
         ('channel = "gotify"', 'channel = "gotify"\nextra = 1'),
-        ("nothing_exit = 3", "nothing_exit = 3\nextra = 1"),
+        ("nothing_to_do = true", "nothing_to_do = true\nextra = 1"),
         ('channel = "desktop"', 'channel = "desktop"\nurl = "http://h"'),
     ],
 )
@@ -135,8 +135,8 @@ def test_load_chain_lit_chaine_complete(tmp_path: Path) -> None:
             environment_file="/etc/linuxtools/chain.env",
         ),
         steps=(
-            ChainStep("backup-verify.service", 3),
-            ChainStep("backup-apply.service", None),
+            ChainStep("backup-verify.service", nothing_to_do=True),
+            ChainStep("backup-apply.service"),
         ),
     )
 
@@ -271,23 +271,42 @@ def test_load_chain_refuse_unite_avec_caractere_dangereux(
         load_text(tmp_path, texte)
 
 
-@pytest.mark.parametrize("valeur", ["0", "256", "-1", "true", '"3"', "1.5"])
-def test_load_chain_refuse_nothing_exit_hors_bornes_ou_booleen(
+@pytest.mark.parametrize("valeur", ["1", "0", '"true"', "1.5", "[true]"])
+def test_load_chain_refuse_nothing_to_do_non_booleen(
     tmp_path: Path, valeur: str
 ) -> None:
-    texte = GOTIFY_TOML.replace("nothing_exit = 3", f"nothing_exit = {valeur}")
+    texte = GOTIFY_TOML.replace("nothing_to_do = true", f"nothing_to_do = {valeur}")
 
-    with pytest.raises(ValueError, match="nothing_exit"):
+    with pytest.raises(ValueError, match="nothing_to_do"):
         load_text(tmp_path, texte)
 
 
-@pytest.mark.parametrize("valeur", ["1", "255"])
-def test_load_chain_accepte_nothing_exit_aux_bornes(
+@pytest.mark.parametrize(("valeur", "attendu"), [("true", True), ("false", False)])
+def test_load_chain_accepte_nothing_to_do_booleen(
+    tmp_path: Path, valeur: str, attendu: bool
+) -> None:
+    texte = GOTIFY_TOML.replace("nothing_to_do = true", f"nothing_to_do = {valeur}")
+
+    assert load_text(tmp_path, texte).steps[0].nothing_to_do is attendu
+
+
+def test_load_chain_nothing_to_do_est_faux_par_defaut(tmp_path: Path) -> None:
+    chain = load_text(tmp_path, GOTIFY_TOML)
+
+    assert [s.nothing_to_do for s in chain.steps] == [True, False]
+
+
+@pytest.mark.parametrize("valeur", ["3", "true"])
+def test_load_chain_refuse_nothing_exit_comme_cle_inconnue(
     tmp_path: Path, valeur: str
 ) -> None:
-    texte = GOTIFY_TOML.replace("nothing_exit = 3", f"nothing_exit = {valeur}")
+    """Aucune rétrocompatibilité : clé inconnue, sans message de migration."""
+    texte = GOTIFY_TOML.replace("nothing_to_do = true", f"nothing_exit = {valeur}")
 
-    assert load_text(tmp_path, texte).steps[0].nothing_exit == int(valeur)
+    with pytest.raises(ValueError, match="clé inconnue 'nothing_exit'") as exc:
+        load_text(tmp_path, texte)
+
+    assert "nothing_to_do" not in str(exc.value)
 
 
 def test_load_chain_refuse_policy_inconnue(tmp_path: Path) -> None:
@@ -380,9 +399,16 @@ def test_load_chain_refuse_canal_gotify_hors_motif(
         load_text(tmp_path, GOTIFY_TOML.replace(ancien, nouveau))
 
 
-def test_chain_step_refuse_nothing_exit_booleen_construit_a_la_main() -> None:
-    with pytest.raises(ValueError, match="nothing_exit"):
-        ChainStep("a.service", True)
+@pytest.mark.parametrize("valeur", [1, 0, "true", None])
+def test_chain_step_refuse_nothing_to_do_non_booleen_construit_a_la_main(
+    valeur: object,
+) -> None:
+    with pytest.raises(ValueError, match="nothing_to_do"):
+        ChainStep("a.service", valeur)  # type: ignore[arg-type]
+
+
+def test_chain_step_nothing_to_do_est_faux_par_defaut() -> None:
+    assert ChainStep("a.service").nothing_to_do is False
 
 
 def test_chain_refuse_etapes_vides_construites_a_la_main() -> None:
@@ -409,6 +435,19 @@ def test_units_rend_un_seul_timer() -> None:
     assert all(
         "[Timer]" not in v for n, v in units.items() if n != "sauvegarde-chain.timer"
     )
+
+
+def test_units_rend_la_marque_nothing_dans_l_argv_du_run() -> None:
+    units = gotify_chain().units(RUNTIME)
+
+    argv = exec_start(units["sauvegarde-chain-run.service"])
+
+    assert argv[argv.index("--step") :][:4] == [
+        "--step",
+        "a.service=nothing",
+        "--step",
+        "b.service",
+    ]
 
 
 def test_units_persistent_faux_n_ecrit_pas_persistent() -> None:
@@ -510,6 +549,4 @@ def test_units_execstart_acceptes_par_le_parseur_du_runtime(chain: Chain) -> Non
             assert args.token_env is None
         if kind == "run":
             assert args.policy == chain.policy
-            assert args.step == [
-                (s.unit, s.nothing_exit is not None) for s in chain.steps
-            ]
+            assert args.step == [(s.unit, s.nothing_to_do) for s in chain.steps]

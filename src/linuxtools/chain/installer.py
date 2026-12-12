@@ -215,7 +215,7 @@ class ChainInstaller:
 
     @staticmethod
     def _check_step(step: ChainStep, props: dict[str, str]) -> None:
-        """Refuse une étape non chaînable (chargement, type, codes de sortie).
+        """Refuse une étape non chaînable (chargement, type, RemainAfterExit).
 
         Raises:
             _Refusal: Si l'unité d'étape ne convient pas à la chaîne.
@@ -229,18 +229,6 @@ class ChainInstaller:
         if props["RemainAfterExit"] != "no":
             msg = f"{step.unit} : RemainAfterExit=yes non chaînable"
             raise _Refusal(msg)
-        if step.nothing_exit is not None:
-            codes = {
-                int(token)
-                for token in props["SuccessExitStatus"].split()
-                if _EXIT_CODE_RE.fullmatch(token)
-            }
-            if step.nothing_exit not in codes:
-                msg = (
-                    f"{step.unit} : nothing_exit={step.nothing_exit} absent de "
-                    "SuccessExitStatus (à déclarer dans l'unité d'étape)"
-                )
-                raise _Refusal(msg)
 
     def _probe_steps(self, messages: list[str]) -> dict[str, None]:
         """Contrôle les étapes ; rend leurs timers individuels (ordre, sans doublon).

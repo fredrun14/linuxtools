@@ -22,7 +22,7 @@ def test_runtime_expose_les_motifs_et_bornes_publics() -> None:
     assert runtime.SAFE_PATH_RE.fullmatch("/etc/linuxtools/chain.env")
     assert runtime.SAFE_PATH_RE.fullmatch("relatif") is None
     assert runtime.SAFE_PATH_RE.fullmatch("/a b") is None
-    assert runtime.MAX_EXIT_CODE == 255
+    assert not hasattr(runtime, "MAX_EXIT_CODE")
 
 
 @pytest.mark.parametrize("module", [spec, installer])

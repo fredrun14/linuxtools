@@ -23,22 +23,6 @@ from tests.unit.chain.installer_support import (
     unit_props,
 )
 
-
-def test_install_refuse_si_nothing_exit_hors_successexitstatus() -> None:
-    chain = make_chain()
-    executor = make_target(
-        chain, steps={"backup-verify.service": step_props(success="4 5")}
-    )
-    installer = ChainInstaller(chain, DeployTarget(), NullLogger(), executor=executor)
-
-    outcome = installer.install()
-
-    assert outcome.success is False
-    assert "backup-verify.service" in outcome.messages[0]
-    assert "SuccessExitStatus" in outcome.messages[0]
-    assert mutating(executor) == []
-
-
 # --- Sondes : refus motivés, échec fermé --------------------------------------
 
 
