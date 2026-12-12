@@ -302,6 +302,26 @@ def test_load_chain_refuse_doublon_d_etape(tmp_path: Path) -> None:
         load_text(tmp_path, texte)
 
 
+@pytest.mark.parametrize(
+    "unit", ["sauvegarde-chain.service", "sauvegarde-chain-run.service"]
+)
+def test_chain_refuse_etape_nommee_comme_une_unite_de_la_chaine(unit: str) -> None:
+    with pytest.raises(ValueError, match=rf"step : .*{unit}.*unité de la chaîne"):
+        Chain(
+            "sauvegarde", "user", "daily", True, "stop", DesktopChannel(),
+            (ChainStep("a.service"), ChainStep(unit)),
+        )  # fmt: skip
+
+
+def test_chain_accepte_etape_d_une_autre_chaine() -> None:
+    chain = Chain(
+        "sauvegarde", "user", "daily", True, "stop", DesktopChannel(),
+        (ChainStep("autre-chain-run.service"),),
+    )  # fmt: skip
+
+    assert chain.steps[0].unit == "autre-chain-run.service"
+
+
 def test_load_chain_refuse_desktop_en_scope_systeme(tmp_path: Path) -> None:
     texte = DESKTOP_TOML.replace('scope = "user"', 'scope = "system"')
 

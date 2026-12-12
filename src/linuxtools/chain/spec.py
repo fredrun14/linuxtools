@@ -149,10 +149,22 @@ class Chain:
         if not self.steps:
             msg = "step : au moins une étape attendue"
             raise ValueError(msg)
+        self._check_steps()
+
+    def _check_steps(self) -> None:
+        """Refuse une étape en double ou nommée comme une unité de la chaîne."""
         units = [step.unit for step in self.steps]
         for unit in units:
             if units.count(unit) > 1:
                 msg = f"step : étape en double {unit!r}"
+                raise ValueError(msg)
+        own = (f"{self.name}-chain.service", f"{self.name}-chain-run.service")
+        for unit in units:
+            if unit in own:
+                msg = (
+                    f"step : {unit!r} est une unité de la chaîne "
+                    "(la chaîne s'attendrait elle-même)"
+                )
                 raise ValueError(msg)
 
     def units(self, runtime_path: str) -> dict[str, str]:
