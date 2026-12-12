@@ -216,6 +216,26 @@ def test_check_and_notify_update_metadonnees_sans_version_donne_impossible(
     assert resultat.detail == "version installée non reconnue"
 
 
+def test_check_and_notify_update_version_keyerror_donne_impossible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`version()` qui lève KeyError (Python 3.14+) ne fait pas lever.
+
+    Déterministe : indépendant de la version de Python qui exécute la CI
+    (3.12 et 3.13 ne lèvent pas KeyError sur un dist-info sans Version).
+    """
+
+    def _leve(_paquet: str) -> str:
+        raise KeyError("Version")
+
+    monkeypatch.setattr("linuxtools.updates.checker.version", _leve)
+
+    resultat, _, _ = _verifier(_client_tag("v1.0.0"))
+
+    assert resultat.checked is False
+    assert resultat.detail == "version installée non reconnue"
+
+
 def test_check_and_notify_update_dist_info_sans_version_donne_impossible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
