@@ -4,6 +4,9 @@ Fonction réutilisable par toute application CLI du homelab : compare sa
 version installée à la dernière release publiée sur son dépôt Forgejo.
 Ne déclenche jamais de mise à jour — informe seulement (même principe
 que linuxtools.deploy.check_target_version).
+
+`check_and_notify_update` compare au dernier **tag** (lecture anonyme
+possible), journalise et notifie le bureau, sans jamais lever.
 """
 
 from __future__ import annotations
@@ -97,8 +100,9 @@ def check_for_update(
             nécessairement le nom du module importable).
         owner: Propriétaire du dépôt sur Forgejo.
         repo: Nom du dépôt sur Forgejo.
-        client: Client Forgejo déjà authentifié (construit par
-            l'appelant, ex. via ForgejoClient.from_credentials(...)).
+        client: Client Forgejo authentifié ou anonyme (construit par
+            l'appelant, ex. via ForgejoClient.from_credentials(...) ou
+            ForgejoClient.anonymous(...)).
         logger: Logger optionnel (linuxtools.logging.base.Logger) pour
             tracer les cas dégradés en warning.
 
