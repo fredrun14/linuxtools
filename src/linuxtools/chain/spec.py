@@ -212,7 +212,7 @@ class Chain:
         return ["--desktop"]
 
     def _service(self, description: str, argv: list[str]) -> str:
-        """Rend un service oneshot durci ; ``ProtectHome`` en scope système."""
+        """Rend un service oneshot, durci en scope système seulement."""
         env_file = (
             self.channel.environment_file
             if isinstance(self.channel, GotifyChannel)
@@ -225,10 +225,10 @@ class Chain:
             type="oneshot",
             environment_file=env_file,
             wanted_by="default.target" if user else "multi-user.target",
-            no_new_privileges=True,
-            protect_system="strict",
+            no_new_privileges=not user,
+            protect_system="" if user else "strict",
             protect_home=not user,
-            private_tmp=True,
+            private_tmp=not user,
         ).to_unit_file()
 
 

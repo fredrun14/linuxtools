@@ -405,9 +405,11 @@ def test_units_durcissement_selon_le_scope(scope: str) -> None:
     for name in ("sauvegarde-chain.service", "sauvegarde-chain-run.service"):
         content = units[name]
         assert "Type=oneshot" in content
-        assert "NoNewPrivileges=true" in content
-        assert "PrivateTmp=true" in content
-        assert "ProtectSystem=strict" in content
+        # F04 : durcissement limité au scope système (PrivateUsers implicite
+        # en scope user, effet sur systemctl/busctl --user non évalué)
+        assert ("NoNewPrivileges=true" in content) is (scope == "system")
+        assert ("PrivateTmp=true" in content) is (scope == "system")
+        assert ("ProtectSystem=strict" in content) is (scope == "system")
         assert ("ProtectHome=true" in content) is (scope == "system")
 
 
