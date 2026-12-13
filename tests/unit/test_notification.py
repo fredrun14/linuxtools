@@ -1,6 +1,7 @@
 """Tests pour le module notification."""
 
 import shlex
+import subprocess
 
 import pytest
 
@@ -90,6 +91,25 @@ class TestNotificationConfigToBashFunction:
     def test_contains_notify_send(self, notif: NotificationConfig) -> None:
         """Vérifie la présence de notify-send."""
         assert "notify-send" in notif.to_bash_function()
+
+    def test_to_bash_function_termine_les_options_avant_le_titre(
+        self, notif: NotificationConfig
+    ) -> None:
+        """Le titre et le message suivent ``--`` pour notify-send."""
+        assert '-- "$title" "$message"' in notif.to_bash_function()
+
+    def test_to_bash_function_est_valide_pour_bash(
+        self, notif: NotificationConfig
+    ) -> None:
+        """La fonction générée passe l'analyse syntaxique de bash."""
+        result = subprocess.run(
+            ["bash", "-n"],  # noqa: S607
+            input=notif.to_bash_function(),
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 class TestNotificationConfigToBashCalls:
