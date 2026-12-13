@@ -75,7 +75,7 @@ def test_login_rattrape_resultat_non_vu(tmp_path: Path) -> None:
 
     (argv,) = notify_calls(runner)
     summary, body = END_TEXTS[Outcome.SUCCESS]
-    assert argv[:3] == [BUSCTL, "--user", "call"]  # direct : ni runuser ni env
+    assert argv[:4] == [BUSCTL, "--user", "--", "call"]  # direct : ni runuser ni env
     assert parse_notify(argv) == {
         "replaces": "0",
         "summary": summary,

@@ -466,6 +466,7 @@ def _notify_command(
     return [
         BUSCTL,
         "--user",
+        "--",  # fin des options : un résumé commençant par « - » n'en est pas une
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
