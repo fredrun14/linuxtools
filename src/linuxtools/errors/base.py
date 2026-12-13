@@ -5,6 +5,7 @@ Hiérarchie d'exceptions commune.
 
 import sys
 from abc import ABC, abstractmethod
+from typing import NoReturn
 
 
 class ErrorHandler(ABC):
@@ -63,12 +64,15 @@ class ErrorHandlerChain:
                     f" a échoué : {handler_exc}\n"
                 )
 
-    def handle_and_exit(self, error: Exception, exit_code: int = 1) -> None:
+    def handle_and_exit(self, error: Exception, exit_code: int = 1) -> NoReturn:
         """Gère l'erreur et termine le programme.
 
         Args:
             error: L'exception à traiter avant la sortie.
             exit_code: Code de sortie du programme (défaut: 1).
+
+        Raises:
+            SystemExit: Toujours, avec ``exit_code``, après le traitement.
         """
         self.handle(error)
         sys.exit(exit_code)

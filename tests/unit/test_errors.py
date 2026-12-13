@@ -200,6 +200,29 @@ class TestErrorHandlerChain(unittest.TestCase):
         handler.handle.assert_called_once_with(error)
 
 
+def _exit_always(chain: ErrorHandlerChain) -> int:
+    """Appelle handle_and_exit sans ``return`` (valide si NoReturn pour mypy).
+
+    Args:
+        chain: Chaîne de handlers dont on appelle handle_and_exit.
+
+    Returns:
+        Jamais de valeur : la fonction termine toujours par SystemExit.
+    """
+    chain.handle_and_exit(RuntimeError("x"))
+
+
+def test_handle_and_exit_ne_retourne_jamais_pour_mypy() -> None:
+    """handle_and_exit lève SystemExit(1) et mypy la sait NoReturn."""
+    chain = ErrorHandlerChain()
+    chain.add_handler(MagicMock())
+
+    with pytest.raises(SystemExit) as ctx:
+        _exit_always(chain)
+
+    assert ctx.value.code == 1
+
+
 class TestErrorContext(unittest.TestCase):
     """Tests pour ErrorContext."""
 
