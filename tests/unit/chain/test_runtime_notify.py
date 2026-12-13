@@ -156,6 +156,7 @@ def test_notify_desktop_argv_busctl() -> None:
         [
             BUSCTL,
             "--user",
+            "--",
             "call",
             "org.freedesktop.Notifications",
             "/org/freedesktop/Notifications",
@@ -203,9 +204,21 @@ def test_desktop_argv_succes_icone_urgence_expiration() -> None:
     notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps", "success")
 
     argv = appels[0]
-    assert argv[10] == "dialog-information"
-    assert argv[17] == "1"
-    assert argv[18] == "-1"
+    assert argv[11] == "dialog-information"
+    assert argv[18] == "1"
+    assert argv[19] == "-1"
+
+
+def test_desktop_argv_termine_les_options_avant_la_commande() -> None:
+    appels: list[Sequence[str]] = []
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        appels.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "u 7\n", "")
+
+    notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps", "success")
+
+    assert list(appels[0][:4]) == [BUSCTL, "--user", "--", "call"]
 
 
 def test_desktop_argv_echec_inchange() -> None:
@@ -218,7 +231,7 @@ def test_desktop_argv_echec_inchange() -> None:
     notify_desktop(replace(make_ctx(), run=run), "Titre", "Corps", "failure")
 
     argv = appels[0]
-    assert (argv[10], argv[17], argv[18]) == ("dialog-error", "2", "0")
+    assert (argv[11], argv[18], argv[19]) == ("dialog-error", "2", "0")
 
 
 @pytest.mark.parametrize(("level", "priorite"), [("success", 5), ("failure", 8)])

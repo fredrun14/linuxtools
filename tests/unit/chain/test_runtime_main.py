@@ -86,7 +86,7 @@ def test_main_run_enchaine_et_notifie_par_le_bureau() -> None:
     assert all(a[1] == "--user" for a in appels if a[0] == SYSTEMCTL)
     notifs = [a for a in appels if a[0] == BUSCTL]
     assert len(notifs) == 1
-    assert notifs[0][11] == "chaîne sauvegarde"
+    assert notifs[0][12] == "chaîne sauvegarde"
 
 
 def _busctl_notifs(argv: list[str]) -> list[Sequence[str]]:
@@ -106,7 +106,7 @@ def test_main_notify_success_construit_le_notifieur_de_succes() -> None:
     notifs = _busctl_notifs([*RUN, "--step", "a.service", "--notify-success"])
 
     assert len(notifs) == 1
-    assert notifs[0][10] == "dialog-information"
+    assert notifs[0][11] == "dialog-information"
 
 
 def test_main_sans_option_pas_de_notifieur_de_succes() -> None:
@@ -241,7 +241,7 @@ def test_main_argv_invalide_notifie_par_le_bureau_et_rend_2() -> None:
     assert code == 2
     notifs = [a for a in appels if a[0] == BUSCTL]
     assert len(notifs) == 1
-    assert notifs[0][11] == "chaîne sauvegarde"
+    assert notifs[0][12] == "chaîne sauvegarde"
 
 
 def test_main_trigger_refuse_notify_success_et_notifie_l_argv_invalide() -> None:
@@ -252,7 +252,7 @@ def test_main_trigger_refuse_notify_success_et_notifie_l_argv_invalide() -> None
     assert code == 2
     notifs = [a for a in appels if a[0] == BUSCTL]
     assert len(notifs) == 1
-    assert notifs[0][11] == "chaîne sauvegarde"
+    assert notifs[0][12] == "chaîne sauvegarde"
 
 
 def test_main_argv_invalide_notifie_par_gotify_sans_fuite_du_jeton(
@@ -300,7 +300,7 @@ def test_main_argv_invalide_sans_canal_lisible_ne_notifie_pas(
 def test_main_argv_invalide_avec_nom_illisible_notifie_sous_un_titre_neutre() -> None:
     _, appels = _main_invalide(["run", "Mauvais_Nom", "--desktop"], make_ctx())
 
-    assert [a[11] for a in appels if a[0] == BUSCTL] == ["chaîne inconnue"]
+    assert [a[12] for a in appels if a[0] == BUSCTL] == ["chaîne inconnue"]
 
 
 def test_main_aide_ne_notifie_pas() -> None:

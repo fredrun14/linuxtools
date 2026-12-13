@@ -479,6 +479,7 @@ def _desktop_argv(title: str, message: str, level: str) -> list[str]:
     return [
         BUSCTL,
         "--user",
+        "--",  # fin des options : l'expiration « -1 » n'est pas une option
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
