@@ -103,7 +103,7 @@ class TestNotificationConfigToBashFunction:
     ) -> None:
         """La fonction générée passe l'analyse syntaxique de bash."""
         result = subprocess.run(
-            ["bash", "-n"],  # noqa: S607
+            ["bash", "-n"],  # noqa: S607 - bash du PATH, analyse syntaxique seule
             input=notif.to_bash_function(),
             capture_output=True,
             encoding="utf-8",

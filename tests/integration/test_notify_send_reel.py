@@ -45,8 +45,7 @@ def test_notify_send_accepte_un_titre_commencant_par_un_tiret() -> None:
         },
     )
 
-    assert "Option inconnue" not in result.stderr
     assert "Unknown option" not in result.stderr
     # Contrôle positif : l'argv a passé l'analyse, l'échec vient du bus.
     assert result.returncode != 0
-    assert result.stderr.strip() != ""
+    assert "Could not connect" in result.stderr
