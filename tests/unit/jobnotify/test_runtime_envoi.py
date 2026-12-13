@@ -258,6 +258,7 @@ def notify_argv(
         f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus",
         "/usr/bin/busctl",
         "--user",
+        "--",
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
@@ -362,6 +363,26 @@ def test_send_notification_injection_dans_le_nom_utilisateur_reste_un_seul_argum
     assert argv.count("a; rm -rf /") == 1
     assert all(isinstance(arg, str) for arg in argv)
     assert argv[0].startswith("/usr/")
+
+
+def test_send_notification_resume_tiret_n_est_pas_une_option_busctl(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(lambda argv: (0, "u 5\n"))
+
+    send_notification(
+        make_ctx(runner, tmp_path, Recorder()),
+        ALICE,
+        summary="-1 échec",
+        body="b",
+        persistent=False,
+    )
+
+    argv, _ = runner.calls[0]
+    busctl = argv.index("/usr/bin/busctl")
+    # « -- » clôt les options de busctl : un résumé en « - » reste un argument.
+    assert argv[busctl : busctl + 4] == ["/usr/bin/busctl", "--user", "--", "call"]
+    assert argv.index("--", busctl) < argv.index("-1 échec")
 
 
 def test_send_notification_remplace_l_id_fourni(tmp_path: Path) -> None:

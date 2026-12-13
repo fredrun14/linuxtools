@@ -87,6 +87,9 @@ class DesktopNotifier(Notifier):
     def _notify_send_args(self, notification: Notification) -> list[str]:
         """Construit les arguments notify-send communs.
 
+        Le titre et le message suivent ``--`` : un titre commençant par ``-``
+        n'est ainsi jamais lu comme une option de notify-send.
+
         Args:
             notification: La notification à envoyer.
 
@@ -102,7 +105,7 @@ class DesktopNotifier(Notifier):
         ]
         if notification.icon:
             args.extend(["-i", notification.icon])
-        args.extend([notification.title, notification.message])
+        args.extend(["--", notification.title, notification.message])
         return args
 
     def _send_current_session(self, notification: Notification) -> None:

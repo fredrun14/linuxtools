@@ -83,7 +83,7 @@ class NotificationConfig:
             # Exécuter notify-send avec timeout en arrière-plan
             timeout 10 runuser -u "$user_name" -- env \\
                 DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime_dir/bus" \\
-                notify-send -i "$icon" -a {app_q} "$title" "$message" &
+                notify-send -i "$icon" -a {app_q} -- "$title" "$message" &
         fi
     done
     # Attendre brièvement que les notifications soient envoyées

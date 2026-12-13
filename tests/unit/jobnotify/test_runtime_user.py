@@ -146,7 +146,7 @@ def test_start_scope_user_notifie_le_seul_proprietaire(tmp_path: Path) -> None:
     assert LOGINCTL not in binaries
     assert RUNUSER not in binaries
     argv = runner.calls[0][0]
-    assert argv[:3] == [BUSCTL, "--user", "call"]
+    assert argv[:4] == [BUSCTL, "--user", "--", "call"]
     assert "Sauvegarde en cours" in argv
     assert json.loads(state_path(tmp_path).read_text())["status"] == "running"
     assert id_file(tmp_path).read_text() == "42\n"

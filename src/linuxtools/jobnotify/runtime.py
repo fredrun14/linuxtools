@@ -461,11 +461,14 @@ def _notify_command(
         urgency: Urgence freedesktop (``"1"`` normale, ``"2"`` critique).
 
     Returns:
-        L'argv de busctl, sans shell, chemin absolu en tête.
+        L'argv de busctl, sans shell, chemin absolu en tête. ``--`` termine
+        les options : un résumé commençant par « - » n'est pas lu comme une
+        option de busctl.
     """
     return [
         BUSCTL,
         "--user",
+        "--",  # fin des options : un résumé commençant par « - » n'en est pas une
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",

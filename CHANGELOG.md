@@ -2,6 +2,18 @@
 
 ## [Non publié]
 
+## [5.2.2] - 2026-12-13
+
+### Corrigé
+
+- fix(jobnotify): « -- » ajouté après `busctl --user` dans l'appel Notify ; un résumé
+  commençant par « - » n'est plus lu comme une option (T1, F03). Les jobs déjà
+  installés gardent l'ancien appel jusqu'à leur réinstallation.
+- fix(notification): « -- » ajouté avant le titre et le message de `notify-send`
+  (`DesktopNotifier`) ; un titre commençant par « - » ne fait plus échouer l'envoi (T2, F04).
+- fix(notification): même correctif dans la fonction bash générée par
+  `NotificationConfig.to_bash_function` (T3, F04).
+
 ## [5.2.1] - 2026-12-13
 
 ### Corrigé
