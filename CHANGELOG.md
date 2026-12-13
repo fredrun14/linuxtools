@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [5.2.3] - 2026-12-13
+
 ### Corrigé
 
 - fix(errors): `ErrorHandlerChain.handle_and_exit` est annotée `-> NoReturn` au lieu de
