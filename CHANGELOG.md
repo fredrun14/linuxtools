@@ -2,6 +2,12 @@
 
 ## [Non publié]
 
+### Corrigé
+
+- fix(errors): `ErrorHandlerChain.handle_and_exit` est annotée `-> NoReturn` au lieu de
+  `-> None` ; elle termine toujours par `sys.exit`, et les appelants n'ont plus besoin d'un
+  `raise SystemExit` « jamais atteint » pour mypy. Aucun changement d'exécution (T1).
+
 ## [5.2.2] - 2026-12-13
 
 ### Corrigé
