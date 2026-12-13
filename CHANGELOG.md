@@ -2,6 +2,13 @@
 
 ## [Non publié]
 
+## [5.2.1] - 2026-12-13
+
+### Corrigé
+
+- fix(chain): la notification bureau de succès (expiration -1) n'était pas envoyée,
+  busctl lisant -1 comme option ; « -- » ajouté avant la commande (T1, T2).
+
 ## [5.2.0] - 2026-12-13
 
 ### Ajouté
