@@ -99,7 +99,14 @@ class TestDesktopNotifier:
         assert "normal" in command
         assert "-a" in command
         assert "backup" in command
-        assert command[-2:] == ["Test", "Corps"]
+        assert command[-3:] == ["--", "Test", "Corps"]
+
+    def test_session_courante_termine_les_options_avant_le_titre(self) -> None:
+        """Un titre commençant par un tiret n'est pas lu comme une option."""
+        executor = FakeExecutor([_result()])
+        notifier = DesktopNotifier(app_name="backup", executor=executor)
+        notifier.send(Notification(title="-zz", message="m"))
+        assert executor.calls[0][-3:] == ["--", "-zz", "m"]
 
     def test_icone_ajoutee_si_presente(self) -> None:
         """Vérifie l'option -i quand une icône est fournie."""
@@ -138,6 +145,19 @@ class TestDesktopNotifier:
         assert executor.calls[1][0] == "runuser"
         assert executor.calls[1][2] == "fred"
         assert executor.calls[2][2] == "alice"
+
+    def test_all_users_termine_les_options_avant_le_titre(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """En mode all_users, le titre est aussi précédé de ``--``."""
+        executor = FakeExecutor([_result(stdout="1000 fred\n"), _result()])
+        notifier = DesktopNotifier(app_name="backup", all_users=True, executor=executor)
+        monkeypatch.setattr(
+            "linuxtools.notification.desktop.Path.is_socket",
+            lambda self: True,
+        )
+        notifier.send(Notification(title="-zz", message="m"))
+        assert executor.calls[1][-3:] == ["--", "-zz", "m"]
 
     def test_all_users_sans_session_leve_erreur(
         self, notif: Notification, monkeypatch: pytest.MonkeyPatch
