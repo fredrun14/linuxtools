@@ -18,6 +18,10 @@ class DotEnvCredentialProvider(CredentialProvider):
     N'injecte rien dans os.environ : les secrets restent invisibles
     pour les sous-processus (contrairement à load_dotenv).
 
+    Le fichier est lu tel quel, sans interpolation : ``${VAR}`` reste un
+    texte littéral (ni lecture de os.environ, ni référence à une autre
+    clé du fichier).
+
     Les clés sont normalisées en majuscules (key.upper()).
 
     Si python-dotenv n'est pas installé, is_available() retourne
@@ -75,7 +79,7 @@ class DotEnvCredentialProvider(CredentialProvider):
                 )
             return False
         self._check_permissions()
-        self._values = dotenv_values(self._dotenv_path)
+        self._values = dotenv_values(self._dotenv_path, interpolate=False)
         self._loaded = True
         return True
 
