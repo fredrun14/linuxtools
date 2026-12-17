@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [6.0.0] - 2026-12-17
+
 ### ⚠️ Rupture
 
 - refactor(webapi)!: `OAuth2Auth` exige `token_url` (mot-clé, sans défaut) ; le défaut
