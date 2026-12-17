@@ -18,8 +18,6 @@ import requests
 from linuxtools.webapi.core.exceptions import AuthError
 from linuxtools.webapi.core.json_payload import JsonPayload
 
-# Endpoint d'échange/rafraîchissement de jetons Spotify.
-_SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"  # noqa: S105 — URL publique, pas un secret
 # Marge de sécurité avant expiration réelle, en secondes.
 _EXPIRY_MARGIN = 30.0
 # User-Agent exigé par le firmware ASUS sur /login.cgi. Sans lui, le
@@ -188,13 +186,13 @@ class OAuth2Auth(AuthStrategy):
     cache le jeton et ne le renouvelle qu'à l'approche de l'expiration.
     """
 
-    def __init__(  # noqa: PLR0913 — API publique : OAuth2Auth exportée (aucun consommateur interne au homelab)
+    def __init__(  # noqa: PLR0913 — API publique : consommée par webapitools (SpotifyClient)
         self,
         client_id: str,
         client_secret: str,
         refresh_token: str,
         *,
-        token_url: str = _SPOTIFY_TOKEN_URL,
+        token_url: str,
         session: requests.Session | None = None,
         now: Callable[[], float] = time.time,
     ) -> None:
@@ -204,12 +202,13 @@ class OAuth2Auth(AuthStrategy):
             client_id: Identifiant de l'application OAuth2.
             client_secret: Secret de l'application OAuth2.
             refresh_token: Jeton de rafraîchissement obtenu au bootstrap.
-            token_url: Endpoint d'émission des jetons.
+            token_url: Endpoint d'émission des jetons du fournisseur
+                (obligatoire, aucun défaut).
             session: Session requests injectable (tests).
             now: Fonction retournant l'heure courante (tests).
 
         Raises:
-            ValueError: Si un identifiant ou jeton est vide.
+            ValueError: Si un identifiant, un jeton ou l'URL d'émission est vide.
         """
         if not client_id or not client_id.strip():
             raise ValueError("client_id requis")
@@ -217,6 +216,8 @@ class OAuth2Auth(AuthStrategy):
             raise ValueError("client_secret requis")
         if not refresh_token or not refresh_token.strip():
             raise ValueError("refresh_token requis")
+        if not token_url or not token_url.strip():
+            raise ValueError("token_url requis")
         self._client_id = client_id
         self._client_secret = client_secret
         self._refresh_token = refresh_token

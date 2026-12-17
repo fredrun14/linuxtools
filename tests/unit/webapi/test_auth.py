@@ -20,6 +20,8 @@ from linuxtools.webapi.core.auth import (
 from linuxtools.webapi.core.exceptions import AuthError
 from tests.unit.webapi.helpers import FalsySession, ResponseFactory
 
+_TOKEN_URL = "https://auth.example.test/token"
+
 
 def test_require_secret_leve_autherror_si_value_none() -> None:
     """_require_secret lève AuthError avec le message fourni si None (F178)."""
@@ -128,11 +130,12 @@ def test_oauth2auth_refresh_puis_header_bearer(
     """headers() rafraîchit puis renvoie le Bearer de l'access_token."""
     session = Mock()
     session.post.return_value = _token_response(make_response, "abc")
-    auth = OAuth2Auth("id", "secret", "refresh", session=session)
+    auth = OAuth2Auth("id", "secret", "refresh", token_url=_TOKEN_URL, session=session)
 
     assert auth.headers() == {"Authorization": "Bearer abc"}
     session.post.assert_called_once()
-    _, kwargs = session.post.call_args
+    args, kwargs = session.post.call_args
+    assert args == (_TOKEN_URL,)
     assert kwargs["timeout"] == 30.0
     assert kwargs["auth"] == ("id", "secret")
 
@@ -144,7 +147,7 @@ def test_oauth2auth_ne_rafraichit_pas_si_token_valide(
     session = Mock()
     session.post.return_value = _token_response(make_response, expires_in=3600)
     clock = Mock(return_value=1000.0)
-    auth = OAuth2Auth("id", "s", "r", session=session, now=clock)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session, now=clock)
 
     auth.headers()
     auth.headers()
@@ -161,7 +164,9 @@ def test_oauth2auth_rafraichit_si_expire(
     # now() : #1 refresh initial (expiry=1070), #2 check expiré (5000>=1070),
     # #3 second refresh.
     times = iter([1000.0, 5000.0, 5000.0])
-    auth = OAuth2Auth("id", "s", "r", session=session, now=lambda: next(times))
+    auth = OAuth2Auth(
+        "id", "s", "r", token_url=_TOKEN_URL, session=session, now=lambda: next(times)
+    )
 
     auth.headers()  # premier refresh
     auth.headers()  # horloge avancée -> second refresh
@@ -175,7 +180,7 @@ def test_oauth2auth_leve_autherror_si_token_endpoint_ko(
     """Un token endpoint en erreur lève AuthError avec le status."""
     session = Mock()
     session.post.return_value = make_response(400)
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc:
         auth.headers()
@@ -188,7 +193,7 @@ def test_oauth2auth_met_a_jour_refresh_token_si_fourni(
     """Un nouveau refresh_token renvoyé remplace l'ancien."""
     session = Mock()
     session.post.return_value = _token_response(make_response, refresh_token="nouveau")
-    auth = OAuth2Auth("id", "s", "ancien", session=session)
+    auth = OAuth2Auth("id", "s", "ancien", token_url=_TOKEN_URL, session=session)
 
     auth.headers()
 
@@ -201,7 +206,7 @@ def test_oauth2auth_leve_autherror_si_refresh_token_non_str(
     """Un refresh_token renvoyé non-str lève AuthError (F157)."""
     session = Mock()
     session.post.return_value = _token_response(make_response, refresh_token=9999)
-    auth = OAuth2Auth("id", "s", "ancien", session=session)
+    auth = OAuth2Auth("id", "s", "ancien", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -212,7 +217,7 @@ def test_oauth2auth_leve_autherror_si_refresh_token_non_str(
 def test_oauth2auth_conserve_une_session_injectee_falsy() -> None:
     """Une session injectée falsy n'est pas remplacée (finding F44)."""
     session = FalsySession()
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     assert auth._session is session
 
@@ -221,7 +226,7 @@ def test_oauth2auth_leve_autherror_si_echec_reseau() -> None:
     """Une RequestException sur le refresh est mappée en AuthError."""
     session = Mock()
     session.post.side_effect = requests.RequestException("boom")
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -236,7 +241,7 @@ def test_oauth2auth_leve_autherror_si_corps_non_json(
     response.json.side_effect = ValueError("Expecting value")
     session = Mock()
     session.post.return_value = response
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -249,7 +254,7 @@ def test_oauth2auth_leve_autherror_si_access_token_absent(
     """Un JSON sans access_token sur le refresh est mappé en AuthError."""
     session = Mock()
     session.post.return_value = make_response(200, {"expires_in": 3600})
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -262,7 +267,7 @@ def test_oauth2auth_leve_autherror_si_payload_non_objet(
     """Un JSON valide mais non-objet sur le refresh lève AuthError."""
     session = Mock()
     session.post.return_value = make_response(200, ["pas un objet"])
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -277,7 +282,7 @@ def test_oauth2auth_leve_autherror_si_expires_in_invalide(
     session.post.return_value = make_response(
         200, {"access_token": "abc", "expires_in": "pas un nombre"}
     )
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -291,7 +296,7 @@ def test_oauth2auth_leve_autherror_si_expires_in_non_fini_ou_negatif(
     """Un expires_in nan/inf/négatif lève AuthError (F160)."""
     session = Mock()
     session.post.return_value = _token_response(make_response, expires_in=expires_in)
-    auth = OAuth2Auth("id", "s", "r", session=session)
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError) as exc_info:
         auth.headers()
@@ -304,7 +309,7 @@ def test_oauth2auth_leve_autherror_si_access_token_toujours_none_apres_refresh(
     """headers() lève AuthError plutôt que d'émettre 'Bearer None' si
     _access_token reste None après un _refresh() qui n'a pas levé
     (invariant cassé artificiellement, F178)."""
-    auth = OAuth2Auth("id", "s", "r")
+    auth = OAuth2Auth("id", "s", "r", token_url=_TOKEN_URL)
     monkeypatch.setattr(auth, "_refresh", lambda: None)
 
     with pytest.raises(AuthError):
@@ -314,19 +319,25 @@ def test_oauth2auth_leve_autherror_si_access_token_toujours_none_apres_refresh(
 def test_oauth2auth_leve_valueerror_si_parametre_vide() -> None:
     """OAuth2Auth refuse un identifiant ou jeton vide."""
     with pytest.raises(ValueError, match="client_id requis"):
-        OAuth2Auth("", "s", "r")
+        OAuth2Auth("", "s", "r", token_url=_TOKEN_URL)
 
 
 def test_oauth2auth_leve_valueerror_si_client_secret_vide() -> None:
     """OAuth2Auth refuse un client_secret vide."""
     with pytest.raises(ValueError, match="client_secret"):
-        OAuth2Auth("id", "", "r")
+        OAuth2Auth("id", "", "r", token_url=_TOKEN_URL)
 
 
 def test_oauth2auth_leve_valueerror_si_refresh_token_vide() -> None:
     """OAuth2Auth refuse un refresh_token vide."""
     with pytest.raises(ValueError, match="refresh_token"):
-        OAuth2Auth("id", "s", "")
+        OAuth2Auth("id", "s", "", token_url=_TOKEN_URL)
+
+
+def test_oauth2auth_leve_valueerror_si_token_url_vide() -> None:
+    """OAuth2Auth refuse un token_url vide ou blanc."""
+    with pytest.raises(ValueError, match="token_url requis"):
+        OAuth2Auth("id", "s", "r", token_url=" ")
 
 
 def _session_response(
@@ -669,7 +680,7 @@ def test_oauth2auth_refresh_token_invalide_ne_commite_pas_access_token(
         expires_in=3600,
         refresh_token=9999,
     )
-    auth = OAuth2Auth("id", "s", "ancien", session=session)
+    auth = OAuth2Auth("id", "s", "ancien", token_url=_TOKEN_URL, session=session)
 
     with pytest.raises(AuthError):
         auth.headers()
