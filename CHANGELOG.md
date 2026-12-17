@@ -2,6 +2,14 @@
 
 ## [Non publié]
 
+### ⚠️ Rupture
+
+- refactor(webapi)!: `OAuth2Auth` exige `token_url` (mot-clé, sans défaut) ; le défaut
+  Spotify est retiré et un `token_url` vide lève `ValueError`. Un socle générique ne
+  porte aucun défaut propre à un fournisseur. Migration :
+  `OAuth2Auth(id, secret, refresh, token_url="https://accounts.spotify.com/api/token")`
+  (T1, T2, F05).
+
 ## [5.2.4] - 2026-12-17
 
 ### Modifié
