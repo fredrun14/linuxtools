@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [5.2.4] - 2026-12-17
+
 ### Modifié
 
 - fix(credentials): `DotEnvCredentialProvider` lit le fichier sans interpolation :
