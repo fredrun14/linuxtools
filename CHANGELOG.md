@@ -2,6 +2,13 @@
 
 ## [Non publié]
 
+### Modifié
+
+- fix(credentials): `DotEnvCredentialProvider` lit le fichier sans interpolation :
+  `${VAR}` reste littéral au lieu d'être résolu depuis `os.environ` ou une autre clé,
+  même entre guillemets simples. Un `.env` qui s'appuyait sur `${VAR}` n'est plus résolu
+  (T1, F05).
+
 ## [5.2.3] - 2026-12-13
 
 ### Corrigé
