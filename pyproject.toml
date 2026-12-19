@@ -39,6 +39,14 @@ dependencies = [
 ]
 
 # =============================================================================
+# COMMANDES INSTALLÉES — `uv tool install` les pose dans ~/.local/bin/
+# =============================================================================
+
+[project.scripts]
+linuxtools-keepassxc = "linuxtools.keepassxc.cli:main"
+linuxtools-chain     = "linuxtools.chain.__main__:main"
+
+# =============================================================================
 # DÉPENDANCES OPTIONNELLES
 # =============================================================================
 
