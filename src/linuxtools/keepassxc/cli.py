@@ -44,7 +44,7 @@ def _query(tokens: Sequence[str]) -> EntryQuery:
     if len(words) > 1:
         msg = "requête : un seul mot attendu (et des NOM=VALEUR)"
         raise ValueError(msg)
-    attributes = dict(token.split("=", 1) for token in tokens if "=" in token)
+    attributes = dict(_attribute(token) for token in tokens if "=" in token)
     return EntryQuery(word=words[0] if words else None, attributes=attributes)
 
 
@@ -91,7 +91,7 @@ def _base_password(config: KeePassXCConfig, *, confirm: bool = False) -> str | N
     return password or None
 
 
-def _add(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+def _add(args: argparse.Namespace, client: KeePassXC) -> int:
     *folder, label = args.entry.split("/")
     secret = None if args.generate else _read_secret()
     # Défaut de longueur porté par NewEntry : transmise seulement si donnée
@@ -109,13 +109,13 @@ def _add(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> in
     return 0
 
 
-def _update(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+def _update(args: argparse.Namespace, client: KeePassXC) -> int:
     query = _query(args.query)
     client.update_secret(query, _read_secret())
     return 0
 
 
-def _clip(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:
         client.copy_to_clipboard(_query(args.query), args.delay)
@@ -124,11 +124,11 @@ def _clip(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> i
     return 0
 
 
-def _pipe(args: argparse.Namespace, client: KeePassXC, command: list[str]) -> int:
-    return client.pipe_secret(_query(args.query), command)
+def _pipe(args: argparse.Namespace, client: KeePassXC) -> int:
+    return client.pipe_secret(_query(args.query), args.command)
 
 
-_VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC, list[str]], int]] = {
+_VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC], int]] = {
     "add": _add,
     "update": _update,
     "clip": _clip,
@@ -163,8 +163,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
-    """Analyse ``argv`` ; pour ``pipe``, coupe la commande au premier ``--``."""
+def _parse(argv: Sequence[str]) -> argparse.Namespace:
+    """Analyse ``argv`` ; pour ``pipe``, coupe la commande au premier ``--``.
+
+    Returns:
+        Les arguments ; ``command`` porte la commande de ``pipe`` (sinon vide).
+    """
     arguments = list(argv)
     command: list[str] = []
     if arguments[:1] == ["pipe"] and "--" in arguments:
@@ -172,11 +176,12 @@ def _parse(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
         arguments, command = arguments[:cut], arguments[cut + 1 :]
     parser = _parser()
     args = parser.parse_args(arguments)
+    args.command = command
     if args.verb == "pipe" and not command:
         parser.error("pipe : « -- COMMANDE… » requis")
     if args.verb == "add" and args.length is not None and not args.generate:
         parser.error("--length n'a de sens qu'avec --generate")
-    return args, command
+    return args
 
 
 def _init(logger: Logger) -> int:
@@ -199,7 +204,7 @@ def main(argv: Sequence[str] | None = None, client: KeePassXC | None = None) -> 
     """
     logger = StderrLogger()
     try:
-        args, command = _parse(sys.argv[1:] if argv is None else argv)
+        args = _parse(sys.argv[1:] if argv is None else argv)
     except SystemExit as exc:  # argparse : usage (2) ou --help (0)
         return int(exc.code or 0)
     try:
@@ -208,7 +213,7 @@ def main(argv: Sequence[str] | None = None, client: KeePassXC | None = None) -> 
         if client is None:
             config = load_config()
             client = KeePassXC(config, logger, password=_base_password(config))
-        return _VERBS[args.verb](args, client, command)
+        return _VERBS[args.verb](args, client)
     except _Terminated:
         return _EXIT_SIGTERM
     except ValueError as exc:

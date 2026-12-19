@@ -2,16 +2,13 @@
 
 import dataclasses
 import getpass
-import io
 import os
 import runpy
 import signal
-import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType
-from typing import Any
 
 import pytest
 
@@ -24,39 +21,12 @@ from linuxtools.logging.stderr_logger import StderrLogger
 from .conftest import (
     MOT_DE_PASSE,
     SECRET_GITHUB,
+    EspionSpawn,
+    FauxStdin,
     creer_base,
+    ecrire_toml,
     fichiers,
 )
-
-
-class FauxSpawn:
-    """Faux `spawn` : enregistre les appels ; `wl-paste` rend le secret copié."""
-
-    def __init__(self, code: int = 0) -> None:
-        self.code = code
-        self.appels: list[tuple[list[str], dict[str, Any]]] = []
-        self.copie = b""
-
-    def __call__(
-        self, argv: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[Any]:
-        self.appels.append((argv, kwargs))
-        if argv[0] == "wl-copy" and "--clear" not in argv:
-            self.copie = kwargs["input"]
-        if argv[0] == "wl-paste":
-            return subprocess.CompletedProcess(argv, 0, stdout=self.copie)
-        return subprocess.CompletedProcess(argv, self.code)
-
-
-class FauxStdin:
-    """Entrée standard de remplacement (octets UTF-8, terminal ou non)."""
-
-    def __init__(self, contenu: bytes = b"", *, terminal: bool = False) -> None:
-        self.buffer = io.BytesIO(contenu)
-        self._terminal = terminal
-
-    def isatty(self) -> bool:
-        return self._terminal
 
 
 def _stdin(
@@ -71,28 +41,13 @@ def config(tmp_path: Path) -> KeePassXCConfig:
 
 
 @pytest.fixture
-def spawn() -> FauxSpawn:
-    return FauxSpawn()
+def spawn() -> EspionSpawn:
+    return EspionSpawn()
 
 
 @pytest.fixture
-def client(config: KeePassXCConfig, spawn: FauxSpawn) -> KeePassXC:
+def client(config: KeePassXCConfig, spawn: EspionSpawn) -> KeePassXC:
     return KeePassXC(config, StderrLogger(), spawn=spawn, sleep=lambda _: None)
-
-
-def _ecrire_toml(
-    racine: Path, monkeypatch: pytest.MonkeyPatch, config: KeePassXCConfig
-) -> None:
-    """Pose le TOML de `config` sous un XDG_CONFIG_HOME jetable."""
-    lignes = [f'database = "{config.database}"']
-    if config.key_file is not None:
-        lignes.append(f'key_file = "{config.key_file}"')
-    if config.password_file is not None:
-        lignes.append(f'password_file = "{config.password_file}"')
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(racine / "cfg"))
-    fichier = racine / "cfg" / "keepassxc-tools" / "keepassxc.toml"
-    fichier.parent.mkdir(parents=True)
-    fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -110,7 +65,7 @@ def temoin_sigterm() -> Iterator[Callable[[int, FrameType | None], None]]:
 def test_cli_add_update_clip_pipe(
     temoin_sigterm: Callable[[int, FrameType | None], None],
     client: KeePassXC,
-    spawn: FauxSpawn,
+    spawn: EspionSpawn,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -171,7 +126,7 @@ def test_cli_un_seul_mode(client: KeePassXC) -> None:
 def test_cli_codes_de_sortie(
     client: KeePassXC,
     config: KeePassXCConfig,
-    spawn: FauxSpawn,
+    spawn: EspionSpawn,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -191,7 +146,7 @@ def test_cli_codes_de_sortie(
 
 
 def test_cli_pipe_coupe_au_premier_double_tiret(
-    client: KeePassXC, spawn: FauxSpawn
+    client: KeePassXC, spawn: EspionSpawn
 ) -> None:
     code = main(["pipe", "forgejo", "--", "cmd", "--", "reste"], client)
 
@@ -200,11 +155,27 @@ def test_cli_pipe_coupe_au_premier_double_tiret(
 
 
 def test_cli_pipe_sans_commande_est_un_usage_invalide(
-    client: KeePassXC, spawn: FauxSpawn
+    client: KeePassXC, spawn: EspionSpawn
 ) -> None:
     assert main(["pipe", "forgejo"], client) == 2
     assert main(["pipe", "forgejo", "--"], client) == 2
     assert spawn.appels == []
+
+
+def test_cli_pipe_sans_commande_refuse_avant_toute_saisie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Sans client injecté ni configuration : seul le parseur peut rendre 2
+    # (la configuration absente rendrait 1), avant tout getpass
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "vide"))
+    _stdin(monkeypatch, terminal=True)
+
+    def interdit(_: str = "") -> str:
+        pytest.fail("aucune saisie attendue avant le refus du parseur")
+
+    monkeypatch.setattr(getpass, "getpass", interdit)
+
+    assert main(["pipe", "forgejo"]) == 2
 
 
 def test_cli_help_sans_configuration(
@@ -222,7 +193,7 @@ def test_cli_help_sans_configuration(
 def test_cli_sigterm_pendant_clip_efface_et_rend_143(
     temoin_sigterm: Callable[[int, FrameType | None], None],
     config: KeePassXCConfig,
-    spawn: FauxSpawn,
+    spawn: EspionSpawn,
 ) -> None:
     def interrompre(_: float) -> None:
         os.kill(os.getpid(), signal.SIGTERM)
@@ -240,7 +211,7 @@ def test_cli_mot_de_passe_getpass_si_terminal(
     config: KeePassXCConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Sans `password_file` en configuration, le mot de passe est demandé
-    _ecrire_toml(tmp_path, monkeypatch, dataclasses.replace(config, password_file=None))
+    ecrire_toml(tmp_path, monkeypatch, dataclasses.replace(config, password_file=None))
     saisies = iter([MOT_DE_PASSE, "secret-saisi"])
     monkeypatch.setattr(getpass, "getpass", lambda _="": next(saisies))
     _stdin(monkeypatch, terminal=True)
@@ -255,7 +226,7 @@ def test_cli_mot_de_passe_getpass_si_terminal(
 def test_cli_mot_de_passe_configure_aucun_prompt_meme_au_terminal(
     config: KeePassXCConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _ecrire_toml(tmp_path, monkeypatch, config)
+    ecrire_toml(tmp_path, monkeypatch, config)
     _stdin(monkeypatch, terminal=True)
 
     def interdit(_: str = "") -> str:
@@ -272,7 +243,7 @@ def test_cli_journal_sur_stderr(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _ecrire_toml(tmp_path, monkeypatch, config)
+    ecrire_toml(tmp_path, monkeypatch, config)
     _stdin(monkeypatch, b"s3cr3t-ok\n")
 
     assert main(["add", "Scripts/cli", "--user", "fred"]) == 0
@@ -317,7 +288,7 @@ def test_cli_init_cree_la_base_et_affiche_le_chemin(
 ) -> None:
     modele = creer_base(tmp_path)
     neuve = dataclasses.replace(modele, database=tmp_path / "neuve.kdbx")
-    _ecrire_toml(tmp_path, monkeypatch, neuve)
+    ecrire_toml(tmp_path, monkeypatch, neuve)
 
     assert main(["init"]) == 0
 
@@ -339,7 +310,7 @@ def test_cli_init_refuse_un_lien_casse_sans_creer_la_cible(
     cible = tmp_path / "cible-absente.kdbx"
     lien = tmp_path / "base.kdbx"
     lien.symlink_to(cible)
-    _ecrire_toml(tmp_path, monkeypatch, KeePassXCConfig(database=lien, key_file=cle))
+    ecrire_toml(tmp_path, monkeypatch, KeePassXCConfig(database=lien, key_file=cle))
 
     assert main(["init"]) == 1
 
@@ -354,7 +325,7 @@ def test_cli_init_mot_de_passe_saisi_deux_fois(
     cle.write_bytes(b"cle")
     cle.chmod(0o600)
     toml = KeePassXCConfig(database=tmp_path / "neuve.kdbx", key_file=cle)
-    _ecrire_toml(tmp_path, monkeypatch, toml)
+    ecrire_toml(tmp_path, monkeypatch, toml)
     _stdin(monkeypatch, terminal=True)
 
     saisies = iter(["un", "deux"])
@@ -374,7 +345,7 @@ def test_cli_init_saisie_vide_equivaut_a_aucun_mot_de_passe(
     cle.write_bytes(b"cle")
     cle.chmod(0o600)
     toml = KeePassXCConfig(database=tmp_path / "neuve.kdbx", key_file=cle)
-    _ecrire_toml(tmp_path, monkeypatch, toml)
+    ecrire_toml(tmp_path, monkeypatch, toml)
     _stdin(monkeypatch, terminal=True)
     monkeypatch.setattr(getpass, "getpass", lambda _="": "")
 

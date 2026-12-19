@@ -1,7 +1,12 @@
 """Bases jetables et journal espion du client `linuxtools.keepassxc`."""
 
+import io
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from linuxtools.keepass import Database, KdfAlgorithm, KdfSettings
 from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
@@ -107,3 +112,58 @@ def modifier_base(
 def fichiers(dossier: Path) -> set[str]:
     """Noms des fichiers de `dossier` (détecte un temporaire oublié)."""
     return {p.name for p in dossier.iterdir()}
+
+
+class EspionSpawn:
+    """Faux `spawn` : garde argv et options ; `wl-paste` rend le secret copié.
+
+    `code` est le code de retour des commandes ; `echecs` associe à une commande
+    (`argv[0]`, ou « wl-copy --clear ») l'exception qu'elle doit lever.
+    """
+
+    def __init__(
+        self, code: int = 0, echecs: dict[str, Exception] | None = None
+    ) -> None:
+        self.code = code
+        self.echecs = echecs or {}
+        self.appels: list[tuple[list[str], dict[str, Any]]] = []
+        self.copie = b""
+
+    def __call__(
+        self, argv: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[Any]:
+        self.appels.append((argv, kwargs))
+        cle = " ".join(argv[:2]) if "--clear" in argv else argv[0]
+        if cle in self.echecs:
+            raise self.echecs[cle]
+        if argv[0] == "wl-copy" and "--clear" not in argv:
+            self.copie = kwargs["input"]
+        if argv[0] == "wl-paste":
+            return subprocess.CompletedProcess(argv, 0, stdout=self.copie)
+        return subprocess.CompletedProcess(argv, self.code)
+
+
+class FauxStdin:
+    """Entrée standard de remplacement (octets UTF-8, terminal ou non)."""
+
+    def __init__(self, contenu: bytes = b"", *, terminal: bool = False) -> None:
+        self.buffer = io.BytesIO(contenu)
+        self._terminal = terminal
+
+    def isatty(self) -> bool:
+        return self._terminal
+
+
+def ecrire_toml(
+    racine: Path, monkeypatch: pytest.MonkeyPatch, config: KeePassXCConfig
+) -> None:
+    """Pose le TOML de `config` sous un XDG_CONFIG_HOME jetable."""
+    lignes = [f'database = "{config.database}"']
+    if config.key_file is not None:
+        lignes.append(f'key_file = "{config.key_file}"')
+    if config.password_file is not None:
+        lignes.append(f'password_file = "{config.password_file}"')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(racine / "cfg"))
+    fichier = racine / "cfg" / "keepassxc-tools" / "keepassxc.toml"
+    fichier.parent.mkdir(parents=True)
+    fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")

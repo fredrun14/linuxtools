@@ -10,13 +10,11 @@ ni sur stdout ou stderr.
 
 import dataclasses
 import getpass
-import io
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -29,9 +27,12 @@ from .conftest import (
     MOT_DE_PASSE,
     SECRET_FORGEJO,
     SECRET_GITHUB,
+    EspionSpawn,
+    FauxStdin,
     JournalEspion,
     _prive,
     creer_base,
+    ecrire_toml,
 )
 
 SECRET_NOUVEAU = "nouveau-secret-sentinelle"
@@ -46,38 +47,6 @@ SENTINELLES = (
     SECRET_NOUVEAU,
 )
 _FORGEJO = EntryQuery(word="forgejo")
-
-
-class EspionSpawn:
-    """Faux `spawn` : garde argv et options ; peut échouer sur une commande."""
-
-    def __init__(self, echecs: dict[str, Exception] | None = None) -> None:
-        self.echecs = echecs or {}
-        self.appels: list[tuple[list[str], dict[str, Any]]] = []
-        self.copie = b""
-
-    def __call__(
-        self, argv: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[Any]:
-        self.appels.append((argv, kwargs))
-        cle = " ".join(argv[:2]) if "--clear" in argv else argv[0]
-        if cle in self.echecs:
-            raise self.echecs[cle]
-        if argv[0] == "wl-copy" and "--clear" not in argv:
-            self.copie = kwargs["input"]
-        stdout = self.copie if argv[0] == "wl-paste" else None
-        return subprocess.CompletedProcess(argv, 0, stdout=stdout)
-
-
-class FauxStdin:
-    """Entrée standard de remplacement (octets, terminal ou non)."""
-
-    def __init__(self, contenu: bytes, *, terminal: bool) -> None:
-        self.buffer = io.BytesIO(contenu)
-        self._terminal = terminal
-
-    def isatty(self) -> bool:
-        return self._terminal
 
 
 @dataclass
@@ -105,16 +74,6 @@ class Env:
 
     def stdin(self, contenu: bytes, *, terminal: bool = False) -> None:
         self.monkeypatch.setattr(sys, "stdin", FauxStdin(contenu, terminal=terminal))
-
-    def toml(self, config: KeePassXCConfig) -> None:
-        """Pose la configuration TOML de `config` pour la CLI sans client injecté."""
-        lignes = [f'database = "{config.database}"']
-        if config.key_file is not None:
-            lignes.append(f'key_file = "{config.key_file}"')
-        self.monkeypatch.setenv("XDG_CONFIG_HOME", str(self.dossier / "cfg"))
-        fichier = self.dossier / "cfg" / "keepassxc-tools" / "keepassxc.toml"
-        fichier.parent.mkdir(parents=True)
-        fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
 def _nouvelle() -> NewEntry:
@@ -278,7 +237,7 @@ def _cli_pipe_ambigu(env: Env) -> None:
 
 def _cli_init(env: Env) -> None:
     config = _create_config(env)
-    env.toml(config)
+    ecrire_toml(env.dossier, env.monkeypatch, config)
     env.stdin(b"", terminal=True)
     env.monkeypatch.setattr(getpass, "getpass", lambda _="": MOT_DE_PASSE_INIT)
     env.codes.append(main(["init"]))
