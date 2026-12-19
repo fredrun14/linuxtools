@@ -13,7 +13,8 @@ _APP_NAME = "keepassxc-tools"
 _CONFIG_FILENAME = "keepassxc.toml"
 _EXAMPLE_FILENAME = "keepassxc.example.toml"
 _KEYS = frozenset({"database", "key_file", "password_file", "clipboard_delay"})
-_DELAY_RANGE = range(1, 301)
+# Bornes du délai d'effacement (secondes), partagées avec le client
+DELAY_RANGE = range(1, 301)
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class KeePassXCConfig:
             msg = "key_file ou password_file requis"
             raise ValueError(msg)
         if type(self.clipboard_delay) is not int or (
-            self.clipboard_delay not in _DELAY_RANGE
+            self.clipboard_delay not in DELAY_RANGE
         ):
             msg = "clipboard_delay doit être un entier de 1 à 300"
             raise ValueError(msg)

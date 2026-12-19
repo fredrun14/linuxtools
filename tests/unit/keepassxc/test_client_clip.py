@@ -106,7 +106,7 @@ def test_copy_efface_meme_si_sleep_interrompu(config: KeePassXCConfig) -> None:
     assert presse.contenu == ""
 
 
-@pytest.mark.parametrize("delai", [0, -1, 301])
+@pytest.mark.parametrize("delai", [0, -1, 301, True, 2.0])
 def test_copy_delai_hors_borne_refuse(config: KeePassXCConfig, delai: int) -> None:
     presse = FauxPressePapiers()
 

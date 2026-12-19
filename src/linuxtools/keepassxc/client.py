@@ -15,7 +15,7 @@ from typing import Any
 
 from linuxtools.filesystem import write_bytes_atomic
 from linuxtools.keepass import Database, Entry, EntryCriteria
-from linuxtools.keepassxc.config import KeePassXCConfig
+from linuxtools.keepassxc.config import DELAY_RANGE, KeePassXCConfig
 from linuxtools.keepassxc.exceptions import (
     AmbiguousEntryError,
     DatabaseChangedError,
@@ -33,7 +33,6 @@ SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 # Seam de processus : même signature que `subprocess.run` (faux dans les tests)
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]
 
-_MIN_DELAY, _MAX_DELAY = 1, 300
 _COMMAND_NOT_FOUND = 127  # convention shell
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
@@ -312,8 +311,8 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, secret vide ou `wl-copy` en échec.
         """
-        if delay is not None and not _MIN_DELAY <= delay <= _MAX_DELAY:
-            msg = f"délai hors borne [{_MIN_DELAY}, {_MAX_DELAY}] secondes"
+        if delay is not None and (type(delay) is not int or delay not in DELAY_RANGE):
+            msg = f"délai hors borne [{DELAY_RANGE[0]}, {DELAY_RANGE[-1]}] secondes"
             raise ValueError(msg)
         secret = self.get_secret(query)
         try:
