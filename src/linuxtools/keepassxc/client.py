@@ -2,18 +2,23 @@
 
 import os
 import re
+import secrets
 import stat
+import string
 from pathlib import Path
 
+from linuxtools.filesystem import write_bytes_atomic
 from linuxtools.keepass import Database, Entry
 from linuxtools.keepass._nodes import EntryCriteria
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.exceptions import (
     AmbiguousEntryError,
+    DatabaseChangedError,
+    EntryExistsError,
     EntryNotFoundError,
     KeePassXCError,
 )
-from linuxtools.keepassxc.models import EntryQuery
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -22,6 +27,7 @@ SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
+_ALPHABET = string.ascii_letters + string.digits
 
 
 def _read_file(path: Path, *, private: bool) -> bytes:
@@ -168,3 +174,62 @@ class KeePassXC:
             msg = f"secret vide : {'/'.join(entry.path)}"
             raise KeePassXCError(msg)
         return entry.password
+
+    def _commit(self, database: Database, original: bytes, path: Path) -> None:
+        """Écrit la base si le fichier n'a pas changé depuis sa lecture (F-16).
+
+        Args:
+            database: base modifiée en mémoire.
+            original: octets lus à l'ouverture.
+            path: fichier de la base.
+
+        Raises:
+            DatabaseChangedError: le fichier a changé (rien n'est écrit).
+        """
+        data = database.to_bytes()
+        if _read_file(path, private=False) != original:
+            msg = f"{path} : modifiée depuis sa lecture, écriture refusée"
+            raise DatabaseChangedError(msg)
+        write_bytes_atomic(path, data)
+
+    def add(self, entry: NewEntry) -> None:
+        """Inscrit une nouvelle entrée (n'écrase jamais une entrée existante).
+
+        Args:
+            entry: entrée à inscrire ; secret généré s'il n'est pas fourni.
+
+        Raises:
+            KeePassXCError: base non conforme, dossier absent, homonyme ou dans
+                la corbeille.
+            EntryExistsError: le libellé existe déjà dans le dossier.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        database, original, path = self._open()
+        try:
+            group = database.root.group_at(entry.folder)
+        except ValueError as exc:
+            msg = "dossier ambigu : plusieurs sous-groupes portent le même nom"
+            raise KeePassXCError(msg) from exc
+        if group is None:
+            msg = f"dossier absent : {'/'.join(entry.folder)}"
+            raise KeePassXCError(msg)
+        bin_ = database.recycle_bin
+        if bin_ is not None and list(entry.folder[: len(bin_.path)]) == bin_.path:
+            msg = "dossier dans la corbeille : inscription refusée"
+            raise KeePassXCError(msg)
+        if group.find_entries(recursive=False, title=entry.label):
+            msg = f"entrée déjà présente : {'/'.join([*entry.folder, entry.label])}"
+            raise EntryExistsError(msg)
+        secret = entry.secret or "".join(
+            secrets.choice(_ALPHABET) for _ in range(entry.length)
+        )
+        group.add_entry(
+            entry.label,
+            username=entry.username,
+            password=secret,
+            custom=entry.attributes,
+        )
+        self._commit(database, original, path)
+        self._logger.log_info(
+            f"Entrée inscrite : {'/'.join([*entry.folder, entry.label])}"
+        )

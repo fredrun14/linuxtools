@@ -1,9 +1,10 @@
 """Bases jetables et journal espion du client `linuxtools.keepassxc`."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 from linuxtools.keepass import Database, KdfAlgorithm, KdfSettings
-from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER
+from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.logging.base import Logger
 
@@ -92,3 +93,17 @@ def creer_base(
             else None
         ),
     )
+
+
+def modifier_base(
+    config: KeePassXCConfig, modification: Callable[[Database], None]
+) -> None:
+    """Applique `modification` à la base de `config` puis la réécrit (préparation)."""
+    base, _, chemin = KeePassXC(config)._open()
+    modification(base)
+    chemin.write_bytes(base.to_bytes())
+
+
+def fichiers(dossier: Path) -> set[str]:
+    """Noms des fichiers de `dossier` (détecte un temporaire oublié)."""
+    return {p.name for p in dossier.iterdir()}
