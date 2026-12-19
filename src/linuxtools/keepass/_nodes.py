@@ -16,6 +16,8 @@ from itertools import chain
 from typing import Any, Self, TypedDict, Unpack
 from uuid import UUID, uuid4
 
+from linuxtools.keepass.exceptions import CorruptedDatabaseError
+
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
 _STRING_KEYS = {
     "title": "Title",
@@ -48,6 +50,7 @@ class EntryFields(TypedDict, total=False):
     icon: int
     autotype: "AutoType"
     custom: Mapping[str, str]  # champs personnalisés (non protégés)
+    attachments: Mapping[str, bytes]  # pièces jointes, créées ou remplacées
 
 
 class EntryUpdate(EntryFields, total=False):
@@ -278,6 +281,19 @@ def _checked_custom(custom: Mapping[str, str]) -> dict[str, str]:
     return {_custom_key(k): checked_text(v) for k, v in custom.items()}
 
 
+def _checked_attachments(attachments: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Pièces jointes dont les noms (comme une clé `custom`) et contenus sont contrôlés.
+
+    Raises:
+        TypeError: contenu autre que `bytes` (message sans la valeur).
+        ValueError: nom vide, réservé ou hors XML 1.0.
+    """
+    if not all(isinstance(v, bytes) for v in attachments.values()):
+        msg = "pièce jointe : des octets (bytes) sont attendus"
+        raise TypeError(msg)
+    return {_custom_key(k): v for k, v in attachments.items()}
+
+
 # Champ -> contrôle et normalisation (appliqués avant toute écriture).
 _ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_STRING_KEYS, checked_text),
@@ -285,6 +301,7 @@ _ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
     "icon": _icon_number,
     "autotype": _checked_autotype,
     "custom": _checked_custom,
+    "attachments": _checked_attachments,
 }
 _GROUP_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_GROUP_KEYS, checked_text),
@@ -692,7 +709,8 @@ class Entry(_Node):
             **fields: champs à écrire (`EntryUpdate`).
 
         Raises:
-            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
+            TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
+                pièce jointe autre que `bytes`.
             ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
@@ -714,9 +732,31 @@ class Entry(_Node):
             elif attr == "custom":
                 for key, text in value.items():
                     self._set_string(key, text, protect=False)
+            elif attr == "attachments":
+                for name, data in value.items():
+                    self._set_binary(name, data)
             else:
                 self._write_autotype(value)
         self._stamp("LastModificationTime")
+
+    def _set_binary(self, name: str, data: bytes) -> None:
+        """Ajoute `data` au pool et y pointe la pièce jointe `name` (créée au besoin).
+
+        `name` et `data` sont déjà contrôlés ; l'ancien binaire reste dans le pool.
+        """
+        binary = next(
+            (b for b in self._element.findall("Binary") if b.findtext("Key") == name),
+            None,
+        )
+        if binary is None:
+            binary = ET.Element("Binary")
+            binary.append(_text_element("Key", name))
+            self._element.insert(
+                _index_before(self._element, {"AutoType", "History"}), binary
+            )
+        # Octet d'indicateurs KDBX 4 : 0x01, protection en mémoire (comme KeePassXC)
+        self._pool.append(b"\x01" + data)
+        _child(binary, "Value").set("Ref", str(len(self._pool) - 1))
 
     def _write_autotype(self, auto: "AutoType") -> None:
         """Remplace `Enabled`, `DefaultSequence` et `Association`, garde le reste."""
@@ -794,15 +834,37 @@ class Entry(_Node):
             KeyError: champ personnalisé absent.
             ValueError: version d'historique.
         """
+        self._remove("String", key, "champ personnalisé absent", _RESERVED_KEYS)
+
+    def delete_attachment(self, name: str) -> None:
+        """Supprime une pièce jointe (son binaire reste dans le pool).
+
+        Args:
+            name: nom de la pièce jointe.
+
+        Raises:
+            KeyError: pièce jointe absente.
+            ValueError: version d'historique.
+        """
+        self._remove("Binary", name, "pièce jointe absente")
+
+    def _remove(
+        self, tag: str, key: str, missing: str, reserved: Collection[str] = ()
+    ) -> None:
+        """Retire l'enfant `tag` de clé `key` en archivant une version.
+
+        Raises:
+            KeyError: aucun enfant `tag` de clé `key` hors `reserved` (`missing`).
+            ValueError: version d'historique.
+        """
         self._require_live()
-        for string in self._element.findall("String"):
-            if string.findtext("Key") == key and key not in _RESERVED_KEYS:
+        for item in self._element.findall(tag):
+            if item.findtext("Key") == key and key not in reserved:
                 self._record_version()
-                self._element.remove(string)
+                self._element.remove(item)
                 self._stamp("LastModificationTime")
                 return
-        msg = "champ personnalisé absent"
-        raise KeyError(msg)
+        raise KeyError(missing)
 
     @property
     def path(self) -> list[str]:
@@ -839,6 +901,32 @@ class Entry(_Node):
     def custom_properties(self) -> dict[str, str]:
         """Champs personnalisés (clé -> valeur), hors champs standard."""
         return {k: v for k, v in self._strings() if k not in _RESERVED_KEYS}
+
+    @property
+    def attachments(self) -> dict[str, bytes]:
+        """Pièces jointes (nom -> octets, sans l'octet d'indicateurs KDBX 4).
+
+        Raises:
+            CorruptedDatabaseError: `Ref` absent, non entier ou hors du pool.
+        """
+        return {
+            b.findtext("Key", ""): self._pool[self._ref(b)][1:]
+            for b in self._element.findall("Binary")
+        }
+
+    def _ref(self, binary: ET.Element) -> int:
+        """Indice du pool désigné par `Binary/Value/@Ref`, contrôlé.
+
+        Raises:
+            CorruptedDatabaseError: `Ref` absent, non entier ou hors du pool
+                (message sans contenu).
+        """
+        value = binary.find("Value")
+        ref = "" if value is None else value.get("Ref", "")
+        if not (ref.isascii() and ref.isdigit()) or int(ref) >= len(self._pool):
+            msg = "pièce jointe : référence au pool absente ou invalide"
+            raise CorruptedDatabaseError(msg)
+        return int(ref)
 
 
 class Group(_Node):
@@ -894,7 +982,8 @@ class Group(_Node):
             L'entrée créée.
 
         Raises:
-            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
+            TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
+                pièce jointe autre que `bytes`.
             ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
         """
         values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)

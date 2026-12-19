@@ -13,6 +13,11 @@
   127 s'il est introuvable (T2).
 - feat(keepassxc): sous-commande `linuxtools-keepassxc ssh-add [--lifetime N]
   REQUÊTE…`, code de sortie de `ssh-add` (T3).
+- feat(keepass): pièces jointes KDBX 4 — `Entry.attachments` (nom → octets), clé
+  `attachments` de `add_entry` (aucune version) et `update` (une version, l'historique
+  garde l'ancien contenu), `Entry.delete_attachment(name)` (`KeyError` si absente) ;
+  contenu autre que `bytes` → `TypeError`, référence au pool invalide →
+  `CorruptedDatabaseError`, sans contenu dans les messages (T6).
 
 ### Modifié
 
