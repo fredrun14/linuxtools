@@ -112,3 +112,14 @@ def test_attachments_roundtrip_octets_exacts(
 
     assert _site(relue).attachments == {"pj.txt": octets}
     assert _site(relue).history[-1].attachments == {"pj.txt": b"contenu pj\n"}
+
+
+def test_update_custom_nouveau_string_avant_binary(riche: Database) -> None:
+    site = _site(riche)
+    ordre = ["String", "Binary", "AutoType", "History"]
+
+    site.update(custom={"nouveau": "x"})
+
+    balises = [c.tag for c in site._element if c.tag in ordre]
+    assert balises == sorted(balises, key=ordre.index)
+    assert site.custom_properties["nouveau"] == "x"

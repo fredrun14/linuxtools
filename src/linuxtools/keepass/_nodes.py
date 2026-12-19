@@ -694,11 +694,11 @@ class Entry(_Node):
         return found
 
     def _set_string(self, key: str, value: str, *, protect: bool) -> None:
-        """Écrit le `String` `key` (créé avant `AutoType` et `History`).
+        """Écrit le `String` `key` (créé avant `Binary`, `AutoType` et `History`).
 
         `key` et `value` sont déjà contrôlés ; l'appelant horodate.
         """
-        string = self._keyed_child("String", key, {"AutoType", "History"})
+        string = self._keyed_child("String", key, {"Binary", "AutoType", "History"})
         field = _child(string, "Value")
         field.text = value
         if protect:
