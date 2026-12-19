@@ -18,6 +18,9 @@
   garde l'ancien contenu), `Entry.delete_attachment(name)` (`KeyError` si absente) ;
   contenu autre que `bytes` → `TypeError`, référence au pool invalide →
   `CorruptedDatabaseError`, sans contenu dans les messages (T6).
+- test(keepass): interopérabilité des pièces jointes avec `keepassxc-cli` (A-26) —
+  écrites par `keepass` et exportées par `attachment-export`, importées par
+  `attachment-import` et relues par `keepass`, réécriture sans perte (T7).
 
 ### Modifié
 
