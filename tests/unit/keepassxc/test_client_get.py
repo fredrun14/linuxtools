@@ -24,10 +24,6 @@ def test_get_secret_retourne_le_secret(client: KeePassXC) -> None:
     assert client.get_secret(EntryQuery(word="forgejo")) == SECRET_FORGEJO
 
 
-def test_get_secret_par_mot(client: KeePassXC) -> None:
-    assert client.get_secret(EntryQuery(word="github")) == SECRET_GITHUB
-
-
 def test_get_secret_par_attribut(client: KeePassXC) -> None:
     assert client.get_secret(EntryQuery(attributes={"tag": "gh"})) == SECRET_GITHUB
 

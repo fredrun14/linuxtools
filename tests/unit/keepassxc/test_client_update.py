@@ -61,13 +61,16 @@ def test_update_secret_une_version_d_historique(config: KeePassXCConfig) -> None
     assert ancienne.password == SECRET_FORGEJO
 
 
-def test_update_secret_aucune_correspondance(config: KeePassXCConfig) -> None:
-    avant = config.database.read_bytes()
+def test_update_secret_aucune_correspondance(
+    config: KeePassXCConfig, tmp_path: Path
+) -> None:
+    avant, noms = config.database.read_bytes(), fichiers(tmp_path)
 
     with pytest.raises(EntryNotFoundError):
         KeePassXC(config).update_secret(EntryQuery(word="inconnu"), _NOUVEAU)
 
     assert config.database.read_bytes() == avant
+    assert fichiers(tmp_path) == noms
 
 
 def test_update_secret_ambigu_cite_les_chemins(config: KeePassXCConfig) -> None:
@@ -106,18 +109,6 @@ def test_update_refuse_si_fichier_modifie(
         KeePassXC(config).update_secret(_FORGEJO, _NOUVEAU)
 
     assert config.database.read_bytes() == b"modifie par ailleurs"
-
-
-def test_update_refus_laisse_la_base_intacte(
-    config: KeePassXCConfig, tmp_path: Path
-) -> None:
-    avant, noms = config.database.read_bytes(), fichiers(tmp_path)
-
-    with pytest.raises(EntryNotFoundError):
-        KeePassXC(config).update_secret(EntryQuery(word="inconnu"), _NOUVEAU)
-
-    assert config.database.read_bytes() == avant
-    assert fichiers(tmp_path) == noms
 
 
 def test_update_ne_laisse_aucun_temporaire(
