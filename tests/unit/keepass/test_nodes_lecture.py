@@ -12,7 +12,7 @@ from linuxtools.keepass._nodes import AutoType, Entry, Group
 def _groupe(arbre: ET.Element, nom: str) -> Group:
     """Le groupe `nom` de l'arbre de test."""
     return next(
-        Group(arbre, g) for g in arbre.iter("Group") if g.findtext("Name") == nom
+        Group(arbre, g, []) for g in arbre.iter("Group") if g.findtext("Name") == nom
     )
 
 
@@ -23,7 +23,7 @@ def _entree(arbre: ET.Element, titre: str) -> Entry:
 
 def _tous(arbre: ET.Element) -> list[Group]:
     """Tous les groupes de l'arbre de test."""
-    return [Group(arbre, g) for g in arbre.iter("Group")]
+    return [Group(arbre, g, []) for g in arbre.iter("Group")]
 
 
 def test_entry_champs_absents_vides(arbre: ET.Element) -> None:
@@ -102,4 +102,4 @@ def test_node_egalite(arbre: ET.Element) -> None:
     assert hash(entree) == hash(_entree(arbre, "site"))
     assert entree != _entree(arbre, "autre")
     assert entree != "site"
-    assert entree != Entry(parse_xml(ET.tostring(arbre)), entree._element)
+    assert entree != Entry(parse_xml(ET.tostring(arbre)), entree._element, [])

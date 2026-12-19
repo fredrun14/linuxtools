@@ -15,7 +15,7 @@ def _entree(arbre: ET.Element, titre: str) -> Entry:
     return next(
         e
         for g in arbre.iter("Group")
-        for e in Group(arbre, g).entries
+        for e in Group(arbre, g, []).entries
         if e.title == titre
     )
 
@@ -161,7 +161,7 @@ def test_add_entry_n_archive_rien(arbre: ET.Element) -> None:
 
 def _groupes(arbre: ET.Element) -> list[Group]:
     """Tous les groupes de l'arbre de test."""
-    return [Group(arbre, g) for g in arbre.iter("Group")]
+    return [Group(arbre, g, []) for g in arbre.iter("Group")]
 
 
 def test_vue_historique_lecture_seule(arbre: ET.Element) -> None:

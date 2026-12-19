@@ -1,8 +1,8 @@
 """Modèle d'une base KeePass : `Entry` et `Group`, vues sur l'arbre XML.
 
-Un nœud ne porte que le document (`KeePassFile`) et son élément : pas de
-`Logger`, pas de copie des données. Ni titre, ni nom, ni valeur de champ
-n'apparaissent dans un `repr`.
+Un nœud ne porte que le document (`KeePassFile`), son élément et le pool de
+binaires du document (pièces jointes) : pas de `Logger`, pas de copie des
+données. Ni titre, ni nom, ni valeur de champ n'apparaissent dans un `repr`.
 """
 
 import base64
@@ -316,17 +316,18 @@ def _refuse_str(value: object, name: str) -> None:
         raise TypeError(msg)
 
 
-def find_recycle_bin(root: ET.Element) -> "Group | None":
+def find_recycle_bin(root: ET.Element, pool: list[bytes]) -> "Group | None":
     """Groupe désigné par `Meta/RecycleBinUUID`.
 
     Args:
         root: élément racine du document (`KeePassFile`).
+        pool: binaires du document, portés par la vue rendue.
 
     Returns:
         Le groupe, ou `None` s'il n'existe pas.
     """
     found = _recycle_bin_element(root)
-    return None if found is None else Group(root, found)
+    return None if found is None else Group(root, found, pool)
 
 
 def _recycle_bin_element(root: ET.Element) -> ET.Element | None:
@@ -426,17 +427,24 @@ class _Node:
     """Identité et position d'un nœud (`Entry` ou `Group`) dans le document."""
 
     def __init__(
-        self, root: ET.Element, element: ET.Element, *, archived: bool = False
+        self,
+        root: ET.Element,
+        element: ET.Element,
+        pool: list[bytes],
+        *,
+        archived: bool = False,
     ) -> None:
         """Crée la vue.
 
         Args:
             root: élément racine du document (`KeePassFile`).
             element: élément `Entry` ou `Group` du nœud.
+            pool: binaires du document (octet d'indicateurs compris), partagé.
             archived: vue d'une version de l'historique (lecture seule).
         """
         self._root = root
         self._element = element
+        self._pool = pool
         self._archived = archived
 
     @property
@@ -448,7 +456,7 @@ class _Node:
     def parent(self) -> "Group | None":
         """Groupe contenant le nœud, `None` pour le groupe racine."""
         parent = self._parent_element()
-        return Group(self._root, parent) if parent.tag == "Group" else None
+        return Group(self._root, parent, self._pool) if parent.tag == "Group" else None
 
     def _parent_element(self) -> ET.Element:
         """Élément parent, retrouvé depuis la racine du document.
@@ -510,7 +518,11 @@ class _Node:
                 de ses descendants.
         """
         target = next(
-            (g for g in self._root.iter("Group") if Group(self._root, g) == group),
+            (
+                g
+                for g in self._root.iter("Group")
+                if Group(self._root, g, self._pool) == group
+            ),
             None,
         )
         if target is None or _contains(self._element, target):
@@ -748,7 +760,7 @@ class Entry(_Node):
         et `path` y lèvent `ValueError`.
         """
         return [
-            Entry(self._root, e, archived=True)
+            Entry(self._root, e, self._pool, archived=True)
             for e in self._element.findall("History/Entry")
         ]
 
@@ -795,7 +807,7 @@ class Entry(_Node):
     @property
     def path(self) -> list[str]:
         """Noms des groupes depuis la racine (exclue), puis titre de l'entrée."""
-        return [*Group(self._root, self._parent_element()).path, self.title]
+        return [*Group(self._root, self._parent_element(), self._pool).path, self.title]
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -903,7 +915,7 @@ class Group(_Node):
                 ET.Element("History"),
             ]
         )
-        entry = Entry(self._root, element)
+        entry = Entry(self._root, element, self._pool)
         entry._write(values)  # noqa: SLF001 - création : pas de version à archiver
         self._element.append(element)
         return entry
@@ -922,7 +934,7 @@ class Group(_Node):
             TypeError: champ inconnu ou icône booléenne.
         """
         element = new_group_element(name)
-        group = type(self)(self._root, element)
+        group = type(self)(self._root, element, self._pool)
         group.update(**fields)
         self._element.append(element)
         return group
@@ -955,7 +967,7 @@ class Group(_Node):
         return [
             entry
             for element in scope
-            for entry in Group(self._root, element).entries
+            for entry in Group(self._root, element, self._pool).entries
             if all(_ENTRY_TESTS[k](entry, v) for k, v in criteria.items())
         ]
 
@@ -975,7 +987,10 @@ class Group(_Node):
             TypeError: critère inconnu.
         """
         check_fields(criteria, _GROUP_TESTS)
-        groups = (type(self)(self._root, e) for e in self._scan(recursive=recursive))
+        groups = (
+            type(self)(self._root, e, self._pool)
+            for e in self._scan(recursive=recursive)
+        )
         return [
             g for g in groups if all(_GROUP_TESTS[k](g, v) for k, v in criteria.items())
         ]
@@ -1007,9 +1022,14 @@ class Group(_Node):
     @property
     def entries(self) -> list[Entry]:
         """Entrées directes du groupe."""
-        return [Entry(self._root, e) for e in self._element.findall("Entry")]
+        return [
+            Entry(self._root, e, self._pool) for e in self._element.findall("Entry")
+        ]
 
     @property
     def subgroups(self) -> list[Self]:
         """Sous-groupes directs."""
-        return [type(self)(self._root, g) for g in self._element.findall("Group")]
+        return [
+            type(self)(self._root, g, self._pool)
+            for g in self._element.findall("Group")
+        ]

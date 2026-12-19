@@ -14,6 +14,12 @@
 - feat(keepassxc): sous-commande `linuxtools-keepassxc ssh-add [--lifetime N]
   REQUÊTE…`, code de sortie de `ssh-add` (T3).
 
+### Modifié
+
+- refactor(keepass): les vues `Entry` et `Group` portent le pool de binaires du
+  document (pièces jointes), passé par `Database` ; aucun changement d'API publique
+  ni de comportement (T5).
+
 ## [6.2.0] - 2026-12-19
 
 ### Ajouté
