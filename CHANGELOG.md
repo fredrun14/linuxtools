@@ -11,7 +11,8 @@
   `linuxtools-keepassxc` exige l'extra `keepass` ; `python -m` reste équivalent
   (T1, T2, T3).
 - docs: installation, mise à jour (nouveau tag ; `--force` seulement si un
-  exécutable du même nom existe déjà) et désinstallation des commandes (F3) ; exemples des modules `chain` et `keepassxc` réécrits avec elles (T5).
+  exécutable du même nom existe déjà) et désinstallation des commandes (F3) ;
+  exemples des modules `chain` et `keepassxc` réécrits avec elles (T5).
 
 ### Modifié
 
