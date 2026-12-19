@@ -14,7 +14,7 @@
   exécutable du même nom existe déjà) et désinstallation des commandes (F3) ;
   exemples des modules `chain` et `keepassxc` réécrits avec elles (T5).
 
-### Modifié
+### Corrigé
 
 - fix(keepass): extra `keepass` absent : le message nomme l'extra et donne la
   réinstallation `uv tool install "linuxtools[keepass] @ …"` en plus de
