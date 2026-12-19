@@ -297,8 +297,8 @@ class KeePassXC:
         """Copie le secret dans le presse-papiers, puis l'efface après un délai.
 
         L'effacement n'a lieu que si le presse-papiers contient encore le secret
-        (`wl-paste`), même si l'attente est interrompue. Wayland seul
-        (`wl-clipboard`).
+        ou s'il est illisible (`wl-paste`), même si l'attente est interrompue.
+        Wayland seul (`wl-clipboard`).
 
         Args:
             query: mot entier du titre et/ou attributs.
@@ -356,8 +356,9 @@ class KeePassXC:
     def pipe_secret(self, query: EntryQuery, command: Sequence[str]) -> int:
         """Écrit le secret sur le stdin d'une commande, sans shell.
 
-        Le secret ne passe ni par argv, ni par l'environnement, ni par un
-        fichier. Stdout et stderr de la commande ne sont pas capturés.
+        Le secret est écrit en octets UTF-8 (indépendants de la locale) ; il ne
+        passe ni par argv, ni par l'environnement, ni par un fichier. Stdout et
+        stderr de la commande ne sont pas capturés.
 
         Args:
             query: mot entier du titre et/ou attributs.
