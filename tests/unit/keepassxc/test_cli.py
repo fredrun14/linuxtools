@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from linuxtools.keepassxc.cli import _Sigterm, _Terminated, main
+from linuxtools.keepassxc.cli import _Interruption, _Terminated, main
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery
@@ -309,16 +309,16 @@ def test_cli_premier_sigterm_hors_attente_n_empeche_pas_l_effacement(
     assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
 
 
-def test_sigterm_handler_ne_leve_qu_une_fois_par_attente() -> None:
-    sigterm = _Sigterm()
-    sigterm._waiting = True
+def test_interruption_handler_ne_leve_qu_une_fois_par_attente() -> None:
+    signals = _Interruption()
+    signals._waiting = True
 
     with pytest.raises(_Terminated):
-        sigterm.handler(signal.SIGTERM, None)
+        signals.handler(signal.SIGTERM, None)
 
-    assert sigterm._waiting is False
-    sigterm.handler(signal.SIGINT, None)
-    assert sigterm.received == signal.SIGTERM  # le premier signal fixe le code
+    assert signals._waiting is False
+    signals.handler(signal.SIGINT, None)
+    assert signals.received == signal.SIGTERM  # le premier signal fixe le code
 
 
 def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
@@ -326,12 +326,12 @@ def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
     config: KeePassXCConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = _Sigterm.waiting
+    original = _Interruption.waiting
     entrees: list[int] = []
     declenchements: list[int] = []
 
     @contextlib.contextmanager
-    def waiting_puis_sigterm(self: _Sigterm) -> Iterator[None]:
+    def waiting_puis_sigterm(self: _Interruption) -> Iterator[None]:
         """SIGTERM reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
         entrees.append(1)
         if len(entrees) == 1:  # lecture du secret : contexte inchangé
@@ -344,7 +344,7 @@ def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
         os.kill(os.getpid(), signal.SIGTERM)
         yield
 
-    monkeypatch.setattr(_Sigterm, "waiting", waiting_puis_sigterm)
+    monkeypatch.setattr(_Interruption, "waiting", waiting_puis_sigterm)
 
     class SpawnInterrompu(EspionSpawn):
         """Reçoit un second SIGTERM au moment de lire le presse-papiers."""
@@ -631,11 +631,11 @@ def test_cli_sigint_au_retour_de_enter_puis_sigterm_pendant_wl_paste_rend_130(
     config: KeePassXCConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = _Sigterm.waiting
+    original = _Interruption.waiting
     entrees: list[int] = []
 
     @contextlib.contextmanager
-    def waiting_puis_sigint(self: _Sigterm) -> Iterator[None]:
+    def waiting_puis_sigint(self: _Interruption) -> Iterator[None]:
         """SIGINT reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
         entrees.append(1)
         if len(entrees) == 1:  # lecture du secret : contexte inchangé
@@ -647,7 +647,7 @@ def test_cli_sigint_au_retour_de_enter_puis_sigterm_pendant_wl_paste_rend_130(
         os.kill(os.getpid(), signal.SIGINT)
         yield
 
-    monkeypatch.setattr(_Sigterm, "waiting", waiting_puis_sigint)
+    monkeypatch.setattr(_Interruption, "waiting", waiting_puis_sigint)
     spawn = _SpawnSignal({"wl-paste": signal.SIGTERM})
     client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
 

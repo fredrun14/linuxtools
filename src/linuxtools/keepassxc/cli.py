@@ -33,7 +33,7 @@ class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
     """
 
 
-class _Sigterm:
+class _Interruption:
     """Note SIGTERM et SIGINT ; ne lève ``_Terminated`` que dans ``waiting``.
 
     Le masque de signaux n'est jamais modifié : il serait hérité par
@@ -149,20 +149,20 @@ def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
     # SIGTERM et SIGINT n'interrompent que la lecture du secret (rien n'est
     # copié) et l'attente : copie et effacement ne le sont jamais. Un signal reçu
     # ailleurs rend 143/130 une fois l'effacement fait.
-    sigterm = _Sigterm()
+    signals = _Interruption()
     with contextlib.ExitStack() as restore:
         # SIGINT d'abord : un Ctrl-C pendant la pose de SIGTERM est alors noté,
         # sans KeyboardInterrupt qui laisserait SIGTERM non restauré
         for signum in (signal.SIGINT, signal.SIGTERM):
             # Restauré à la sortie, même si la pose du suivant échoue
             restore.callback(
-                signal.signal, signum, signal.signal(signum, sigterm.handler)
+                signal.signal, signum, signal.signal(signum, signals.handler)
             )
         client.copy_to_clipboard(
-            _query(args.query), args.delay, waiting=sigterm.waiting
+            _query(args.query), args.delay, waiting=signals.waiting
         )
-        if sigterm.received:
-            raise _Terminated(sigterm.received)
+        if signals.received:
+            raise _Terminated(signals.received)
     return 0
 
 
