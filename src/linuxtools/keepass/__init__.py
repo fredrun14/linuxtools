@@ -12,8 +12,10 @@ try:
     import Cryptodome  # noqa: F401 - sonde de présence de l'extra
 except ModuleNotFoundError as exc:
     msg = (
-        f"Le module « {exc.name} » est absent : "
-        "installer avec : pip install 'linuxtools[keepass]'"
+        f"Le module « {exc.name} » est absent : l'extra « keepass » est requis. "
+        "Venv : pip install 'linuxtools[keepass]' ; commande installée par "
+        'uv tool : uv tool install --force "linuxtools[keepass] @ '
+        'git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"'
     )
     raise ModuleNotFoundError(msg, name=exc.name) from exc
 

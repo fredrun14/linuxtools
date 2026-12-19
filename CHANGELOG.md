@@ -13,6 +13,12 @@
 - docs: installation, mise à jour (`uv tool install --force`) et désinstallation des
   commandes ; exemples des modules `chain` et `keepassxc` réécrits avec elles (T5).
 
+### Modifié
+
+- fix(keepass): extra `keepass` absent : le message nomme l'extra et donne la
+  réinstallation `uv tool install --force "linuxtools[keepass] @ …"` en plus de
+  `pip install 'linuxtools[keepass]'` (F1).
+
 ## [6.1.0] - 2026-12-19
 
 ### Ajouté
