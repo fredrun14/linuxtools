@@ -1,4 +1,6 @@
-"""CLI ``python -m linuxtools.chain install|uninstall <toml>``.
+"""CLI ``linuxtools-chain install|uninstall <toml>``.
+
+Équivalent : ``python -m linuxtools.chain``.
 
 Mince : lit la chaîne, choisit l'exécuteur (local ou SSH selon ``--host``) et
 délègue à ``ChainInstaller``. Codes de sortie : 0 succès, 1 échec de phase ou
@@ -111,7 +113,7 @@ class _ChainCommand(CliCommand):
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """`python -m linuxtools.chain install|uninstall <toml> [--host …] [--dry-run]`.
+    """`linuxtools-chain install|uninstall <toml> [--host …] [--dry-run]`.
 
     Args:
         argv: Arguments (``sys.argv[1:]`` si None).
@@ -122,7 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger = StderrLogger()
     commands = [_ChainCommand("install", logger), _ChainCommand("uninstall", logger)]
     parser = argparse.ArgumentParser(
-        prog="python -m linuxtools.chain",
+        prog="linuxtools-chain",
         description="Installe ou désinstalle une chaîne de services systemd.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)

@@ -53,4 +53,5 @@ def test_project_scripts_help_sort_en_code_0(
 
     # Assert
     assert code == 0
-    assert capsys.readouterr().out.startswith("usage:")
+    # L'usage affiche la commande installée, pas « python -m … » (F2)
+    assert capsys.readouterr().out.startswith(f"usage: {commande} ")
