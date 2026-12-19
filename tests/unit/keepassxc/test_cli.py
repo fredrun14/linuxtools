@@ -372,7 +372,8 @@ def test_cli_clip_ne_bloque_pas_sigterm_dans_les_processus_lances(
 def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
     config: KeePassXCConfig,
 ) -> None:
-    client = KeePassXC(config, spawn=EspionSpawn(), sleep=lambda _: None)
+    spawn = EspionSpawn()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
     resultat: list[object] = []
 
     def lancer() -> None:
@@ -384,6 +385,7 @@ def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
     fil.join()
 
     assert resultat == [2, False]  # ValueError du signal : usage, masque intact
+    assert spawn.appels == []  # rien copié
 
 
 def test_cli_clip_conserve_le_masque_de_signaux_de_l_appelant(

@@ -146,17 +146,15 @@ def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
     # Un signal reçu ailleurs rend 143 une fois l'effacement fait.
     sigterm = _Sigterm()
     previous = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, sigterm.handler)
     try:
-        signal.signal(signal.SIGTERM, sigterm.handler)
         client.copy_to_clipboard(
             _query(args.query), args.delay, waiting=sigterm.waiting()
         )
         if sigterm.received:
             raise _Terminated
     finally:
-        # Hors thread principal, signal.signal a déjà échoué : rien à restaurer
-        with contextlib.suppress(ValueError):
-            signal.signal(signal.SIGTERM, previous)
+        signal.signal(signal.SIGTERM, previous)
     return 0
 
 
