@@ -715,7 +715,8 @@ class Entry(_Node):
         Raises:
             TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
                 pièce jointe autre que `bytes`.
-            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
+            ValueError: clé de `custom` ou nom de pièce jointe vide, réservé ou
+                hors XML 1.0.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
         if not values:
@@ -980,7 +981,8 @@ class Group(_Node):
         Raises:
             TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
                 pièce jointe autre que `bytes`.
-            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
+            ValueError: clé de `custom` ou nom de pièce jointe vide, réservé ou
+                hors XML 1.0.
         """
         values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)
         auto = ET.Element("AutoType")

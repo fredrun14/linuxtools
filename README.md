@@ -3731,10 +3731,14 @@ Acceptation A-11 (relecture et réécriture sans perte de **copies** de vos base
   et KDF sont fixés à la création.
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
   (aucune base de référence produite par KeePassXC).
-- Pièces jointes : le nom suit la règle d'une clé `custom`, le contenu doit être en
-  `bytes` (`TypeError` sinon) ; une référence au pool invalide lève
-  `CorruptedDatabaseError`. Un binaire remplacé ou supprimé reste dans le fichier
-  (historique, pas de ramasse-miettes) jusqu'à une sauvegarde par KeePassXC.
+- Pièces jointes : à l'écriture, le nom est contrôlé comme une clé `custom` — vide,
+  réservé (`Title`, `UserName`, `Password`, `URL`, `Notes`) ou hors XML 1.0 →
+  `ValueError` ; une pièce de ce nom créée par KeePassXC reste lisible et supprimable.
+  Le contenu doit être en `bytes` (`TypeError` sinon). Une référence au pool absente,
+  invalide ou hors du pool lève `CorruptedDatabaseError`, de même qu'un `<Value>`
+  portant son contenu en ligne (sans `Ref`) : valide en KDBX mais non produit par
+  KeePassXC, il n'est pas pris en charge. Un binaire remplacé ou supprimé reste dans
+  le fichier (historique, pas de ramasse-miettes) jusqu'à une sauvegarde par KeePassXC.
 - Fixtures et couverture : `tests/fixtures/keepass/README.md`.
 
 ---
