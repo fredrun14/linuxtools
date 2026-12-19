@@ -297,18 +297,19 @@ def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
     config: KeePassXCConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    enter = contextlib._GeneratorContextManager.__enter__
+    original = _Sigterm.waiting
+    declenchements: list[int] = []
 
-    def enter_puis_sigterm(self: Any) -> Any:
+    @contextlib.contextmanager
+    def waiting_puis_sigterm(self: _Sigterm) -> Iterator[None]:
         """SIGTERM reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
-        resultat = enter(self)
-        if self.gen.__qualname__ == "_Sigterm.waiting":
-            os.kill(os.getpid(), signal.SIGTERM)
-        return resultat
+        cm = original(self)  # gardé : sa finalisation baisserait le drapeau
+        cm.__enter__()
+        declenchements.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+        yield
 
-    monkeypatch.setattr(
-        contextlib._GeneratorContextManager, "__enter__", enter_puis_sigterm
-    )
+    monkeypatch.setattr(_Sigterm, "waiting", waiting_puis_sigterm)
 
     class SpawnInterrompu(EspionSpawn):
         """Reçoit un second SIGTERM au moment de lire le presse-papiers."""
@@ -324,6 +325,7 @@ def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
     client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
 
     assert main(["clip", "forgejo"], client) == 143
+    assert declenchements == [1]
     effacements = [argv for argv, _ in spawn.appels if "--clear" in argv]
     assert effacements == [["wl-copy", "--clear"]]
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
