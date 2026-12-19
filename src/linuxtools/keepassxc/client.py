@@ -445,6 +445,7 @@ class KeePassXC:
             try:
                 current = self._spawn(
                     ["wl-paste", "--no-newline"],
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     check=False,
@@ -456,8 +457,15 @@ class KeePassXC:
             except OSError:
                 still_ours = True
             if still_ours:
+                # Ni stdin ni stderr du terminal (ici et pour wl-paste) : avec
+                # `stty tostop`, un groupe d'arrière-plan qui y écrit est stoppé
+                # (SIGTTOU) et l'attente ne finit pas. L'échec se voit au code.
                 cleared = self._spawn(
-                    ["wl-copy", "--clear"], check=False, process_group=0
+                    ["wl-copy", "--clear"],
+                    stdin=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    process_group=0,
                 )
                 if cleared.returncode:  # non nul, ou négatif si tué
                     msg = "wl-copy --clear a échoué : presse-papiers non effacé"
