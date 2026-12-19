@@ -90,6 +90,7 @@ class Env:
     spawn: EspionSpawn
     monkeypatch: pytest.MonkeyPatch
     objets: list[object] = field(default_factory=list)
+    codes: list[int] = field(default_factory=list)
 
     def client(self, mot_de_passe: str = MOT_DE_PASSE) -> KeePassXC:
         client = KeePassXC(
@@ -244,7 +245,7 @@ def _pipe_ambigu(env: Env) -> None:
 
 def _cli(env: Env, argv: list[str], stdin: bytes = b"") -> None:
     env.stdin(stdin)
-    main(argv, env.client())
+    env.codes.append(main(argv, env.client()))
 
 
 def _cli_add(env: Env) -> None:
@@ -280,9 +281,9 @@ def _cli_init(env: Env) -> None:
     env.toml(config)
     env.stdin(b"", terminal=True)
     env.monkeypatch.setattr(getpass, "getpass", lambda _="": MOT_DE_PASSE_INIT)
-    main(["init"])
+    env.codes.append(main(["init"]))
     # Deuxième appel : base existante
-    main(["init"])
+    env.codes.append(main(["init"]))
 
 
 SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
@@ -317,6 +318,19 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "cli_init": (_cli_init, False),
 }
 
+# Codes de retour attendus de `main` par scénario CLI : un court-circuit avant la
+# lecture du secret ne doit pas laisser le scénario vert (F27)
+CODES: dict[str, tuple[int, ...]] = {
+    "cli_add": (0,),
+    "cli_update": (0,),
+    "cli_update_ambigu": (1,),
+    "cli_update_non_utf8": (2,),
+    "cli_clip": (0,),
+    "cli_pipe": (0,),
+    "cli_pipe_ambigu": (1,),
+    "cli_init": (0, 1),
+}
+
 
 def _chaine(erreur: BaseException) -> list[BaseException]:
     """L'exception et toute sa chaîne `__cause__` / `__context__`."""
@@ -349,6 +363,7 @@ def test_aucune_fuite_du_secret(
         levees.append(erreur)
 
     assert bool(levees) is doit_lever
+    assert tuple(env.codes) == CODES.get(scenario, ())
     sortie = capsys.readouterr()
     textes = [sortie.out, sortie.err, *env.journal.messages]
     textes += [repr(objet) for objet in env.objets]
