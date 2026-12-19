@@ -8,7 +8,9 @@ import runpy
 import signal
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import pytest
@@ -93,7 +95,20 @@ def _ecrire_toml(
     fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
+@pytest.fixture
+def temoin_sigterm() -> Iterator[Callable[[int, FrameType | None], None]]:
+    """Pose un gestionnaire SIGTERM témoin, restauré à la fin du test."""
+
+    def temoin(_signum: int, _frame: FrameType | None) -> None:
+        pass
+
+    avant = signal.signal(signal.SIGTERM, temoin)
+    yield temoin
+    signal.signal(signal.SIGTERM, avant)
+
+
 def test_cli_add_update_clip_pipe(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
     client: KeePassXC,
     spawn: FauxSpawn,
     monkeypatch: pytest.MonkeyPatch,
@@ -109,6 +124,7 @@ def test_cli_add_update_clip_pipe(
     assert client.get_secret(EntryQuery(word="nouveau")) == "second-secret"
 
     assert main(["clip", "--delay", "5", "tag=n"], client) == 0
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
     assert spawn.appels[0][1]["input"] == b"second-secret"
 
     assert main(["pipe", "tag=n", "--", "age", "-e"], client) == 0
@@ -204,19 +220,20 @@ def test_cli_help_sans_configuration(
 
 
 def test_cli_sigterm_pendant_clip_efface_et_rend_143(
-    config: KeePassXCConfig, spawn: FauxSpawn
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    spawn: FauxSpawn,
 ) -> None:
     def interrompre(_: float) -> None:
         os.kill(os.getpid(), signal.SIGTERM)
 
-    avant = signal.getsignal(signal.SIGTERM)
     client = KeePassXC(config, spawn=spawn, sleep=interrompre)
 
     code = main(["clip", "forgejo"], client)
 
     assert code == 143
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
-    assert signal.getsignal(signal.SIGTERM) == avant
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
 
 
 def test_cli_mot_de_passe_getpass_si_terminal(
@@ -233,6 +250,20 @@ def test_cli_mot_de_passe_getpass_si_terminal(
     assert code == 0
     client = KeePassXC(config)
     assert client.get_secret(EntryQuery(word="forgejo")) == "secret-saisi"
+
+
+def test_cli_mot_de_passe_configure_aucun_prompt_meme_au_terminal(
+    config: KeePassXCConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ecrire_toml(tmp_path, monkeypatch, config)
+    _stdin(monkeypatch, terminal=True)
+
+    def interdit(_: str = "") -> str:
+        pytest.fail("aucune saisie attendue : password_file est configuré")
+
+    monkeypatch.setattr(getpass, "getpass", interdit)
+
+    assert main(["add", "Scripts/g", "--user", "fred", "--generate"]) == 0
 
 
 def test_cli_journal_sur_stderr(
@@ -334,6 +365,23 @@ def test_cli_init_mot_de_passe_saisi_deux_fois(
     saisies = iter(["un", "un"])
     assert main(["init"]) == 0
     KeePassXC(toml, password="un")._open()
+
+
+def test_cli_init_saisie_vide_equivaut_a_aucun_mot_de_passe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cle = tmp_path / "cle.key"
+    cle.write_bytes(b"cle")
+    cle.chmod(0o600)
+    toml = KeePassXCConfig(database=tmp_path / "neuve.kdbx", key_file=cle)
+    _ecrire_toml(tmp_path, monkeypatch, toml)
+    _stdin(monkeypatch, terminal=True)
+    monkeypatch.setattr(getpass, "getpass", lambda _="": "")
+
+    assert main(["init"]) == 0
+
+    # Ouvrable par fichier-clé seul : aucun mot de passe vide n'a été posé
+    KeePassXC(toml)._open()
 
 
 def test_cli_module_executable(monkeypatch: pytest.MonkeyPatch) -> None:
