@@ -334,8 +334,10 @@ class KeePassXC:
         finally:
             # Octets, sans `--type` : il fait échouer wl-paste sur un contenu
             # non texte (image copiée), qui serait alors effacé à tort.
-            # Illisible (wl-paste en échec) : on efface par précaution. Aucune
-            # exception ici, pour ne pas masquer celle de l'attente.
+            # Illisible (wl-paste en échec) : on efface par précaution. Seul
+            # `wl-copy --clear` peut lever (OSError) : elle remplace alors
+            # l'exception de l'attente (gardée en `__context__`). Voulu : un
+            # effacement raté doit se voir, on ne l'avale pas.
             try:
                 current = self._spawn(
                     ["wl-paste", "--no-newline"],
