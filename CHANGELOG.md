@@ -17,7 +17,7 @@
 ### Modifié
 
 - fix(keepass): extra `keepass` absent : le message nomme l'extra et donne la
-  réinstallation `uv tool install --force "linuxtools[keepass] @ …"` en plus de
+  réinstallation `uv tool install "linuxtools[keepass] @ …"` en plus de
   `pip install 'linuxtools[keepass]'` (F1).
 - fix(keepassxc, chain): `--help` et les erreurs d'usage affichent
   `linuxtools-keepassxc` et `linuxtools-chain` au lieu de `python -m …` (F2).
