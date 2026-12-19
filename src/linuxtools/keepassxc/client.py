@@ -1,12 +1,19 @@
 """Client d'une base KeePassXC dédiée aux scripts (extra ``keepass``)."""
 
 import os
+import re
 import stat
 from pathlib import Path
 
-from linuxtools.keepass import Database
+from linuxtools.keepass import Database, Entry
+from linuxtools.keepass._nodes import EntryCriteria
 from linuxtools.keepassxc.config import KeePassXCConfig
-from linuxtools.keepassxc.exceptions import KeePassXCError
+from linuxtools.keepassxc.exceptions import (
+    AmbiguousEntryError,
+    EntryNotFoundError,
+    KeePassXCError,
+)
+from linuxtools.keepassxc.models import EntryQuery
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -105,3 +112,59 @@ class KeePassXC:
             )
             raise KeePassXCError(msg)
         return database, original, config.database
+
+    @staticmethod
+    def _find(database: Database, query: EntryQuery) -> Entry:
+        """Désigne l'unique entrée qui répond à la requête (échec fermé).
+
+        Le mot est cherché entier et sans casse dans le titre ; les attributs
+        sont comparés à l'égalité exacte ; la corbeille est exclue.
+
+        Args:
+            database: base ouverte.
+            query: critères (au moins un, garanti par `EntryQuery`).
+
+        Returns:
+            L'entrée trouvée.
+
+        Raises:
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances (chemins cités).
+        """
+        criteria: EntryCriteria = {}
+        if query.word is not None:
+            criteria["title"] = re.compile(
+                rf"(?<!\w){re.escape(query.word)}(?!\w)", re.IGNORECASE
+            )
+        if query.attributes:
+            criteria["custom"] = query.attributes
+        found = database.root.find_entries(**criteria)
+        if not found:
+            msg = "aucune entrée ne correspond à la requête"
+            raise EntryNotFoundError(msg)
+        if len(found) > 1:
+            paths = tuple("/".join(entry.path) for entry in found)
+            msg = f"plusieurs entrées correspondent : {', '.join(paths)}"
+            raise AmbiguousEntryError(msg, paths)
+        return found[0]
+
+    def get_secret(self, query: EntryQuery) -> str:
+        """Rend le mot de passe de l'entrée désignée.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+
+        Returns:
+            Le secret (jamais journalisé).
+
+        Raises:
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme, ou secret de l'entrée vide.
+        """
+        database, _, _ = self._open()
+        entry = self._find(database, query)
+        if not entry.password:
+            msg = f"secret vide : {'/'.join(entry.path)}"
+            raise KeePassXCError(msg)
+        return entry.password
