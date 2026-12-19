@@ -372,6 +372,28 @@ def test_cli_sigterm_pendant_wl_copy_efface_en_dernier_et_rend_143(
     assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
+def test_cli_sigterm_pendant_wl_copy_puis_pendant_wl_paste_efface_quand_meme(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    class SpawnInterrompu(EspionSpawn):
+        """Reçoit SIGTERM au premier ``wl-copy``, puis au ``wl-paste``."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            if not self.appels or argv[0] == "wl-paste":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnInterrompu()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    assert main(["clip", "forgejo"], client) == 143
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
+
+
 def test_cli_sigterm_pendant_get_secret_ecourte_l_attente(
     temoin_sigterm: Callable[[int, FrameType | None], None],
     config: KeePassXCConfig,
