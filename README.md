@@ -3857,7 +3857,7 @@ sur stderr.
 | Code | Signification |
 |---|---|
 | 0 | Succès |
-| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec, entrée refusée par `ssh-add` (marqueur ou en-tête) |
+| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec, entrée refusée par la sous-commande `ssh-add` (marqueur ou en-tête) |
 | 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne, `--lifetime` < 1 |
 | code de la commande | `pipe`, `ssh-add` (127 : commande introuvable) |
 | 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |
