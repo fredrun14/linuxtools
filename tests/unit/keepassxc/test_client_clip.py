@@ -61,8 +61,9 @@ class FauxPressePapiers:
         else:
             if self.copy_echoue is not None:
                 raise self.copy_echoue
-            assert kwargs["text"] is True  # `input` est alors une str
-            self.contenu = kwargs["input"].encode()
+            # Comme subprocess : une `str` n'est acceptée qu'avec `text=True`
+            assert isinstance(kwargs["input"], bytes)
+            self.contenu = kwargs["input"]
         return subprocess.CompletedProcess(argv, 0)
 
 
@@ -94,6 +95,19 @@ def test_copy_efface_apres_delai(config: KeePassXCConfig) -> None:
     assert contenu_pendant == [SECRET_FORGEJO.encode()]
     assert presse.contenu == b""
     assert presse.appels[0] == ["wl-copy", "--sensitive", "--type", "text/plain"]
+
+
+def test_copy_secret_non_ascii_transmis_en_utf8(config: KeePassXCConfig) -> None:
+    presse = FauxPressePapiers()
+    KeePassXC(config, JournalEspion()).update_secret(_FORGEJO, "päss é€")
+    pendant: list[bytes] = []
+
+    _client(config, presse, lambda _: pendant.append(presse.contenu)).copy_to_clipboard(
+        _FORGEJO
+    )
+
+    assert pendant == [b"p\xc3\xa4ss \xc3\xa9\xe2\x82\xac"]
+    assert presse.contenu == b""
 
 
 def test_copy_delai_par_defaut_de_la_configuration(config: KeePassXCConfig) -> None:
@@ -162,7 +176,7 @@ def test_copy_secret_jamais_en_argv(config: KeePassXCConfig) -> None:
     _client(config, presse).copy_to_clipboard(_FORGEJO)
 
     assert all(SECRET_FORGEJO not in mot for argv in presse.appels for mot in argv)
-    assert presse.options[0]["input"] == SECRET_FORGEJO
+    assert presse.options[0]["input"] == SECRET_FORGEJO.encode()
 
 
 def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
@@ -174,7 +188,7 @@ def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
     assert copie["stdout"] == subprocess.DEVNULL
     assert copie["stderr"] == subprocess.DEVNULL
     assert copie["check"] is True
-    assert copie["text"] is True
+    assert "text" not in copie
     assert presse.appels[1] == ["wl-paste", "--no-newline"]
     assert lecture["stdout"] == subprocess.PIPE
     assert lecture["stderr"] == subprocess.DEVNULL

@@ -321,11 +321,10 @@ class KeePassXC:
             # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv
             self._spawn(
                 ["wl-copy", "--sensitive", "--type", "text/plain"],
-                input=secret,
+                input=secret.encode(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=True,
-                text=True,
             )
         except (subprocess.CalledProcessError, FileNotFoundError) as exc:
             msg = "wl-copy a échoué : presse-papiers non alimenté"
@@ -385,7 +384,7 @@ class KeePassXC:
         try:
             # Liste fournie par l'appelant, jamais de shell
             return self._spawn(
-                list(command), input=secret, text=True, check=False
+                list(command), input=secret.encode(), check=False
             ).returncode
         except FileNotFoundError:
             return _COMMAND_NOT_FOUND

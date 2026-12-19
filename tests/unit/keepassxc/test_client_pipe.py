@@ -29,6 +29,9 @@ class FauxSpawn:
         self, argv: list[str], **kwargs: Any
     ) -> subprocess.CompletedProcess[Any]:
         self.appels.append((argv, kwargs))
+        # Comme subprocess : une `str` n'est acceptée qu'avec `text=True`
+        if not kwargs.get("text"):
+            assert isinstance(kwargs["input"], bytes)
         if self.echec is not None:
             raise self.echec
         return subprocess.CompletedProcess(argv, self.code)
@@ -46,14 +49,23 @@ def test_pipe_envoie_le_secret_sur_stdin(config: KeePassXCConfig) -> None:
 
     ((argv, options),) = spawn.appels
     assert argv == _COMMANDE
-    assert options["input"] == SECRET_FORGEJO
+    assert options["input"] == SECRET_FORGEJO.encode()
     assert options["check"] is False
-    assert options["text"] is True
+    assert "text" not in options
     assert "shell" not in options
     # Sortie non capturée : la commande hérite de stdout et stderr
     assert "stdout" not in options
     assert "stderr" not in options
     assert "capture_output" not in options
+
+
+def test_pipe_secret_non_ascii_transmis_en_utf8(config: KeePassXCConfig) -> None:
+    spawn = FauxSpawn()
+    KeePassXC(config, JournalEspion()).update_secret(_FORGEJO, "päss é€")
+
+    KeePassXC(config, JournalEspion(), spawn=spawn).pipe_secret(_FORGEJO, _COMMANDE)
+
+    assert spawn.appels[0][1]["input"] == b"p\xc3\xa4ss \xc3\xa9\xe2\x82\xac"
 
 
 def test_pipe_retourne_le_code_de_la_commande(config: KeePassXCConfig) -> None:
