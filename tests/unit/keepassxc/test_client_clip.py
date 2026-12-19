@@ -231,7 +231,7 @@ def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
     assert lecture["stderr"] == subprocess.DEVNULL
     assert "text" not in lecture
     assert effacement["check"] is False
-    # Ni stdin ni stderr du terminal : avec `stty tostop`, une écriture d'un
+    # Aucun descripteur du terminal : avec `stty tostop`, une écriture d'un
     # groupe d'arrière-plan le stopperait (SIGTTOU) et l'attente serait sans fin
     assert lecture.get("stdin") == subprocess.DEVNULL
     assert effacement.get("stdin") == subprocess.DEVNULL
