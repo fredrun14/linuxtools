@@ -36,6 +36,10 @@ def test_add_entry_attachments_zero_version(riche: Database) -> None:
 
     assert entree.attachments == {"id_ed25519": b"\x00secret"}
     assert entree.history == []
+    # Format KeePassXC : Binary avant AutoType et History, octet d'indicateurs 0x01
+    assert [c.tag for c in entree._element][-3:] == ["Binary", "AutoType", "History"]
+    ref = int(entree._element.findall("Binary/Value")[0].get("Ref", ""))
+    assert entree._pool[ref] == b"\x01\x00secret"
 
 
 def test_update_attachments_une_version_ancien_ref_en_historique(
