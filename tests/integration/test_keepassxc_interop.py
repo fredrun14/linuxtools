@@ -1,0 +1,117 @@
+"""Interopérabilité de `linuxtools.keepassxc` avec `keepassxc-cli` (A-09, A-15).
+
+Bases jetables créées par `KeePassXC.create` dans `tmp_path` (aucune base réelle) ;
+le mot de passe factice passe par un fichier `0600` et par le stdin de
+`keepassxc-cli`, jamais par argv ni par le journal.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
+from linuxtools.keepassxc.config import KeePassXCConfig
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.logging import StderrLogger
+
+_CLI = shutil.which("keepassxc-cli")
+# Mot de passe et secret factices, propres à ces tests.
+_MASTER = "mdp-maitre-jetable"
+_SECRET = "secret-jetable-interop"
+
+pytestmark = [
+    pytest.mark.integration,
+    # Hors CI l'outil peut manquer (saut) ; en CI son absence doit échouer.
+    pytest.mark.skipif(
+        _CLI is None and not os.environ.get("CI"),
+        reason="keepassxc-cli absent",
+    ),
+]
+
+
+def _cli(*args: str | Path, stdin: str = _MASTER) -> str:
+    """Lance `keepassxc-cli` (mot de passe sur stdin) et retourne sa sortie."""
+    assert _CLI is not None  # garanti : échec franc en CI sans l'outil
+    completed = subprocess.run(  # noqa: S603 - argv fixe, fichiers dans tmp_path
+        [_CLI, *map(str, args)],
+        input=f"{stdin}\n",
+        env={**os.environ, "LC_ALL": "C.UTF-8"},  # sortie anglaise, stable
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=True,
+    )
+    return completed.stdout
+
+
+@pytest.fixture(params=["cle", "mot-de-passe", "les-deux"])
+def base(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> Iterator[tuple[KeePassXC, list[str]]]:
+    """Base dédiée jetable, une entrée inscrite ; supprimée avec ses identifiants."""
+    key_file = password_file = None
+    options: list[str] = []
+    if request.param != "mot-de-passe":
+        # Fichier-clé XML v2 généré par KeePassXC (0400) ; la base KDBX 3 est jetée
+        key_file = tmp_path / "scripts.keyx"
+        _cli("db-create", "-k", key_file, tmp_path / "jetable.kdbx", stdin="")
+        options += ["-k", str(key_file)]
+    if request.param == "cle":
+        options.append("--no-password")
+    else:
+        password_file = tmp_path / "scripts.pass"
+        password_file.touch(mode=0o600)
+        password_file.write_text(_MASTER, encoding="utf-8")
+    config = KeePassXCConfig(
+        tmp_path / "scripts.kdbx", key_file=key_file, password_file=password_file
+    )
+    KeePassXC.create(config, StderrLogger())
+    client = KeePassXC(config, StderrLogger())
+    client.add(
+        NewEntry((), "Serveur", "alice", {"tag": "infra", "service": "ssh"}, _SECRET)
+    )
+    yield client, [*options, str(config.database)]
+    shutil.rmtree(tmp_path)
+
+
+def test_interop_keepassxc_cli_relit_entrees_attributs_tags(
+    base: tuple[KeePassXC, list[str]],
+) -> None:
+    """KeePassXC relit la base créée puis écrite : format, marqueur, entrée (A-09)."""
+    _, options = base
+
+    info = _cli("db-info", "-q", *options)
+    assert SCRIPTS_DB_MARKER in info
+    assert "Cipher: AES 256-bit\n" in info
+    assert "KDF: Argon2id " in info
+    assert _cli("ls", "-q", "-R", *options) == "Serveur\n"
+    attributes = ("tag", "service", "UserName", "Password")
+    flags = [arg for name in attributes for arg in ("-a", name)]
+    shown = _cli("show", "-q", "-s", *flags, *options, "Serveur")
+    assert shown == f"infra\nssh\nalice\n{_SECRET}\n"
+
+
+def test_interop_inscription_puis_lecture_par_tag(
+    base: tuple[KeePassXC, list[str]],
+) -> None:
+    """Le secret inscrit est relu par son tag (A-01)."""
+    client, _ = base
+
+    assert client.get_secret(EntryQuery(attributes={"tag": "infra"})) == _SECRET
+
+
+def test_interop_pipe_secret_vers_cat(
+    base: tuple[KeePassXC, list[str]], capfd: pytest.CaptureFixture[str]
+) -> None:
+    """`cat` reçoit exactement le secret sur son stdin (A-15)."""
+    client, _ = base
+    capfd.readouterr()
+
+    assert client.pipe_secret(EntryQuery(word="Serveur"), ["cat"]) == 0
+    assert capfd.readouterr().out == _SECRET
