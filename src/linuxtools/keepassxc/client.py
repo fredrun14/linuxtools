@@ -7,7 +7,11 @@ import re
 import secrets
 import stat
 import string
+import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from linuxtools.filesystem import write_bytes_atomic
 from linuxtools.keepass import Database, Entry, EntryCriteria
@@ -26,6 +30,10 @@ from linuxtools.logging.console_logger import ConsoleLogger
 # Mot de la description qui désigne la base dédiée (F-18) : sans lui, refus.
 SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 
+# Seam de processus : même signature que `subprocess.run` (faux dans les tests)
+Spawn = Callable[..., subprocess.CompletedProcess[Any]]
+
+_MIN_DELAY, _MAX_DELAY = 1, 300
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -80,6 +88,8 @@ class KeePassXC:
         logger: Logger | None = None,
         *,
         password: str | None = None,
+        spawn: Spawn = subprocess.run,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """Prépare le client (aucune lecture avant le premier appel).
 
@@ -90,8 +100,12 @@ class KeePassXC:
                 injecte un `StderrLogger` pour garder stdout au secret.
             password: mot de passe de la base ; à défaut, lu dans
                 `config.password_file`.
+            spawn: lanceur de processus (`subprocess.run` par défaut).
+            sleep: attente (`time.sleep` par défaut).
         """
         self._config = config
+        self._spawn = spawn
+        self._sleep = sleep
         self._logger = logger or ConsoleLogger()
         self._password = password
 
@@ -187,6 +201,10 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, ou secret de l'entrée vide.
         """
+        return self._reveal(query)
+
+    def _reveal(self, query: EntryQuery) -> str:
+        """Ouvre la base et rend le secret non vide de l'entrée désignée."""
         database, _, _ = self._open()
         entry = self._find(database, query)
         if not entry.password:
@@ -278,3 +296,54 @@ class KeePassXC:
         entry.update(password=secret)
         self._commit(database, original, path)
         self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
+
+    def copy_to_clipboard(self, query: EntryQuery, delay: int | None = None) -> None:
+        """Copie le secret dans le presse-papiers, puis l'efface après un délai.
+
+        L'effacement n'a lieu que si le presse-papiers contient encore le secret
+        (`wl-paste`), même si l'attente est interrompue. Wayland seul
+        (`wl-clipboard`).
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            delay: secondes avant effacement, dans [1, 300] ; à défaut,
+                `config.clipboard_delay`.
+
+        Raises:
+            ValueError: délai hors borne (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme, secret vide ou `wl-copy` en échec.
+        """
+        if delay is not None and not _MIN_DELAY <= delay <= _MAX_DELAY:
+            msg = f"délai hors borne [{_MIN_DELAY}, {_MAX_DELAY}] secondes"
+            raise ValueError(msg)
+        secret = self._reveal(query)
+        try:
+            # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv
+            self._spawn(
+                ["wl-copy", "--sensitive", "--type", "text/plain"],
+                input=secret,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                text=True,
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            msg = "wl-copy a échoué : presse-papiers non alimenté"
+            raise KeePassXCError(msg) from exc
+        try:
+            self._sleep(delay or self._config.clipboard_delay)
+        finally:
+            current = self._spawn(
+                ["wl-paste", "--no-newline"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                text=True,
+            )
+            if current.stdout == secret:
+                self._spawn(
+                    ["wl-copy", "--clear"],
+                    check=False,
+                )
