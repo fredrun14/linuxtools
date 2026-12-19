@@ -682,21 +682,23 @@ class Entry(_Node):
         flags = {c.tag: c.text for c in self._root.iterfind("Meta/MemoryProtection/*")}
         return flags.get(f"Protect{key}") == "True"
 
+    def _keyed_child(self, tag: str, key: str, before: Collection[str]) -> ET.Element:
+        """Enfant `tag` de clé `key`, créé au besoin avant les balises `before`."""
+        found = next(
+            (c for c in self._element.findall(tag) if c.findtext("Key") == key), None
+        )
+        if found is None:
+            found = ET.Element(tag)
+            found.append(_text_element("Key", key))
+            self._element.insert(_index_before(self._element, before), found)
+        return found
+
     def _set_string(self, key: str, value: str, *, protect: bool) -> None:
         """Écrit le `String` `key` (créé avant `AutoType` et `History`).
 
         `key` et `value` sont déjà contrôlés ; l'appelant horodate.
         """
-        string = next(
-            (s for s in self._element.findall("String") if s.findtext("Key") == key),
-            None,
-        )
-        if string is None:
-            string = ET.Element("String")
-            string.append(_text_element("Key", key))
-            self._element.insert(
-                _index_before(self._element, {"AutoType", "History"}), string
-            )
+        string = self._keyed_child("String", key, {"AutoType", "History"})
         field = _child(string, "Value")
         field.text = value
         if protect:
@@ -746,16 +748,7 @@ class Entry(_Node):
 
         `name` et `data` sont déjà contrôlés ; l'ancien binaire reste dans le pool.
         """
-        binary = next(
-            (b for b in self._element.findall("Binary") if b.findtext("Key") == name),
-            None,
-        )
-        if binary is None:
-            binary = ET.Element("Binary")
-            binary.append(_text_element("Key", name))
-            self._element.insert(
-                _index_before(self._element, {"AutoType", "History"}), binary
-            )
+        binary = self._keyed_child("Binary", name, {"AutoType", "History"})
         # Octet d'indicateurs KDBX 4 : 0x01, protection en mémoire (comme KeePassXC)
         self._pool.append(b"\x01" + data)
         _child(binary, "Value").set("Ref", str(len(self._pool) - 1))
