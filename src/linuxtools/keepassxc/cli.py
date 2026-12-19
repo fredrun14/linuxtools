@@ -1,4 +1,6 @@
-"""CLI ``python -m linuxtools.keepassxc`` : add, update, clip, pipe, init.
+"""CLI ``linuxtools-keepassxc`` : add, update, clip, pipe, init.
+
+Équivalent : ``python -m linuxtools.keepassxc``.
 
 Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
 
@@ -181,7 +183,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC], int]] = {
 def _parser() -> argparse.ArgumentParser:
     """Construit l'analyseur (sans lire la configuration)."""
     parser = argparse.ArgumentParser(
-        prog="python -m linuxtools.keepassxc",
+        prog="linuxtools-keepassxc",
         description="Base KeePassXC dédiée aux scripts. Le secret ne sort jamais "
         "sur stdout ; il est lu sur stdin (ou par getpass), jamais en option.",
     )

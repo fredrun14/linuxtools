@@ -120,6 +120,26 @@ pip install "git+https://github.com/user/linuxtools.git[credentials]"
 pip install "git+https://github.com/user/linuxtools.git[validation,credentials]"
 ```
 
+### Commandes en ligne (`uv tool`)
+
+Deux commandes s'installent dans `~/.local/bin/`, sans `python -m` ni venv à
+activer : `linuxtools-keepassxc` (exige l'extra `keepass`) et `linuxtools-chain`.
+
+```bash
+# Installer un tag
+uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"
+
+# Mettre à jour : même commande avec le nouveau tag (--force seulement si un
+# exécutable du même nom existe déjà dans ~/.local/bin/)
+uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"
+
+# Désinstaller
+uv tool uninstall linuxtools
+```
+
+Sans l'extra `keepass`, seule `linuxtools-chain` fonctionne. Chaque commande reste
+équivalente à `python -m linuxtools.keepassxc` et `python -m linuxtools.chain`.
+
 ### Installation sans accès Git (copie directe)
 
 ```bash
@@ -421,7 +441,7 @@ linuxtools/
 │   │   └── installer.py         # NotifiedJobInstaller
 │   └── keepassxc/
 │       ├── client.py            # KeePassXC (base dédiée aux scripts)
-│       ├── cli.py               # python -m linuxtools.keepassxc
+│       ├── cli.py               # linuxtools-keepassxc (python -m linuxtools.keepassxc)
 │       ├── config.py            # KeePassXCConfig, load_config
 │       ├── models.py            # NewEntry, EntryQuery
 │       ├── exceptions.py        # KeePassXCError et dérivées
@@ -3582,6 +3602,9 @@ génère 3 unités par chaîne (`<nom>-chain.timer`, `<nom>-chain.service`,
 `<nom>-chain-run.service`) et un runtime stdlib seule copié sur la cible ; les unités
 d'étape ne sont jamais modifiées. Local ou SSH, scope système ou utilisateur.
 
+Commande `linuxtools-chain` (voir *Commandes en ligne*), équivalente à
+`python -m linuxtools.chain`.
+
 ```toml
 name = "maj-stacks"             # ^[a-z0-9][a-z0-9-]{0,40}$
 scope = "system"                # system | user
@@ -3605,9 +3628,9 @@ unit = "stacks-apply.service"
 ```
 
 ```bash
-python -m linuxtools.chain install maj-stacks.toml --dry-run          # simule, sondes en lecture seule
-python -m linuxtools.chain install maj-stacks.toml --host pve         # installe sur un hôte SSH
-python -m linuxtools.chain uninstall maj-stacks.toml                  # retire les unités de la chaîne
+linuxtools-chain install maj-stacks.toml --dry-run          # simule, sondes en lecture seule
+linuxtools-chain install maj-stacks.toml --host pve         # installe sur un hôte SSH
+linuxtools-chain uninstall maj-stacks.toml                  # retire les unités de la chaîne
 ```
 
 | Élément | Comportement |
@@ -3633,8 +3656,8 @@ saute malgré tout, l'étape compte comme un succès et la suite est lancée. `n
 plus : la clé est refusée comme toute clé inconnue.
 
 ```bash
-python -m linuxtools.chain --help          # install | uninstall
-python -m linuxtools.chain install --help  # toml, --host, --user, --ssh-option, --dry-run
+linuxtools-chain --help          # install | uninstall
+linuxtools-chain install --help  # toml, --host, --user, --ssh-option, --dry-run
 ```
 
 ---
@@ -3717,6 +3740,9 @@ Le module travaille sur une base KeePassXC **dédiée aux scripts**, jamais sur 
 base personnelle : toute base dont la description ne contient pas le mot
 `linuxtools-keepassxc:scripts` est refusée avant la moindre recherche ou écriture.
 
+Commande `linuxtools-keepassxc` (voir *Commandes en ligne*), équivalente à
+`python -m linuxtools.keepassxc`.
+
 ### Prérequis
 
 ```bash
@@ -3754,7 +3780,7 @@ base à fichier-clé seul.
 ### Créer la base
 
 ```bash
-python -m linuxtools.keepassxc init   # écrit le chemin de la base sur stdout
+linuxtools-keepassxc init   # écrit le chemin de la base sur stdout
 ```
 
 `init` (ou `KeePassXC.create(config, logger=None, *, password=None)`) crée une base vide
@@ -3813,12 +3839,12 @@ lèvent `CredentialsError` du module `keepass`.
 ### CLI
 
 ```bash
-python -m linuxtools.keepassxc init
-python -m linuxtools.keepassxc add Infra/forgejo --user ci --attr tag=ci   # secret : stdin ou getpass
-python -m linuxtools.keepassxc add Infra/sauvegarde --user borg --generate --length 40
-python -m linuxtools.keepassxc update forgejo                             # nouveau secret : stdin ou getpass
-python -m linuxtools.keepassxc clip --delay 20 forgejo
-python -m linuxtools.keepassxc pipe forgejo tag=ci -- COMMANDE ARG…
+linuxtools-keepassxc init
+linuxtools-keepassxc add Infra/forgejo --user ci --attr tag=ci   # secret : stdin ou getpass
+linuxtools-keepassxc add Infra/sauvegarde --user borg --generate --length 40
+linuxtools-keepassxc update forgejo                             # nouveau secret : stdin ou getpass
+linuxtools-keepassxc clip --delay 20 forgejo
+linuxtools-keepassxc pipe forgejo tag=ci -- COMMANDE ARG…
 ```
 
 Une requête CLI est un mot au plus, plus des `NOM=VALEUR` (attributs). Le secret n'est
@@ -3858,20 +3884,20 @@ est celui de la commande.
 
 ```bash
 # systemd-creds : chiffre pour une unité utilisateur (« - » = lire stdin)
-python -m linuxtools.keepassxc pipe forgejo -- \
+linuxtools-keepassxc pipe forgejo -- \
     systemd-creds encrypt --user --name=forgejo - forgejo.cred
 # Unité système : « sudo systemd-creds encrypt --name=forgejo - /etc/credstore.encrypted/forgejo.cred »
 # (sudo demande son mot de passe sur le terminal, pas sur stdin ; variante non exécutée ici).
 
 # age : sans fichier d'entrée, age chiffre son stdin.
 # Syntaxe non vérifiée (age absent du poste de rédaction) : contrôler avec `age --help`.
-python -m linuxtools.keepassxc pipe forgejo -- \
+linuxtools-keepassxc pipe forgejo -- \
     age -r age1exempledestinataire -o forgejo.age
 
 # sops : un secret brut n'est pas un document YAML/JSON, d'où le type binary.
 # Syntaxe non vérifiée (sops absent du poste de rédaction) : contrôler avec
 # `sops encrypt --help` de votre version (sous-commande `encrypt` : sops >= 3.9).
-python -m linuxtools.keepassxc pipe forgejo -- \
+linuxtools-keepassxc pipe forgejo -- \
     sops encrypt --input-type binary --output-type binary \
     --age age1exempledestinataire --output forgejo.enc /dev/stdin
 ```
@@ -3903,8 +3929,8 @@ stdin, jamais en option :
 
 ```bash
 # « emettre-jeton » : la commande de l'appelant qui produit le jeton sur stdout
-emettre-jeton | python -m linuxtools.keepassxc update forgejo
-python -m linuxtools.keepassxc update forgejo   # au terminal : saisie par getpass
+emettre-jeton | linuxtools-keepassxc update forgejo
+linuxtools-keepassxc update forgejo   # au terminal : saisie par getpass
 ```
 
 `printf 'jeton' | …` met le jeton dans l'historique du shell : à éviter.

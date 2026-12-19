@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "linuxtools"
-version = "6.1.0"
+version = "6.2.0"
 description = "Bibliothèque utilitaire Python pour systèmes Linux"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -37,6 +37,14 @@ classifiers = [
 dependencies = [
     "platformdirs>=4.12",
 ]
+
+# =============================================================================
+# COMMANDES INSTALLÉES — `uv tool install` les pose dans ~/.local/bin/
+# =============================================================================
+
+[project.scripts]
+linuxtools-keepassxc = "linuxtools.keepassxc.cli:main"
+linuxtools-chain     = "linuxtools.chain.__main__:main"
 
 # =============================================================================
 # DÉPENDANCES OPTIONNELLES

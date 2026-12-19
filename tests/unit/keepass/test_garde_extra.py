@@ -20,7 +20,13 @@ def test_import_sans_extra_message_installation(
         importlib.import_module("linuxtools.keepass")
 
     # Assert
-    assert "pip install 'linuxtools[keepass]'" in str(info.value)
+    message = str(info.value)
+    assert "extra « keepass »" in message
+    assert "pip install 'linuxtools[keepass]'" in message
+    assert (
+        'uv tool install "linuxtools[keepass] @ '
+        'git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"'
+    ) in message
     assert info.value.name == "Cryptodome"
 
 
