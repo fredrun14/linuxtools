@@ -233,3 +233,29 @@ class KeePassXC:
         self._logger.log_info(
             f"Entrée inscrite : {'/'.join([*entry.folder, entry.label])}"
         )
+
+    def update_secret(self, query: EntryQuery, secret: str) -> None:
+        """Remplace le mot de passe de l'entrée désignée (une version d'historique).
+
+        Titre, utilisateur, dossier, attributs et tag restent inchangés ;
+        ni l'ancien ni le nouveau secret n'est journalisé.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            secret: nouveau secret, non vide.
+
+        Raises:
+            ValueError: secret vide (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        if not secret:
+            msg = "secret vide refusé"
+            raise ValueError(msg)
+        database, original, path = self._open()
+        entry = self._find(database, query)
+        entry.update(password=secret)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
