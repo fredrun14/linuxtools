@@ -311,11 +311,37 @@ def test_cli_sigterm_pendant_wl_copy_efface_en_dernier_et_rend_143(
             return super().__call__(argv, **kwargs)
 
     spawn = SpawnInterrompu()
-    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+    attentes: list[float] = []
+    client = KeePassXC(config, spawn=spawn, sleep=attentes.append)
 
     assert main(["clip", "forgejo"], client) == 143
+    # Signal déjà reçu : l'attente est écourtée, l'effacement suit seul
+    assert attentes == []
     assert spawn.appels[0][0][0] == "wl-copy"
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
+
+
+def test_cli_sigterm_pendant_get_secret_ecourte_l_attente(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    spawn: EspionSpawn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attentes: list[float] = []
+    client = KeePassXC(config, spawn=spawn, sleep=attentes.append)
+    lire = client.get_secret
+
+    def lire_interrompu(query: EntryQuery) -> str:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return lire(query)
+
+    monkeypatch.setattr(client, "get_secret", lire_interrompu)
+
+    assert main(["clip", "forgejo"], client) == 143
+    assert attentes == []
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
 def test_cli_clip_ne_bloque_pas_sigterm_dans_les_processus_lances(

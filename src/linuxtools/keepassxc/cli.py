@@ -52,6 +52,9 @@ class _Sigterm:
         """Rend SIGTERM interrupteur le temps de l'attente de ``clip``."""
         self._waiting = True
         try:
+            # Signal reçu avant l'attente : l'écourter, l'effacement suit
+            if self.received:
+                raise _Terminated
             yield
         finally:
             self._waiting = False
