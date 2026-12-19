@@ -495,23 +495,55 @@ def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
 
 
 def test_cli_clip_echec_du_second_gestionnaire_restaure_le_premier(
-    temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
     client: KeePassXC,
     spawn: EspionSpawn,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     poser = signal.signal
 
-    def poser_sauf_sigint(signum: int, handler: Any) -> Any:
-        if signum == signal.SIGINT:
+    def poser_sauf_sigterm(signum: int, handler: Any) -> Any:
+        if signum == signal.SIGTERM:
             raise ValueError("refusé")
         return poser(signum, handler)
 
-    monkeypatch.setattr(signal, "signal", poser_sauf_sigint)
+    monkeypatch.setattr(signal, "signal", poser_sauf_sigterm)
 
     assert main(["clip", "forgejo"], client) == 2
     assert spawn.appels == []
-    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+    assert signal.getsignal(signal.SIGINT) is temoin_sigint
+
+
+def test_cli_clip_ctrl_c_pendant_la_pose_des_gestionnaires_restaure_sigterm(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    client: KeePassXC,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CtrlC(Exception):  # noqa: N818 - remplace KeyboardInterrupt
+        """Levée par le gestionnaire SIGINT d'origine."""
+
+    def lever(_signum: int, _frame: FrameType | None) -> None:
+        raise CtrlC
+
+    poser = signal.signal
+
+    def poser_puis_ctrl_c(signum: int, handler: Any) -> Any:
+        """Ctrl-C juste après la pose du gestionnaire SIGTERM de ``clip``."""
+        avant = poser(signum, handler)
+        if signum == signal.SIGTERM and hasattr(handler, "__self__"):
+            os.kill(os.getpid(), signal.SIGINT)
+        return avant
+
+    avant_sigint = poser(signal.SIGINT, lever)
+    try:
+        monkeypatch.setattr(signal, "signal", poser_puis_ctrl_c)
+        with contextlib.suppress(CtrlC):
+            main(["clip", "forgejo"], client)
+        monkeypatch.undo()
+        assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+        assert signal.getsignal(signal.SIGINT) is lever
+    finally:
+        poser(signal.SIGINT, avant_sigint)
 
 
 def test_cli_sigint_pendant_l_attente_l_ecourte_efface_et_rend_130(

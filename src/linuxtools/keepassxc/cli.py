@@ -150,7 +150,9 @@ def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
     # sont jamais. Un signal reçu ailleurs rend 143/130 une fois l'effacement fait.
     sigterm = _Sigterm()
     with contextlib.ExitStack() as restore:
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        # SIGINT d'abord : un Ctrl-C pendant la pose de SIGTERM est alors noté,
+        # sans KeyboardInterrupt qui laisserait SIGTERM non restauré
+        for signum in (signal.SIGINT, signal.SIGTERM):
             # Restauré à la sortie, même si la pose du suivant échoue
             restore.callback(
                 signal.signal, signum, signal.signal(signum, sigterm.handler)
