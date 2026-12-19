@@ -54,16 +54,45 @@ def client(config: KeePassXCConfig, spawn: EspionSpawn) -> KeePassXC:
     return KeePassXC(config, StderrLogger(), spawn=spawn, sleep=lambda _: None)
 
 
-@pytest.fixture
-def temoin_sigterm() -> Iterator[Callable[[int, FrameType | None], None]]:
-    """Pose un gestionnaire SIGTERM témoin, restauré à la fin du test."""
+def _temoin(signum: int) -> Iterator[Callable[[int, FrameType | None], None]]:
+    """Pose un gestionnaire témoin pour ``signum``, restauré à la fin du test."""
 
     def temoin(_signum: int, _frame: FrameType | None) -> None:
         pass
 
-    avant = signal.signal(signal.SIGTERM, temoin)
+    avant = signal.signal(signum, temoin)
     yield temoin
-    signal.signal(signal.SIGTERM, avant)
+    signal.signal(signum, avant)
+
+
+@pytest.fixture
+def temoin_sigterm() -> Iterator[Callable[[int, FrameType | None], None]]:
+    yield from _temoin(signal.SIGTERM)
+
+
+@pytest.fixture
+def temoin_sigint() -> Iterator[Callable[[int, FrameType | None], None]]:
+    # Remplace KeyboardInterrupt : un SIGINT non intercepté ne stoppe pas pytest
+    yield from _temoin(signal.SIGINT)
+
+
+class _SpawnSignal(EspionSpawn):
+    """Envoie un signal au processus au lancement d'une commande donnée.
+
+    ``signaux`` associe un mot d'argv (``wl-paste``, ``--clear``) au signal.
+    """
+
+    def __init__(self, signaux: dict[str, int]) -> None:
+        super().__init__()
+        self.signaux = signaux
+
+    def __call__(
+        self, argv: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[Any]:
+        for mot, signum in self.signaux.items():
+            if mot in argv:
+                os.kill(os.getpid(), signum)
+        return super().__call__(argv, **kwargs)
 
 
 def test_cli_add_update_clip_pipe(
@@ -288,8 +317,8 @@ def test_sigterm_handler_ne_leve_qu_une_fois_par_attente() -> None:
         sigterm.handler(signal.SIGTERM, None)
 
     assert sigterm._waiting is False
-    sigterm.handler(signal.SIGTERM, None)
-    assert sigterm.received is True
+    sigterm.handler(signal.SIGINT, None)
+    assert sigterm.received == signal.SIGTERM  # le premier signal fixe le code
 
 
 def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
@@ -450,6 +479,8 @@ def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
     client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
     resultat: list[object] = []
 
+    avant = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
+
     def lancer() -> None:
         resultat.append(main(["clip", "forgejo"], client))
         resultat.append(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, []))
@@ -460,6 +491,103 @@ def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
 
     assert resultat == [2, False]  # ValueError du signal : usage, masque intact
     assert spawn.appels == []  # rien copié
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)] == avant
+
+
+def test_cli_clip_echec_du_second_gestionnaire_restaure_le_premier(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    client: KeePassXC,
+    spawn: EspionSpawn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    poser = signal.signal
+
+    def poser_sauf_sigint(signum: int, handler: Any) -> Any:
+        if signum == signal.SIGINT:
+            raise ValueError("refusé")
+        return poser(signum, handler)
+
+    monkeypatch.setattr(signal, "signal", poser_sauf_sigint)
+
+    assert main(["clip", "forgejo"], client) == 2
+    assert spawn.appels == []
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+
+
+def test_cli_sigint_pendant_l_attente_l_ecourte_efface_et_rend_130(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    spawn: EspionSpawn,
+) -> None:
+    notes: list[str] = []
+
+    def interrompre(_: float) -> None:
+        os.kill(os.getpid(), signal.SIGINT)
+        notes.append("non interrompu")
+
+    client = KeePassXC(config, spawn=spawn, sleep=interrompre)
+
+    assert main(["clip", "forgejo"], client) == 130
+    assert notes == []
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
+    # Les deux gestionnaires d'origine sont restaurés
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+    assert signal.getsignal(signal.SIGINT) is temoin_sigint
+
+
+@pytest.mark.parametrize(
+    ("pendant_l_attente", "signaux", "code"),
+    [
+        # Double Ctrl-C : attente, puis wl-paste
+        (signal.SIGINT, {"wl-paste": signal.SIGINT}, 130),
+        # Hors attente, le premier signal fixe le code
+        (None, {"wl-paste": signal.SIGTERM, "--clear": signal.SIGINT}, 143),
+    ],
+)
+def test_cli_second_signal_hors_attente_n_empeche_pas_l_effacement(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    pendant_l_attente: int | None,
+    signaux: dict[str, int],
+    code: int,
+) -> None:
+    def attendre(_: float) -> None:
+        if pendant_l_attente is not None:
+            os.kill(os.getpid(), pendant_l_attente)
+
+    spawn = _SpawnSignal(signaux)
+    client = KeePassXC(config, spawn=spawn, sleep=attendre)
+
+    assert main(["clip", "forgejo"], client) == code
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+
+
+def test_cli_sigint_au_retour_de_enter_puis_sigterm_pendant_wl_paste_rend_130(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = _Sigterm.waiting
+
+    @contextlib.contextmanager
+    def waiting_puis_sigint(self: _Sigterm) -> Iterator[None]:
+        """SIGINT reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
+        cm = original(self)  # gardé : sa finalisation baisserait le drapeau
+        cm.__enter__()
+        os.kill(os.getpid(), signal.SIGINT)
+        yield
+
+    monkeypatch.setattr(_Sigterm, "waiting", waiting_puis_sigint)
+    spawn = _SpawnSignal({"wl-paste": signal.SIGTERM})
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    assert main(["clip", "forgejo"], client) == 130
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
 def test_cli_clip_conserve_le_masque_de_signaux_de_l_appelant(

@@ -4,7 +4,8 @@ Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
 
 Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
 2 usage (argparse, ``ValueError``) ; code de la commande pour ``pipe`` ;
-143 SIGTERM reçu pendant ``clip`` (presse-papiers effacé).
+143 SIGTERM ou 130 SIGINT reçu pendant ``clip`` (presse-papiers effacé ; le
+premier signal reçu fixe le code).
 """
 
 import argparse
@@ -23,39 +24,41 @@ from linuxtools.logging.base import Logger
 from linuxtools.logging.stderr_logger import StderrLogger
 
 _EXIT_USAGE = 2
-_EXIT_SIGTERM = 143  # 128 + SIGTERM
 
 
 class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
-    """Levée pendant l'attente, ou après l'effacement si SIGTERM a été reçu."""
+    """Levée pendant l'attente, ou après l'effacement, si un signal a été reçu.
+
+    ``args[0]`` : numéro du premier signal reçu (code de retour 128 + numéro).
+    """
 
 
 class _Sigterm:
-    """Note SIGTERM ; ne l'« exécute » (``_Terminated``) que pendant l'attente.
+    """Note SIGTERM et SIGINT ; ne les « exécute » (``_Terminated``) qu'en attente.
 
     Le masque de signaux n'est jamais modifié : il serait hérité par
     ``wl-copy`` et ses enfants.
     """
 
     def __init__(self) -> None:
-        self.received = False
+        self.received = 0  # numéro du premier signal reçu (0 : aucun)
         self._waiting = False
 
-    def handler(self, _signum: int, _frame: FrameType | None) -> None:
-        """Gestionnaire : note le signal, interrompt seulement l'attente."""
-        self.received = True
+    def handler(self, signum: int, _frame: FrameType | None) -> None:
+        """Gestionnaire : note le premier signal, interrompt seulement l'attente."""
+        self.received = self.received or signum
         if self._waiting:
             self._waiting = False  # un seul _Terminated par attente
-            raise _Terminated
+            raise _Terminated(self.received)
 
     @contextlib.contextmanager
     def waiting(self) -> Iterator[None]:
-        """Rend SIGTERM interrupteur le temps de l'attente de ``clip``."""
+        """Rend SIGTERM et SIGINT interrupteurs le temps de l'attente de ``clip``."""
         self._waiting = True
         try:
             # Signal reçu avant l'attente : l'écourter, l'effacement suit
             if self.received:
-                raise _Terminated
+                raise _Terminated(self.received)
             yield
         finally:
             self._waiting = False
@@ -143,19 +146,20 @@ def _update(args: argparse.Namespace, client: KeePassXC) -> int:
 
 
 def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
-    # SIGTERM n'interrompt que l'attente : copie et effacement ne le sont jamais.
-    # Un signal reçu ailleurs rend 143 une fois l'effacement fait.
+    # SIGTERM et SIGINT n'interrompent que l'attente : copie et effacement ne le
+    # sont jamais. Un signal reçu ailleurs rend 143/130 une fois l'effacement fait.
     sigterm = _Sigterm()
-    previous = signal.getsignal(signal.SIGTERM)
-    signal.signal(signal.SIGTERM, sigterm.handler)
-    try:
+    with contextlib.ExitStack() as restore:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            # Restauré à la sortie, même si la pose du suivant échoue
+            restore.callback(
+                signal.signal, signum, signal.signal(signum, sigterm.handler)
+            )
         client.copy_to_clipboard(
             _query(args.query), args.delay, waiting=sigterm.waiting()
         )
         if sigterm.received:
-            raise _Terminated
-    finally:
-        signal.signal(signal.SIGTERM, previous)
+            raise _Terminated(sigterm.received)
     return 0
 
 
@@ -249,8 +253,8 @@ def main(argv: Sequence[str] | None = None, client: KeePassXC | None = None) -> 
             config = load_config()
             client = KeePassXC(config, logger, password=_base_password(config))
         return _VERBS[args.verb](args, client)
-    except _Terminated:
-        return _EXIT_SIGTERM
+    except _Terminated as exc:
+        return 128 + int(exc.args[0])
     except ValueError as exc:
         logger.log_error(str(exc))
         return _EXIT_USAGE
