@@ -143,7 +143,27 @@ def test_create_liens_physiques_non_pris_en_charge(
         KeePassXC.create(config)
 
     assert ".neuve.kdbx." not in str(e.value)
+    assert e.value.__cause__ is None
+    assert e.value.__suppress_context__
     assert fichiers(tmp_path) == avant
+
+
+def test_create_synchronise_le_dossier_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    synchronises: list[bool] = []
+    fsync_reel = os.fsync
+
+    def fsync_espion(fd: int) -> None:
+        synchronises.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        fsync_reel(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync_espion)
+
+    KeePassXC.create(config)
+
+    assert True in synchronises
 
 
 def test_create_autre_erreur_de_lien_propagee(
