@@ -8,8 +8,7 @@ import string
 from pathlib import Path
 
 from linuxtools.filesystem import write_bytes_atomic
-from linuxtools.keepass import Database, Entry
-from linuxtools.keepass._nodes import EntryCriteria
+from linuxtools.keepass import Database, Entry, EntryCriteria
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.exceptions import (
     AmbiguousEntryError,

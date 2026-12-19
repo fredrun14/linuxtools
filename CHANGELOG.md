@@ -2,6 +2,12 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(keepass): `CreateOptions`, `EntryFields`, `EntryUpdate`, `EntryCriteria`,
+  `GroupFields`, `GroupUpdate` et `GroupCriteria` sont exportés par
+  `linuxtools.keepass` (types des signatures publiques) (F02).
+
 ## [6.0.0] - 2026-12-17
 
 ### ⚠️ Rupture

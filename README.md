@@ -3672,7 +3672,9 @@ trouvees[0].trash()                     # vers la corbeille (créée à la deman
 API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
 `recycle_bin`, `empty_recycle_bin`, `deref`, `name`, `description`,
 `recycle_bin_enabled`, `cipher` et `kdf` en lecture seule), `Group`, `Entry`,
-`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings`, les `TypedDict` des signatures
+(`CreateOptions`, `EntryFields`, `EntryUpdate`, `EntryCriteria`, `GroupFields`,
+`GroupUpdate`, `GroupCriteria`) et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
 `UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
 (sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
 collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
