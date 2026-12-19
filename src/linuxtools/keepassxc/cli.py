@@ -30,20 +30,31 @@ class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
     """SIGTERM reçu : lève dans l'attente de ``clip`` pour effacer puis sortir."""
 
 
-def _terminate(_signum: int, _frame: FrameType | None) -> None:
-    """Gestionnaire de SIGTERM : bloque un second signal avant d'effacer."""
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    raise _Terminated
+class _Sigterm:
+    """Note SIGTERM ; ne l'« exécute » (``_Terminated``) que pendant l'attente.
 
+    Le masque de signaux n'est jamais modifié : il serait hérité par
+    ``wl-copy`` et ses enfants.
+    """
 
-@contextlib.contextmanager
-def _sigterm_debloque() -> Iterator[None]:
-    """Débloque SIGTERM le temps de l'attente de ``clip``, puis le rebloque."""
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-    try:
-        yield
-    finally:
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    def __init__(self) -> None:
+        self.received = False
+        self._waiting = False
+
+    def handler(self, _signum: int, _frame: FrameType | None) -> None:
+        """Gestionnaire : note le signal, interrompt seulement l'attente."""
+        self.received = True
+        if self._waiting:
+            raise _Terminated
+
+    @contextlib.contextmanager
+    def waiting(self) -> Iterator[None]:
+        """Rend SIGTERM interrupteur le temps de l'attente de ``clip``."""
+        self._waiting = True
+        try:
+            yield
+        finally:
+            self._waiting = False
 
 
 def _query(tokens: Sequence[str]) -> EntryQuery:
@@ -128,21 +139,21 @@ def _update(args: argparse.Namespace, client: KeePassXC) -> int:
 
 
 def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
-    # SIGTERM reste bloqué hors de l'attente : copie et effacement ne sont
-    # jamais interrompus. Un signal arrivé entre-temps rend 143 après effacement.
-    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    previous = signal.signal(signal.SIGTERM, _terminate)
+    # SIGTERM n'interrompt que l'attente : copie et effacement ne le sont jamais.
+    # Un signal reçu ailleurs rend 143 une fois l'effacement fait.
+    sigterm = _Sigterm()
+    previous = signal.getsignal(signal.SIGTERM)
     try:
+        signal.signal(signal.SIGTERM, sigterm.handler)
         client.copy_to_clipboard(
-            _query(args.query), args.delay, waiting=_sigterm_debloque()
+            _query(args.query), args.delay, waiting=sigterm.waiting()
         )
-        if signal.SIGTERM in signal.sigpending():
+        if sigterm.received:
             raise _Terminated
     finally:
-        signal.signal(signal.SIGTERM, previous)
-        # Masque d'origine rétabli après le gestionnaire : un SIGTERM en
-        # attente va à l'ancien
-        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        # Hors thread principal, signal.signal a déjà échoué : rien à restaurer
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGTERM, previous)
     return 0
 
 

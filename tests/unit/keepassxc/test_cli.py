@@ -7,6 +7,7 @@ import runpy
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType
@@ -272,6 +273,48 @@ def test_cli_premier_sigterm_hors_attente_n_empeche_pas_l_effacement(
     assert code == 143
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
     assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+
+
+def test_cli_clip_ne_bloque_pas_sigterm_dans_les_processus_lances(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    masques: list[bool] = []
+
+    class SpawnEspion(EspionSpawn):
+        """Relève, à chaque lancement, si SIGTERM est bloqué (masque hérité)."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            bloque = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+            masques.append(bloque)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnEspion()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    assert main(["clip", "forgejo"], client) == 0
+
+    assert len(masques) == 3  # wl-copy, wl-paste, wl-copy --clear
+    assert masques == [False] * 3
+
+
+def test_cli_clip_hors_thread_principal_ne_laisse_pas_sigterm_bloque(
+    config: KeePassXCConfig,
+) -> None:
+    client = KeePassXC(config, spawn=EspionSpawn(), sleep=lambda _: None)
+    resultat: list[object] = []
+
+    def lancer() -> None:
+        resultat.append(main(["clip", "forgejo"], client))
+        resultat.append(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+    fil = threading.Thread(target=lancer)
+    fil.start()
+    fil.join()
+
+    assert resultat == [2, False]  # ValueError du signal : usage, masque intact
 
 
 def test_cli_clip_conserve_le_masque_de_signaux_de_l_appelant(
