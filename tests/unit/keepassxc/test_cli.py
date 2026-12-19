@@ -1,5 +1,6 @@
 """CLI `python -m linuxtools.keepassxc` : sous-commandes, codes, flux (T11)."""
 
+import contextlib
 import dataclasses
 import getpass
 import os
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from linuxtools.keepassxc.cli import main
+from linuxtools.keepassxc.cli import _Sigterm, _Terminated, main
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery
@@ -277,6 +278,55 @@ def test_cli_premier_sigterm_hors_attente_n_empeche_pas_l_effacement(
     assert code == 143
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
     assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+
+
+def test_sigterm_handler_ne_leve_qu_une_fois_par_attente() -> None:
+    sigterm = _Sigterm()
+    sigterm._waiting = True
+
+    with pytest.raises(_Terminated):
+        sigterm.handler(signal.SIGTERM, None)
+
+    assert sigterm._waiting is False
+    sigterm.handler(signal.SIGTERM, None)
+    assert sigterm.received is True
+
+
+def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enter = contextlib._GeneratorContextManager.__enter__
+
+    def enter_puis_sigterm(self: Any) -> Any:
+        """SIGTERM reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
+        resultat = enter(self)
+        if self.gen.__qualname__ == "_Sigterm.waiting":
+            os.kill(os.getpid(), signal.SIGTERM)
+        return resultat
+
+    monkeypatch.setattr(
+        contextlib._GeneratorContextManager, "__enter__", enter_puis_sigterm
+    )
+
+    class SpawnInterrompu(EspionSpawn):
+        """Reçoit un second SIGTERM au moment de lire le presse-papiers."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            if argv[0] == "wl-paste":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnInterrompu()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    assert main(["clip", "forgejo"], client) == 143
+    effacements = [argv for argv, _ in spawn.appels if "--clear" in argv]
+    assert effacements == [["wl-copy", "--clear"]]
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
 
 
 def test_cli_sigterm_pendant_l_attente_interrompt_le_sleep(

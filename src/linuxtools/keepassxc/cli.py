@@ -45,6 +45,7 @@ class _Sigterm:
         """Gestionnaire : note le signal, interrompt seulement l'attente."""
         self.received = True
         if self._waiting:
+            self._waiting = False  # un seul _Terminated par attente
             raise _Terminated
 
     @contextlib.contextmanager
