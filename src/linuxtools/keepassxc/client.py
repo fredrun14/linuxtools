@@ -31,6 +31,8 @@ from linuxtools.logging.console_logger import ConsoleLogger
 
 # Mot de la description qui désigne la base dédiée (F-18) : sans lui, refus.
 SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
+# Attribut `custom` qui destine une entrée à `ssh-add` (F-31) : sans lui, refus.
+SSH_KEY_ATTRIBUTE, SSH_KEY_KIND = "linuxtools:kind", "ssh-key"
 
 # Seam de processus : même signature que `subprocess.run` (faux dans les tests)
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]

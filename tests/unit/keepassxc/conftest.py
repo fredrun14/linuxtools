@@ -22,6 +22,18 @@ CLE = b"cle-sentinelle"
 SECRET_FORGEJO = "secret-forgejo-sentinelle"
 SECRET_GITHUB = "secret-github-sentinelle"
 SECRET_VIDE = "sans secret"
+# Fausses clés privées SSH (en-tête réel, corps factice), sans saut final
+CLE_OPENSSH = (
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "b3BlbnNzaC1rZXktdjEAAAAA-cle-openssh-sentinelle\n"
+    "AAAAC3NzaC1lZDI1NTE5AAAA\n"
+    "-----END OPENSSH PRIVATE KEY-----"
+)
+CLE_PEM = (
+    "-----BEGIN RSA PRIVATE KEY-----\n"
+    "MIIEowIBAAKCAQEA-cle-pem-sentinelle\n"
+    "-----END RSA PRIVATE KEY-----"
+)
 
 
 class JournalEspion(Logger):
