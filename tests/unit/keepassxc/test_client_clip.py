@@ -236,6 +236,7 @@ def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
     assert lecture.get("stdin") == subprocess.DEVNULL
     assert effacement.get("stdin") == subprocess.DEVNULL
     assert effacement.get("stderr") == subprocess.DEVNULL
+    assert effacement.get("stdout") == subprocess.DEVNULL
     assert all("shell" not in options for options in presse.options)
     # Groupe de processus propre : un Ctrl-C du terminal ne les tue pas
     assert [options["process_group"] for options in presse.options] == [0, 0, 0]

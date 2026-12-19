@@ -457,12 +457,13 @@ class KeePassXC:
             except OSError:
                 still_ours = True
             if still_ours:
-                # Ni stdin ni stderr du terminal (ici et pour wl-paste) : avec
+                # Aucun descripteur du terminal (ici et pour wl-paste) : avec
                 # `stty tostop`, un groupe d'arrière-plan qui y écrit est stoppé
                 # (SIGTTOU) et l'attente ne finit pas. L'échec se voit au code.
                 cleared = self._spawn(
                     ["wl-copy", "--clear"],
                     stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
                     process_group=0,
