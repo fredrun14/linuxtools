@@ -397,7 +397,7 @@ class KeePassXC:
             delay: secondes avant effacement, dans [1, 300] ; à défaut,
                 `config.clipboard_delay`.
             waiting: fabrique du contexte qui entoure la lecture du secret,
-                puis l'attente (la CLI y rend SIGTERM et SIGINT
+                puis l'attente (la CLI y rend SIGINT, SIGHUP et SIGTERM
                 interrupteurs ; interrompue, la lecture ne copie rien) ; à
                 défaut, aucun.
 

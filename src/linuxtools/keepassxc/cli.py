@@ -4,8 +4,8 @@ Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
 
 Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
 2 usage (argparse, ``ValueError``) ; code de la commande pour ``pipe`` ;
-143 SIGTERM ou 130 SIGINT reçu pendant ``clip`` (presse-papiers effacé ; le
-premier signal reçu fixe le code).
+128 + numéro du signal reçu pendant ``clip`` : 130 SIGINT, 129 SIGHUP, 143
+SIGTERM (presse-papiers effacé ; le premier signal reçu fixe le code).
 """
 
 import argparse
@@ -34,7 +34,7 @@ class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
 
 
 class _Interruption:
-    """Note SIGTERM et SIGINT ; ne lève ``_Terminated`` que dans ``waiting``.
+    """Note SIGINT, SIGHUP et SIGTERM ; ne lève ``_Terminated`` que dans ``waiting``.
 
     Le masque de signaux n'est jamais modifié : il serait hérité par
     ``wl-copy`` et ses enfants.
@@ -53,7 +53,7 @@ class _Interruption:
 
     @contextlib.contextmanager
     def waiting(self) -> Iterator[None]:
-        """Rend SIGTERM et SIGINT interrupteurs (lecture du secret, attente)."""
+        """Rend les signaux notés interrupteurs (lecture du secret, attente)."""
         self._waiting = True
         try:
             # Signal déjà reçu : rien à lire, ou attente écourtée (effacement)
@@ -146,14 +146,14 @@ def _update(args: argparse.Namespace, client: KeePassXC) -> int:
 
 
 def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
-    # SIGTERM et SIGINT n'interrompent que la lecture du secret (rien n'est
-    # copié) et l'attente : copie et effacement ne le sont jamais. Un signal reçu
-    # ailleurs rend 143/130 une fois l'effacement fait.
+    # SIGINT, SIGHUP (terminal fermé) et SIGTERM n'interrompent que la lecture
+    # du secret (rien n'est copié) et l'attente : copie et effacement ne le sont
+    # jamais. Un signal reçu ailleurs rend 128 + numéro une fois l'effacement fait.
     signals = _Interruption()
     with contextlib.ExitStack() as restore:
-        # SIGINT d'abord : un Ctrl-C pendant la pose de SIGTERM est alors noté,
-        # sans KeyboardInterrupt qui laisserait SIGTERM non restauré
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        # SIGINT d'abord : un Ctrl-C pendant la pose des suivants est alors noté,
+        # sans KeyboardInterrupt qui les laisserait non restaurés
+        for signum in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
             # Restauré à la sortie, même si la pose du suivant échoue
             restore.callback(
                 signal.signal, signum, signal.signal(signum, signals.handler)
