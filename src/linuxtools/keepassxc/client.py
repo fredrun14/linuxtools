@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -378,7 +379,13 @@ class KeePassXC:
         self._commit(database, original, path)
         self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
 
-    def copy_to_clipboard(self, query: EntryQuery, delay: int | None = None) -> None:
+    def copy_to_clipboard(
+        self,
+        query: EntryQuery,
+        delay: int | None = None,
+        *,
+        waiting: AbstractContextManager[object] | None = None,
+    ) -> None:
         """Copie le secret dans le presse-papiers, puis l'efface après un délai.
 
         L'effacement n'a lieu que si le presse-papiers contient encore le secret
@@ -389,6 +396,8 @@ class KeePassXC:
             query: mot entier du titre et/ou attributs.
             delay: secondes avant effacement, dans [1, 300] ; à défaut,
                 `config.clipboard_delay`.
+            waiting: contexte entouré à la seule attente (la CLI y débloque
+                SIGTERM) ; à défaut, aucun.
 
         Raises:
             ValueError: délai hors borne (avant toute ouverture).
@@ -415,7 +424,8 @@ class KeePassXC:
             msg = "wl-copy a échoué : presse-papiers non alimenté"
             raise KeePassXCError(msg) from exc
         try:
-            self._sleep(delay or self._config.clipboard_delay)
+            with waiting or contextlib.nullcontext():
+                self._sleep(delay or self._config.clipboard_delay)
         finally:
             # Octets, sans `--type` : il fait échouer wl-paste sur un contenu
             # non texte (image copiée), qui serait alors effacé à tort.

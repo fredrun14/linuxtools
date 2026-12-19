@@ -250,6 +250,42 @@ def test_cli_second_sigterm_pendant_l_effacement_n_interrompt_pas_l_effacement(
     assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
 
 
+def test_cli_premier_sigterm_hors_attente_n_empeche_pas_l_effacement(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    class SpawnInterrompu(EspionSpawn):
+        """Reçoit le premier SIGTERM au moment de lire le presse-papiers."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            if argv[0] == "wl-paste":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnInterrompu()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    code = main(["clip", "forgejo"], client)
+
+    assert code == 143
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+
+
+def test_cli_clip_conserve_le_masque_de_signaux_de_l_appelant(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    client: KeePassXC,
+) -> None:
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        assert main(["clip", "forgejo"], client) == 0
+        assert signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+
+
 def test_cli_mot_de_passe_getpass_si_terminal(
     config: KeePassXCConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

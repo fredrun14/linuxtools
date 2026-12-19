@@ -8,10 +8,11 @@ Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
 """
 
 import argparse
+import contextlib
 import getpass
 import signal
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from types import FrameType
 
 from linuxtools.errors.exceptions import ApplicationError
@@ -33,6 +34,16 @@ def _terminate(_signum: int, _frame: FrameType | None) -> None:
     """Gestionnaire de SIGTERM : bloque un second signal avant d'effacer."""
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     raise _Terminated
+
+
+@contextlib.contextmanager
+def _sigterm_debloque() -> Iterator[None]:
+    """Débloque SIGTERM le temps de l'attente de ``clip``, puis le rebloque."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
 
 
 def _query(tokens: Sequence[str]) -> EntryQuery:
@@ -117,13 +128,21 @@ def _update(args: argparse.Namespace, client: KeePassXC) -> int:
 
 
 def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
+    # SIGTERM reste bloqué hors de l'attente : copie et effacement ne sont
+    # jamais interrompus. Un signal arrivé entre-temps rend 143 après effacement.
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:
-        client.copy_to_clipboard(_query(args.query), args.delay)
+        client.copy_to_clipboard(
+            _query(args.query), args.delay, waiting=_sigterm_debloque()
+        )
+        if signal.SIGTERM in signal.sigpending():
+            raise _Terminated
     finally:
         signal.signal(signal.SIGTERM, previous)
-        # Débloqué après la restauration : un SIGTERM en attente va à l'ancien
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        # Masque d'origine rétabli après le gestionnaire : un SIGTERM en
+        # attente va à l'ancien
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
     return 0
 
 
