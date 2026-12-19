@@ -38,6 +38,8 @@ SSH_KEY_ATTRIBUTE, SSH_KEY_KIND = "linuxtools:kind", "ssh-key"
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]
 
 _COMMAND_NOT_FOUND = 127  # convention shell
+# En-tête d'une clé privée PEM ou OpenSSH (exclut clé publique et certificat)
+_SSH_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\n")
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -504,11 +506,56 @@ class KeePassXC:
         if not command:
             msg = "commande vide refusée"
             raise ValueError(msg)
-        secret = self.get_secret(query)
+        return self._run(list(command), self.get_secret(query).encode())
+
+    def ssh_add(self, query: EntryQuery, *, lifetime: int | None = None) -> int:
+        """Restitue la clé SSH d'une entrée à l'agent par ``ssh-add -`` (stdin).
+
+        La clé est envoyée terminée par un seul saut de ligne ; elle ne passe
+        ni par argv, ni par l'environnement, ni par un fichier. Stdout et
+        stderr de ``ssh-add`` ne sont pas capturés.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            lifetime: durée de vie de la clé dans l'agent (``-t``), en secondes ;
+                à défaut, celle de l'agent.
+
+        Returns:
+            Le code de retour de ``ssh-add``, ou 127 s'il est introuvable.
+
+        Raises:
+            ValueError: ``lifetime`` non entier, booléen ou inférieur à 1 (avant
+                toute ouverture).
+            EntryNotFoundError: aucune correspondance (rien n'est lancé).
+            AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
+            KeePassXCError: base non conforme, marqueur absent ou contenu non
+                reconnu (message constant, rien n'est lancé).
+        """
+        # `type(...) is int` écarte aussi True/False (bool hérite de int)
+        if lifetime is not None and (type(lifetime) is not int or lifetime < 1):
+            msg = "lifetime : entier supérieur ou égal à 1 attendu"
+            raise ValueError(msg)
+        database, _, _ = self._open()
+        entry = self._find(database, query)
+        key = entry.password.encode()
+        # Échec fermé (F-31) : marqueur posé ET en-tête de clé privée en tête
+        marked = entry.custom_properties.get(SSH_KEY_ATTRIBUTE) == SSH_KEY_KIND
+        if not marked or not _SSH_PRIVATE_KEY.match(key):
+            msg = (
+                f"ssh-add refusé : marqueur {SSH_KEY_ATTRIBUTE}={SSH_KEY_KIND} "
+                "et clé privée PEM exigés"
+            )
+            raise KeePassXCError(msg)
+        option = ["-t", str(lifetime)] if lifetime else []
+        return self._run(["ssh-add", *option, "-"], key.rstrip(b"\r\n") + b"\n")
+
+    def _run(self, command: list[str], data: bytes) -> int:
+        """Lance ``command`` sans shell, ``data`` sur stdin, sorties héritées.
+
+        Returns:
+            Le code de retour de la commande, ou 127 si elle est introuvable.
+        """
         try:
-            # Liste fournie par l'appelant, jamais de shell
-            return self._spawn(
-                list(command), input=secret.encode(), check=False
-            ).returncode
+            return self._spawn(command, input=data, check=False).returncode
         except FileNotFoundError:
             return _COMMAND_NOT_FOUND
