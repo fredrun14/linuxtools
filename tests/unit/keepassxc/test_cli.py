@@ -576,6 +576,7 @@ def test_cli_sigint_pendant_l_attente_l_ecourte_efface_et_rend_130(
         (signal.SIGINT, {"wl-paste": signal.SIGINT}, 130),
         # Hors attente, le premier signal fixe le code
         (None, {"wl-paste": signal.SIGTERM, "--clear": signal.SIGINT}, 143),
+        (None, {"wl-paste": signal.SIGINT, "--clear": signal.SIGTERM}, 130),
     ],
 )
 def test_cli_second_signal_hors_attente_n_empeche_pas_l_effacement(
@@ -595,6 +596,21 @@ def test_cli_second_signal_hors_attente_n_empeche_pas_l_effacement(
 
     assert main(["clip", "forgejo"], client) == code
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+
+
+def test_cli_sigint_pendant_wl_copy_ecourte_l_attente_et_rend_130(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    spawn = _SpawnSignal({"--sensitive": signal.SIGINT})  # premier wl-copy
+    attentes: list[float] = []
+    client = KeePassXC(config, spawn=spawn, sleep=attentes.append)
+
+    assert main(["clip", "forgejo"], client) == 130
+    assert attentes == []
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
 def test_cli_sigint_au_retour_de_enter_puis_sigterm_pendant_wl_paste_rend_130(
