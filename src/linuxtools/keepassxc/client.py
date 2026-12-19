@@ -396,8 +396,8 @@ class KeePassXC:
             query: mot entier du titre et/ou attributs.
             delay: secondes avant effacement, dans [1, 300] ; à défaut,
                 `config.clipboard_delay`.
-            waiting: contexte entouré à la seule attente (la CLI y débloque
-                SIGTERM) ; à défaut, aucun.
+            waiting: contexte entouré à la seule attente (la CLI y rend
+                SIGTERM interrupteur) ; à défaut, aucun.
 
         Raises:
             ValueError: délai hors borne (avant toute ouverture).

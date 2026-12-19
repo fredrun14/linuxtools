@@ -27,7 +27,7 @@ _EXIT_SIGTERM = 143  # 128 + SIGTERM
 
 
 class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
-    """SIGTERM reçu : lève dans l'attente de ``clip`` pour effacer puis sortir."""
+    """Levée pendant l'attente, ou après l'effacement si SIGTERM a été reçu."""
 
 
 class _Sigterm:
