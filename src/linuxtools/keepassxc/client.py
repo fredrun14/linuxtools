@@ -530,6 +530,8 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
             KeePassXCError: base non conforme, marqueur absent ou contenu non
                 reconnu (message constant, rien n'est lancé).
+            PermissionError: ``ssh-add`` non exécutable (propagée, comme toute
+                `OSError` autre que « introuvable »).
         """
         # `type(...) is int` écarte aussi True/False (bool hérite de int)
         if lifetime is not None and (type(lifetime) is not int or lifetime < 1):

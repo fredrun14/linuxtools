@@ -3857,8 +3857,8 @@ sur stderr.
 | Code | Signification |
 |---|---|
 | 0 | Succès |
-| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec |
-| 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne |
+| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec, entrée refusée par `ssh-add` (marqueur ou en-tête) |
+| 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne, `--lifetime` < 1 |
 | code de la commande | `pipe`, `ssh-add` (127 : commande introuvable) |
 | 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |
 
@@ -3955,11 +3955,11 @@ linuxtools-keepassxc ssh-add --lifetime 3600 deploy    # agent de $SSH_AUTH_SOCK
 `ssh-add` lance `ssh-add [-t N] -` sans shell et écrit la clé sur son stdin, terminée
 par un seul saut de ligne (exigé par `ssh-add` pour une clé OpenSSH) : ni argv, ni
 environnement, ni fichier temporaire. Sans le marqueur, ou si le contenu ne commence pas
-par un en-tête `-----BEGIN … PRIVATE KEY-----` (clé publique, certificat, `.ppk`…),
-l'entrée est refusée sans rien lancer (code 1, message constant). `--lifetime` : entier
+par un en-tête `-----BEGIN … PRIVATE KEY-----` suivi d'un saut de ligne (clé publique,
+certificat, `.ppk`, clé en fins de ligne CRLF…), l'entrée est refusée sans rien lancer (code 1, message constant). `--lifetime` : entier
 ≥ 1. Une clé chiffrée : `ssh-add` demande lui-même sa phrase (terminal ou
 `SSH_ASKPASS`), elle ne passe jamais par linuxtools. `get_secret`, `pipe` et `clip`
-rendent la clé sans saut de ligne final.
+rendent la clé telle que stockée (la CLI retire la fin de ligne finale de stdin).
 
 #### Limites
 
