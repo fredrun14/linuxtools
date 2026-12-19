@@ -1,0 +1,107 @@
+"""Client d'une base KeePassXC dédiée aux scripts (extra ``keepass``)."""
+
+import os
+import stat
+from pathlib import Path
+
+from linuxtools.keepass import Database
+from linuxtools.keepassxc.config import KeePassXCConfig
+from linuxtools.keepassxc.exceptions import KeePassXCError
+from linuxtools.logging.base import Logger
+from linuxtools.logging.console_logger import ConsoleLogger
+
+# Mot de la description qui désigne la base dédiée (F-18) : sans lui, refus.
+SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
+
+_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_GROUP_OTHER_BITS = 0o077
+
+
+def _read_file(path: Path, *, private: bool) -> bytes:
+    """Lit un fichier par descripteur, sans suivre de lien symbolique.
+
+    Args:
+        path: fichier à lire.
+        private: exige un propriétaire = euid et aucun droit groupe/autres
+            (fichier-clé, mot de passe).
+
+    Returns:
+        Le contenu du fichier.
+
+    Raises:
+        KeePassXCError: lecture impossible, lien, fichier non régulier ou trop
+            ouvert (le message cite le chemin, jamais le contenu).
+    """
+    try:
+        with os.fdopen(os.open(path, _OPEN_FLAGS), "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                msg = f"{path} : fichier régulier attendu"
+                raise KeePassXCError(msg)
+            if private and (
+                info.st_uid != os.geteuid() or info.st_mode & _GROUP_OTHER_BITS
+            ):
+                msg = f"{path} : propriétaire et droits 0600 exigés"
+                raise KeePassXCError(msg)
+            return file.read()
+    except OSError as exc:
+        msg = f"{path} : lecture impossible"
+        raise KeePassXCError(msg) from exc
+
+
+class KeePassXC:
+    """Accès à une base dédiée aux scripts (marqueur obligatoire).
+
+    Chaque appel relit la base : le client ne garde aucun état.
+    """
+
+    def __init__(
+        self,
+        config: KeePassXCConfig,
+        logger: Logger | None = None,
+        *,
+        password: str | None = None,
+    ) -> None:
+        """Prépare le client (aucune lecture avant le premier appel).
+
+        Args:
+            config: réglages validés (`load_config`).
+            logger: journal (chemins d'entrée et noms seuls, jamais un secret).
+            password: mot de passe de la base ; à défaut, lu dans
+                `config.password_file`.
+        """
+        self._config = config
+        self._logger = logger or ConsoleLogger()
+        self._password = password
+
+    def _open(self) -> tuple[Database, bytes, Path]:
+        """Ouvre la base et vérifie le marqueur avant toute recherche ou écriture.
+
+        Returns:
+            La base, ses octets d'origine (garde F-16) et son chemin.
+
+        Raises:
+            KeePassXCError: fichier illisible ou non conforme, marqueur absent.
+            KeePassError: identifiants faux, base corrompue ou KDBX 3 (propagée).
+        """
+        config = self._config
+        password = self._password
+        if password is None and config.password_file is not None:
+            line = _read_file(config.password_file, private=True)
+            password = line.decode("utf-8").rstrip("\r\n")
+        keyfile = (
+            None
+            if config.key_file is None
+            else _read_file(config.key_file, private=True)
+        )
+        original = _read_file(config.database, private=False)
+        database = Database.from_bytes(
+            original, password=password, keyfile=keyfile, logger=self._logger
+        )
+        if SCRIPTS_DB_MARKER not in database.description.split():
+            msg = (
+                f"{config.database} : base non dédiée aux scripts ; poser "
+                f"« {SCRIPTS_DB_MARKER} » dans sa description"
+            )
+            raise KeePassXCError(msg)
+        return database, original, config.database
