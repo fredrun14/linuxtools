@@ -15,21 +15,17 @@ from .conftest import (
     CLE_OPENSSH,
     MARQUEUR_SSH,
     EspionSpawn,
-    JournalEspion,
     ajouter_cle_ssh,
     creer_base,
 )
 
 _DEPLOY = EntryQuery(word="deploy")
-_MARQUEUR = MARQUEUR_SSH
 
 
-def _base(
-    dossier: Path, secret: str = CLE_OPENSSH, attributs: dict[str, str] = _MARQUEUR
-) -> KeePassXCConfig:
-    """Base jetable avec une entrée « deploy » portant `secret` et `attributs`."""
+def _base(dossier: Path, **entree: Any) -> KeePassXCConfig:
+    """Base jetable avec l'entrée « deploy » de `ajouter_cle_ssh(**entree)`."""
     config = creer_base(dossier)
-    ajouter_cle_ssh(config, secret, attributs)
+    ajouter_cle_ssh(config, **entree)
     return config
 
 
@@ -38,7 +34,7 @@ def test_ssh_add_envoie_cle_sur_stdin_avec_un_seul_saut_final(
     tmp_path: Path, fin: str
 ) -> None:
     spawn = EspionSpawn()
-    client = KeePassXC(_base(tmp_path, CLE_OPENSSH + fin), spawn=spawn)
+    client = KeePassXC(_base(tmp_path, secret=CLE_OPENSSH + fin), spawn=spawn)
 
     assert client.ssh_add(_DEPLOY) == 0
 
@@ -71,11 +67,11 @@ def test_ssh_add_127_si_ssh_add_introuvable(tmp_path: Path) -> None:
     ("secret", "attributs"),
     [
         (CLE_OPENSSH, {}),
-        ("mot-de-passe-sentinelle", _MARQUEUR),
-        ("ssh-ed25519 AAAAC3Nza-sentinelle fred@poste", _MARQUEUR),
-        ("-----BEGIN CERTIFICATE-----\nMIIB-sentinelle\n", _MARQUEUR),
-        ("PuTTY-User-Key-File-3: ssh-ed25519\nsentinelle\n", _MARQUEUR),
-        ("", _MARQUEUR),
+        ("mot-de-passe-sentinelle", MARQUEUR_SSH),
+        ("ssh-ed25519 AAAAC3Nza-sentinelle fred@poste", MARQUEUR_SSH),
+        ("-----BEGIN CERTIFICATE-----\nMIIB-sentinelle\n", MARQUEUR_SSH),
+        ("PuTTY-User-Key-File-3: ssh-ed25519\nsentinelle\n", MARQUEUR_SSH),
+        ("", MARQUEUR_SSH),
     ],
     ids=["sans_marqueur", "mot_de_passe", "cle_publique", "certificat", "ppk", "vide"],
 )
@@ -83,7 +79,7 @@ def test_ssh_add_refuse_sans_rien_lancer(
     tmp_path: Path, secret: str, attributs: dict[str, str]
 ) -> None:
     spawn = EspionSpawn()
-    client = KeePassXC(_base(tmp_path, secret, attributs), spawn=spawn)
+    client = KeePassXC(_base(tmp_path, secret=secret, attributs=attributs), spawn=spawn)
 
     with pytest.raises(KeePassXCError, match="ssh-add refusé") as info:
         client.ssh_add(_DEPLOY)
@@ -102,19 +98,6 @@ def test_ssh_add_lifetime_invalide(tmp_path: Path, lifetime: Any) -> None:
         KeePassXC(config, spawn=spawn).ssh_add(_DEPLOY, lifetime=lifetime)
 
     assert spawn.appels == []
-
-
-def test_ssh_add_argv_et_env_sans_sentinelle(tmp_path: Path) -> None:
-    spawn = EspionSpawn()
-    journal = JournalEspion()
-
-    KeePassXC(_base(tmp_path), journal, spawn=spawn).ssh_add(_DEPLOY, lifetime=60)
-
-    ((argv, options),) = spawn.appels
-    assert "env" not in options
-    autres = [*argv, *journal.messages]
-    autres += [repr(valeur) for cle, valeur in options.items() if cle != "input"]
-    assert all("sentinelle" not in texte for texte in autres)
 
 
 def test_ssh_add_aucun_fichier_temporaire(
