@@ -9,7 +9,7 @@ import stat
 import string
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]
 
 _MIN_DELAY, _MAX_DELAY = 1, 300
+_COMMAND_NOT_FOUND = 127  # convention shell
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -347,3 +348,35 @@ class KeePassXC:
                     ["wl-copy", "--clear"],
                     check=False,
                 )
+
+    def pipe_secret(self, query: EntryQuery, command: Sequence[str]) -> int:
+        """Écrit le secret sur le stdin d'une commande, sans shell.
+
+        Le secret ne passe ni par argv, ni par l'environnement, ni par un
+        fichier. Stdout et stderr de la commande ne sont pas capturés.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            command: commande et arguments, fournis par le code appelant (jamais
+                construits depuis une entrée non fiable).
+
+        Returns:
+            Le code de retour de la commande, ou 127 si elle est introuvable.
+
+        Raises:
+            ValueError: commande vide (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance (rien n'est lancé).
+            AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
+            KeePassXCError: base non conforme ou secret vide.
+        """
+        if not command:
+            msg = "commande vide refusée"
+            raise ValueError(msg)
+        secret = self._reveal(query)
+        try:
+            # Liste fournie par l'appelant, jamais de shell
+            return self._spawn(
+                list(command), input=secret, text=True, check=False
+            ).returncode
+        except FileNotFoundError:
+            return _COMMAND_NOT_FOUND
