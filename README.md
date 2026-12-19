@@ -129,8 +129,9 @@ activer : `linuxtools-keepassxc` (exige l'extra `keepass`) et `linuxtools-chain`
 # Installer un tag
 uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"
 
-# Mettre à jour : même commande avec le nouveau tag et --force
-uv tool install --force "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"
+# Mettre à jour : même commande avec le nouveau tag (--force seulement si un
+# exécutable du même nom existe déjà dans ~/.local/bin/)
+uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"
 
 # Désinstaller
 uv tool uninstall linuxtools
