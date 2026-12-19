@@ -76,6 +76,41 @@ def _read_file(path: Path, *, private: bool) -> bytes:
         raise KeePassXCError(msg) from exc
 
 
+def _credentials(
+    config: KeePassXCConfig, password: str | None
+) -> tuple[str | None, bytes | None]:
+    """Lit le mot de passe et le fichier-clé avec les contrôles de l'ouverture.
+
+    Args:
+        config: réglages (`password_file`, `key_file`).
+        password: mot de passe de l'appelant ; à défaut, `config.password_file`.
+
+    Returns:
+        Le mot de passe (ou `None`) et le contenu du fichier-clé (ou `None`).
+
+    Raises:
+        KeePassXCError: fichier illisible ou non conforme, mot de passe vide
+            ou non UTF-8 (le message ne cite jamais le contenu).
+    """
+    source = "mot de passe fourni"
+    if password is None and config.password_file is not None:
+        source = str(config.password_file)
+        raw = _read_file(config.password_file, private=True)
+        # Refus traité hors du bloc : aucun contexte ne garde le contenu
+        with contextlib.suppress(UnicodeDecodeError):
+            password = raw.decode("utf-8").rstrip("\r\n")
+        if password is None:
+            msg = f"{source} : mot de passe illisible (UTF-8 attendu)"
+            raise KeePassXCError(msg)
+    if password == "":
+        msg = f"{source} : mot de passe vide"
+        raise KeePassXCError(msg)
+    keyfile = (
+        None if config.key_file is None else _read_file(config.key_file, private=True)
+    )
+    return password, keyfile
+
+
 class KeePassXC:
     """Accès à une base dédiée aux scripts (marqueur obligatoire).
 
@@ -109,6 +144,45 @@ class KeePassXC:
         self._logger = logger or ConsoleLogger()
         self._password = password
 
+    @classmethod
+    def create(
+        cls,
+        config: KeePassXCConfig,
+        logger: Logger | None = None,
+        *,
+        password: str | None = None,
+    ) -> None:
+        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenant 7).
+
+        Les identifiants sont ceux de la configuration, lus comme à l'ouverture ;
+        aucun secret n'est généré. Le dossier parent n'est jamais créé et un
+        chemin existant (fichier, lien, lien cassé) n'est jamais écrasé.
+
+        Args:
+            config: réglages ; `config.database` est le chemin à créer.
+            logger: journal (le chemin seul, jamais un mot de passe).
+            password: mot de passe de la base ; à défaut, `config.password_file`.
+
+        Raises:
+            KeePassXCError: chemin existant, dossier parent absent, identifiants
+                absents ou non conformes.
+        """
+        path = config.database
+        if os.path.lexists(path):
+            msg = f"{path} : existe déjà, création refusée"
+            raise KeePassXCError(msg)
+        if not path.parent.is_dir():
+            msg = f"{path.parent} : dossier parent absent"
+            raise KeePassXCError(msg)
+        secret, keyfile = _credentials(config, password)
+        logger = logger or ConsoleLogger()
+        database = Database.create(
+            password=secret, keyfile=keyfile, name="Scripts", logger=logger
+        )
+        database.description = SCRIPTS_DB_MARKER
+        write_bytes_atomic(path, database.to_bytes())
+        logger.log_info(f"Base créée : {path}")
+
     def _open(self) -> tuple[Database, bytes, Path]:
         """Ouvre la base et vérifie le marqueur avant toute recherche ou écriture.
 
@@ -121,25 +195,7 @@ class KeePassXC:
             KeePassError: identifiants faux, base corrompue ou KDBX 3 (propagée).
         """
         config = self._config
-        password = self._password
-        source = "mot de passe fourni"
-        if password is None and config.password_file is not None:
-            source = str(config.password_file)
-            raw = _read_file(config.password_file, private=True)
-            # Refus traité hors du bloc : aucun contexte ne garde le contenu
-            with contextlib.suppress(UnicodeDecodeError):
-                password = raw.decode("utf-8").rstrip("\r\n")
-            if password is None:
-                msg = f"{source} : mot de passe illisible (UTF-8 attendu)"
-                raise KeePassXCError(msg)
-        if password == "":
-            msg = f"{source} : mot de passe vide"
-            raise KeePassXCError(msg)
-        keyfile = (
-            None
-            if config.key_file is None
-            else _read_file(config.key_file, private=True)
-        )
+        password, keyfile = _credentials(config, self._password)
         original = _read_file(config.database, private=False)
         database = Database.from_bytes(
             original, password=password, keyfile=keyfile, logger=self._logger

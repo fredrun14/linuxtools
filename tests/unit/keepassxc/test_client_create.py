@@ -1,0 +1,192 @@
+"""Création de la base dédiée : marqueur, 0600, refus d'écraser (T11bis, avenant 7)."""
+
+import dataclasses
+import os
+import stat
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from linuxtools.keepass import Database
+from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
+from linuxtools.keepassxc.config import KeePassXCConfig
+from linuxtools.keepassxc.exceptions import KeePassXCError
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
+
+from .conftest import CLE, MOT_DE_PASSE, JournalEspion, _prive, fichiers
+
+_SENTINELLE = "SENTINELLE-PW"
+
+
+def _config(
+    dossier: Path, *, mot_de_passe: bool = True, cle: bool = True
+) -> KeePassXCConfig:
+    """Identifiants prêts (0600), base absente."""
+    return KeePassXCConfig(
+        database=dossier / "neuve.kdbx",
+        key_file=_prive(dossier / "cle.key", CLE) if cle else None,
+        password_file=(
+            _prive(dossier / "mdp.txt", f"{MOT_DE_PASSE}\n".encode())
+            if mot_de_passe
+            else None
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("mot_de_passe", "cle"), [(True, False), (False, True), (True, True)]
+)
+def test_create_base_ouvrable_avec_marqueur(
+    tmp_path: Path, mot_de_passe: bool, cle: bool
+) -> None:
+    config = _config(tmp_path, mot_de_passe=mot_de_passe, cle=cle)
+
+    KeePassXC.create(config, JournalEspion())
+    base, _, _ = KeePassXC(config)._open()
+
+    assert SCRIPTS_DB_MARKER in base.description.split()
+    assert stat.S_IMODE(config.database.stat().st_mode) == 0o600
+    client = KeePassXC(config)
+    client.add(NewEntry(folder=(), label="jeton", username="fred", secret="s3cr3t!"))
+    assert client.get_secret(EntryQuery(word="jeton")) == "s3cr3t!"
+
+
+def test_create_mot_de_passe_fourni_prime_sur_password_file(tmp_path: Path) -> None:
+    config = _config(tmp_path, cle=False)
+
+    KeePassXC.create(config, password="autre")
+
+    KeePassXC(config, password="autre")._open()
+
+
+def test_create_ne_genere_aucun_secret(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+
+    KeePassXC.create(config)
+
+    assert fichiers(tmp_path) == {"cle.key", "mdp.txt", "neuve.kdbx"}
+    base, _, _ = KeePassXC(config)._open()
+    assert base.root.find_entries() == []
+
+
+def _lien_casse(dossier: Path) -> None:
+    (dossier / "neuve.kdbx").symlink_to(dossier / "cible-absente")
+
+
+def _lien_vers_fichier(dossier: Path) -> None:
+    (dossier / "cible").write_bytes(b"intact")
+    (dossier / "neuve.kdbx").symlink_to(dossier / "cible")
+
+
+def _fichier(dossier: Path) -> None:
+    (dossier / "neuve.kdbx").write_bytes(b"intact")
+
+
+@pytest.mark.parametrize("preparer", [_fichier, _lien_casse, _lien_vers_fichier])
+def test_create_refuse_chemin_existant(
+    tmp_path: Path, preparer: Callable[[Path], None]
+) -> None:
+    config = _config(tmp_path)
+    preparer(tmp_path)
+    avant = {n: (tmp_path / n).is_symlink() for n in fichiers(tmp_path)}
+
+    with pytest.raises(KeePassXCError, match=r"neuve\.kdbx"):
+        KeePassXC.create(config)
+
+    # Ni nouveau fichier, ni lien suivi, ni contenu remplacé
+    assert {n: (tmp_path / n).is_symlink() for n in fichiers(tmp_path)} == avant
+    for nom in ("neuve.kdbx", "cible"):
+        if (tmp_path / nom).exists():
+            assert (tmp_path / nom).read_bytes() == b"intact"
+
+
+def test_create_refuse_parent_absent(tmp_path: Path) -> None:
+    config = dataclasses.replace(
+        _config(tmp_path), database=tmp_path / "absent" / "neuve.kdbx"
+    )
+
+    with pytest.raises(KeePassXCError, match="absent"):
+        KeePassXC.create(config)
+
+    assert not (tmp_path / "absent").exists()
+
+
+def test_create_refuse_identifiants_absents_sans_ecrire(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    assert config.key_file is not None
+    config.key_file.unlink()
+
+    with pytest.raises(KeePassXCError, match=r"cle\.key"):
+        KeePassXC.create(config)
+
+    assert not config.database.exists()
+
+
+def test_create_refuse_cle_lien_symbolique(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    assert config.key_file is not None
+    lien = tmp_path / "lien.key"
+    lien.symlink_to(config.key_file)
+
+    with pytest.raises(KeePassXCError, match=r"lien\.key"):
+        KeePassXC.create(dataclasses.replace(config, key_file=lien))
+
+    assert not config.database.exists()
+
+
+def test_create_refuse_mot_de_passe_mode_trop_ouvert(tmp_path: Path) -> None:
+    config = _config(tmp_path, cle=False)
+    assert config.password_file is not None
+    config.password_file.chmod(0o640)
+
+    with pytest.raises(KeePassXCError, match=r"mdp\.txt"):
+        KeePassXC.create(config)
+
+    assert not config.database.exists()
+
+
+def test_create_refuse_mot_de_passe_vide(tmp_path: Path) -> None:
+    config = _config(tmp_path, cle=False)
+
+    with pytest.raises(KeePassXCError, match="mot de passe vide"):
+        KeePassXC.create(config, password="")
+
+    assert not config.database.exists()
+
+
+def test_create_mot_de_passe_non_utf8_ne_fuit_pas(tmp_path: Path) -> None:
+    config = _config(tmp_path, cle=False)
+    assert config.password_file is not None
+    config.password_file.write_bytes(f"mdp-\xff{_SENTINELLE}\n".encode("latin-1"))
+    journal = JournalEspion()
+
+    with pytest.raises(KeePassXCError, match="UTF-8") as info:
+        KeePassXC.create(config, journal)
+
+    erreur = info.value
+    assert erreur.__cause__ is None
+    assert _SENTINELLE not in str(erreur) + repr(erreur) + " ".join(journal.messages)
+    assert not config.database.exists()
+
+
+def test_create_cle_non_reguliere_refusee(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    fifo = tmp_path / "fifo.key"
+    os.mkfifo(fifo, 0o600)
+
+    with pytest.raises(KeePassXCError, match=r"fifo\.key"):
+        KeePassXC.create(dataclasses.replace(config, key_file=fifo))
+
+    assert not config.database.exists()
+
+
+def test_create_journal_sans_mot_de_passe(tmp_path: Path) -> None:
+    config = _config(tmp_path, cle=False)
+    journal = JournalEspion()
+
+    KeePassXC.create(config, journal, password=_SENTINELLE)
+
+    assert any("neuve.kdbx" in m for m in journal.messages)
+    assert _SENTINELLE not in " ".join(journal.messages)
+    assert Database.from_bytes(config.database.read_bytes(), password=_SENTINELLE)
