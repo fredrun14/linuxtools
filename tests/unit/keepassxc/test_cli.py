@@ -137,6 +137,16 @@ def test_cli_add_length_sans_generate_est_un_usage_invalide(
     assert main(["add", "g", "--user", "fred", "--length", "20"], client) == 2
 
 
+def test_cli_add_generate_longueur_nulle_est_un_usage_invalide(
+    client: KeePassXC, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stdin(monkeypatch)
+
+    assert (
+        main(["add", "g", "--user", "fred", "--generate", "--length", "0"], client) == 2
+    )
+
+
 def test_cli_un_seul_mode(client: KeePassXC) -> None:
     assert main([], client) == 2
     assert main(["add", "clip"], client) == 2

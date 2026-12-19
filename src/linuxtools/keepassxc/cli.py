@@ -94,6 +94,8 @@ def _base_password(config: KeePassXCConfig, *, confirm: bool = False) -> str | N
 def _add(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
     *folder, label = args.entry.split("/")
     secret = None if args.generate else _read_secret()
+    # Défaut de longueur porté par NewEntry : transmise seulement si donnée
+    options = {} if args.length is None else {"length": args.length}
     client.add(
         NewEntry(
             folder=tuple(folder),
@@ -101,7 +103,7 @@ def _add(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> in
             username=args.user,
             attributes=dict(args.attr),
             secret=secret,
-            length=args.length or 32,
+            **options,
         )
     )
     return 0
