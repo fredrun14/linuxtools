@@ -27,14 +27,14 @@ _EXIT_USAGE = 2
 
 
 class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
-    """Levée pendant l'attente, ou après l'effacement, si un signal a été reçu.
+    """Levée (lecture du secret, attente, après l'effacement) sur signal reçu.
 
     ``args[0]`` : numéro du premier signal reçu (code de retour 128 + numéro).
     """
 
 
 class _Sigterm:
-    """Note SIGTERM et SIGINT ; ne les « exécute » (``_Terminated``) qu'en attente.
+    """Note SIGTERM et SIGINT ; ne lève ``_Terminated`` que dans ``waiting``.
 
     Le masque de signaux n'est jamais modifié : il serait hérité par
     ``wl-copy`` et ses enfants.
@@ -45,7 +45,7 @@ class _Sigterm:
         self._waiting = False
 
     def handler(self, signum: int, _frame: FrameType | None) -> None:
-        """Gestionnaire : note le premier signal, interrompt seulement l'attente."""
+        """Gestionnaire : note le premier signal, n'interrompt que ``waiting``."""
         self.received = self.received or signum
         if self._waiting:
             self._waiting = False  # un seul _Terminated par attente
@@ -53,10 +53,10 @@ class _Sigterm:
 
     @contextlib.contextmanager
     def waiting(self) -> Iterator[None]:
-        """Rend SIGTERM et SIGINT interrupteurs le temps de l'attente de ``clip``."""
+        """Rend SIGTERM et SIGINT interrupteurs (lecture du secret, attente)."""
         self._waiting = True
         try:
-            # Signal reçu avant l'attente : l'écourter, l'effacement suit
+            # Signal déjà reçu : rien à lire, ou attente écourtée (effacement)
             if self.received:
                 raise _Terminated(self.received)
             yield
@@ -146,8 +146,9 @@ def _update(args: argparse.Namespace, client: KeePassXC) -> int:
 
 
 def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
-    # SIGTERM et SIGINT n'interrompent que l'attente : copie et effacement ne le
-    # sont jamais. Un signal reçu ailleurs rend 143/130 une fois l'effacement fait.
+    # SIGTERM et SIGINT n'interrompent que la lecture du secret (rien n'est
+    # copié) et l'attente : copie et effacement ne le sont jamais. Un signal reçu
+    # ailleurs rend 143/130 une fois l'effacement fait.
     sigterm = _Sigterm()
     with contextlib.ExitStack() as restore:
         # SIGINT d'abord : un Ctrl-C pendant la pose de SIGTERM est alors noté,
@@ -158,7 +159,7 @@ def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
                 signal.signal, signum, signal.signal(signum, sigterm.handler)
             )
         client.copy_to_clipboard(
-            _query(args.query), args.delay, waiting=sigterm.waiting()
+            _query(args.query), args.delay, waiting=sigterm.waiting
         )
         if sigterm.received:
             raise _Terminated(sigterm.received)

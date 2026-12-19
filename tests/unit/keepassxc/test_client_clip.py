@@ -144,7 +144,9 @@ def test_copy_efface_meme_si_sleep_interrompu(config: KeePassXCConfig) -> None:
     assert presse.contenu == b""
 
 
-def test_copy_contexte_waiting_entoure_le_seul_sleep(config: KeePassXCConfig) -> None:
+def test_copy_contexte_waiting_entoure_la_lecture_et_le_sleep(
+    config: KeePassXCConfig,
+) -> None:
     evenements: list[str] = []
 
     class Contexte:
@@ -164,9 +166,14 @@ def test_copy_contexte_waiting_entoure_le_seul_sleep(config: KeePassXCConfig) ->
     presse = PresseEspion()
     client = _client(config, presse, lambda _: evenements.append("sleep"))
 
-    client.copy_to_clipboard(_FORGEJO, waiting=Contexte())
+    client.copy_to_clipboard(_FORGEJO, waiting=Contexte)
 
-    assert evenements == ["wl-copy", "entree", "sleep", "sortie", "wl-paste", "wl-copy"]
+    assert evenements == [
+        *("entree", "sortie"),  # lecture du secret
+        "wl-copy",
+        *("entree", "sleep", "sortie"),
+        *("wl-paste", "wl-copy"),
+    ]
 
 
 @pytest.mark.parametrize("delai", [0, -1, 301, True, 2.0])

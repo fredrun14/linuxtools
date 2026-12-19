@@ -384,7 +384,7 @@ class KeePassXC:
         query: EntryQuery,
         delay: int | None = None,
         *,
-        waiting: AbstractContextManager[object] | None = None,
+        waiting: Callable[[], AbstractContextManager[object]] | None = None,
     ) -> None:
         """Copie le secret dans le presse-papiers, puis l'efface après un délai.
 
@@ -396,8 +396,10 @@ class KeePassXC:
             query: mot entier du titre et/ou attributs.
             delay: secondes avant effacement, dans [1, 300] ; à défaut,
                 `config.clipboard_delay`.
-            waiting: contexte entouré à la seule attente (la CLI y rend
-                SIGTERM et SIGINT interrupteurs) ; à défaut, aucun.
+            waiting: fabrique du contexte qui entoure la lecture du secret,
+                puis l'attente (la CLI y rend SIGTERM et SIGINT
+                interrupteurs ; interrompue, la lecture ne copie rien) ; à
+                défaut, aucun.
 
         Raises:
             ValueError: délai hors borne (avant toute ouverture).
@@ -410,7 +412,9 @@ class KeePassXC:
         if delay is not None and (type(delay) is not int or delay not in DELAY_RANGE):
             msg = f"délai hors borne [{DELAY_RANGE[0]}, {DELAY_RANGE[-1]}] secondes"
             raise ValueError(msg)
-        secret = self.get_secret(query)
+        interruptible = waiting or contextlib.nullcontext
+        with interruptible():
+            secret = self.get_secret(query)
         try:
             # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv
             self._spawn(
@@ -424,7 +428,7 @@ class KeePassXC:
             msg = "wl-copy a échoué : presse-papiers non alimenté"
             raise KeePassXCError(msg) from exc
         try:
-            with waiting or contextlib.nullcontext():
+            with interruptible():
                 self._sleep(delay or self._config.clipboard_delay)
         finally:
             # Octets, sans `--type` : il fait échouer wl-paste sur un contenu

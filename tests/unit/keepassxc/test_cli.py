@@ -327,11 +327,17 @@ def test_cli_sigterm_au_retour_de_enter_puis_pendant_wl_paste_efface_quand_meme(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = _Sigterm.waiting
+    entrees: list[int] = []
     declenchements: list[int] = []
 
     @contextlib.contextmanager
     def waiting_puis_sigterm(self: _Sigterm) -> Iterator[None]:
         """SIGTERM reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
+        entrees.append(1)
+        if len(entrees) == 1:  # lecture du secret : contexte inchangé
+            with original(self):
+                yield
+            return
         cm = original(self)  # gardé : sa finalisation baisserait le drapeau
         cm.__enter__()
         declenchements.append(1)
@@ -425,26 +431,32 @@ def test_cli_sigterm_pendant_wl_copy_puis_pendant_wl_paste_efface_quand_meme(
     assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
-def test_cli_sigterm_pendant_get_secret_ecourte_l_attente(
+@pytest.mark.parametrize(
+    ("signum", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
+)
+def test_cli_signal_pendant_get_secret_ne_copie_rien(
     temoin_sigterm: Callable[[int, FrameType | None], None],
+    temoin_sigint: Callable[[int, FrameType | None], None],
     config: KeePassXCConfig,
     spawn: EspionSpawn,
     monkeypatch: pytest.MonkeyPatch,
+    signum: int,
+    code: int,
 ) -> None:
     attentes: list[float] = []
     client = KeePassXC(config, spawn=spawn, sleep=attentes.append)
     lire = client.get_secret
 
     def lire_interrompu(query: EntryQuery) -> str:
-        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signum)
         return lire(query)
 
     monkeypatch.setattr(client, "get_secret", lire_interrompu)
 
-    assert main(["clip", "forgejo"], client) == 143
+    assert main(["clip", "forgejo"], client) == code
+    # Ni copie, ni attente, ni effacement
+    assert spawn.appels == []
     assert attentes == []
-    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
-    assert [a for a, _ in spawn.appels].count(["wl-copy", "--clear"]) == 1
 
 
 def test_cli_clip_ne_bloque_pas_sigterm_dans_les_processus_lances(
@@ -620,10 +632,16 @@ def test_cli_sigint_au_retour_de_enter_puis_sigterm_pendant_wl_paste_rend_130(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = _Sigterm.waiting
+    entrees: list[int] = []
 
     @contextlib.contextmanager
     def waiting_puis_sigint(self: _Sigterm) -> Iterator[None]:
         """SIGINT reçu au retour de ``__enter__``, hors du ``try`` de l'appelant."""
+        entrees.append(1)
+        if len(entrees) == 1:  # lecture du secret : contexte inchangé
+            with original(self):
+                yield
+            return
         cm = original(self)  # gardé : sa finalisation baisserait le drapeau
         cm.__enter__()
         os.kill(os.getpid(), signal.SIGINT)
