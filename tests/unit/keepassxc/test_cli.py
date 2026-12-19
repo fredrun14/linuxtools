@@ -97,6 +97,10 @@ def test_cli_requete_attribut_dont_la_valeur_contient_un_egal(
 ) -> None:
     _stdin(monkeypatch, b"secret-egal\n")
     assert main(["add", "egal", "--user", "fred", "--attr", "tag=a=b"], client) == 0
+    # Lecture directe de la base : l'attribut enregistré, hors de l'analyseur CLI
+    base, _, _ = client._open()
+    [entree] = base.root.find_entries(title="egal")
+    assert entree.custom_properties == {"tag": "a=b"}
 
     assert main(["clip", "--delay", "5", "tag=a=b"], client) == 0
 
