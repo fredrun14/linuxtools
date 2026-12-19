@@ -204,6 +204,12 @@ class KeePassXC:
             raise KeePassXCError(msg) from None
         finally:
             temp.unlink(missing_ok=True)
+        # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
         logger.log_info(f"Base créée : {path}")
 
     def _open(self) -> tuple[Database, bytes, Path]:
