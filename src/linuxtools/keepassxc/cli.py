@@ -30,7 +30,8 @@ class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
 
 
 def _terminate(_signum: int, _frame: FrameType | None) -> None:
-    """Gestionnaire de SIGTERM."""
+    """Gestionnaire de SIGTERM : bloque un second signal avant d'effacer."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     raise _Terminated
 
 
@@ -121,6 +122,8 @@ def _clip(args: argparse.Namespace, client: KeePassXC) -> int:
         client.copy_to_clipboard(_query(args.query), args.delay)
     finally:
         signal.signal(signal.SIGTERM, previous)
+        # Débloqué après la restauration : un SIGTERM en attente va à l'ancien
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     return 0
 
 

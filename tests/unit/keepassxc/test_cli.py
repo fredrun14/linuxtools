@@ -5,10 +5,12 @@ import getpass
 import os
 import runpy
 import signal
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 import pytest
 
@@ -205,6 +207,36 @@ def test_cli_sigterm_pendant_clip_efface_et_rend_143(
     assert code == 143
     assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
     assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+
+
+def test_cli_second_sigterm_pendant_l_effacement_n_interrompt_pas_l_effacement(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    class SpawnInterrompu(EspionSpawn):
+        """Reçoit un second SIGTERM au moment de lire le presse-papiers."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            if argv[0] == "wl-paste":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnInterrompu()
+    client = KeePassXC(
+        config,
+        spawn=spawn,
+        sleep=lambda _: os.kill(os.getpid(), signal.SIGTERM),
+    )
+
+    code = main(["clip", "forgejo"], client)
+
+    assert code == 143
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+    assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
+    # SIGTERM n'est plus bloqué une fois le gestionnaire restauré
+    assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
 
 
 def test_cli_mot_de_passe_getpass_si_terminal(
