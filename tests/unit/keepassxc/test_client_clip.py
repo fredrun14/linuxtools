@@ -1,5 +1,6 @@
 """Copie d'un secret dans le presse-papiers, effacée après un délai (T9)."""
 
+import signal
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +31,7 @@ class FauxPressePapiers:
         copy_echoue: Exception | None = None,
         paste_echoue: Exception | None = None,
         paste_code: int = 0,
+        clear_code: int = 0,
     ) -> None:
         self.contenu = b""
         self.mime = "text/plain"
@@ -38,6 +40,7 @@ class FauxPressePapiers:
         self.copy_echoue = copy_echoue
         self.paste_echoue = paste_echoue
         self.paste_code = paste_code
+        self.clear_code = clear_code
 
     def __call__(
         self, argv: list[str], **kwargs: Any
@@ -57,6 +60,8 @@ class FauxPressePapiers:
                 sortie = brut.decode() if kwargs.get("text") else brut
             return subprocess.CompletedProcess(argv, code, stdout=sortie)
         if "--clear" in argv:
+            if self.clear_code:
+                return subprocess.CompletedProcess(argv, self.clear_code)
             self.contenu = b""
         else:
             if self.copy_echoue is not None:
@@ -227,6 +232,8 @@ def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
     assert "text" not in lecture
     assert effacement["check"] is False
     assert all("shell" not in options for options in presse.options)
+    # Groupe de processus propre : un Ctrl-C du terminal ne les tue pas
+    assert [options["process_group"] for options in presse.options] == [0, 0, 0]
 
 
 def test_copy_contenu_non_texte_laisse_intact_sans_erreur(
@@ -271,3 +278,15 @@ def test_copy_interruption_non_masquee_par_wl_paste_en_echec(
         _client(config, presse, interrompu).copy_to_clipboard(_FORGEJO)
 
     assert presse.contenu == b""
+
+
+@pytest.mark.parametrize("code", [1, -signal.SIGINT])  # échec, ou tué
+def test_copy_effacement_en_echec_leve_sans_citer_le_secret(
+    config: KeePassXCConfig, code: int
+) -> None:
+    presse = FauxPressePapiers(clear_code=code)
+
+    with pytest.raises(KeePassXCError, match="--clear") as info:
+        _client(config, presse).copy_to_clipboard(_FORGEJO)
+
+    assert SECRET_FORGEJO not in str(info.value)

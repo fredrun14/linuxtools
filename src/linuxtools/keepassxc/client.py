@@ -405,7 +405,8 @@ class KeePassXC:
             ValueError: délai hors borne (avant toute ouverture).
             EntryNotFoundError: aucune correspondance.
             AmbiguousEntryError: plusieurs correspondances.
-            KeePassXCError: base non conforme, secret vide ou `wl-copy` en échec.
+            KeePassXCError: base non conforme, secret vide, `wl-copy` en échec
+                ou `wl-copy --clear` en échec (code non nul, ou tué).
             OSError: `wl-copy --clear` inutilisable (propagée). Un `wl-paste`
                 en échec, lui, déclenche l'effacement sans lever d'erreur.
         """
@@ -416,13 +417,16 @@ class KeePassXC:
         with interruptible():
             secret = self.get_secret(query)
         try:
-            # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv
+            # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv.
+            # Groupe de processus propre (ici et plus bas) : un Ctrl-C du
+            # terminal ne tue ni la copie, ni la lecture, ni l'effacement.
             self._spawn(
                 ["wl-copy", "--sensitive", "--type", "text/plain"],
                 input=secret.encode(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=True,
+                process_group=0,
             )
         except (subprocess.CalledProcessError, FileNotFoundError) as exc:
             msg = "wl-copy a échoué : presse-papiers non alimenté"
@@ -434,15 +438,17 @@ class KeePassXC:
             # Octets, sans `--type` : il fait échouer wl-paste sur un contenu
             # non texte (image copiée), qui serait alors effacé à tort.
             # Illisible (wl-paste en échec) : on efface par précaution. Seul
-            # `wl-copy --clear` peut lever (OSError) : elle remplace alors
-            # l'exception de l'attente (gardée en `__context__`). Voulu : un
-            # effacement raté doit se voir, on ne l'avale pas.
+            # `wl-copy --clear` peut lever (OSError, ou code non nul) : son
+            # erreur remplace alors l'exception de l'attente (gardée en
+            # `__context__`). Voulu : un effacement raté doit se voir, on ne
+            # l'avale pas.
             try:
                 current = self._spawn(
                     ["wl-paste", "--no-newline"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     check=False,
+                    process_group=0,
                 )
                 still_ours = (
                     current.returncode != 0 or current.stdout == secret.encode()
@@ -450,7 +456,12 @@ class KeePassXC:
             except OSError:
                 still_ours = True
             if still_ours:
-                self._spawn(["wl-copy", "--clear"], check=False)
+                cleared = self._spawn(
+                    ["wl-copy", "--clear"], check=False, process_group=0
+                )
+                if cleared.returncode:  # non nul, ou négatif si tué
+                    msg = "wl-copy --clear a échoué : presse-papiers non effacé"
+                    raise KeePassXCError(msg)
 
     def pipe_secret(self, query: EntryQuery, command: Sequence[str]) -> int:
         """Écrit le secret sur le stdin d'une commande, sans shell.
