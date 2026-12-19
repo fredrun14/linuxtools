@@ -202,10 +202,6 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, ou secret de l'entrée vide.
         """
-        return self._reveal(query)
-
-    def _reveal(self, query: EntryQuery) -> str:
-        """Ouvre la base et rend le secret non vide de l'entrée désignée."""
         database, _, _ = self._open()
         entry = self._find(database, query)
         if not entry.password:
@@ -319,7 +315,7 @@ class KeePassXC:
         if delay is not None and not _MIN_DELAY <= delay <= _MAX_DELAY:
             msg = f"délai hors borne [{_MIN_DELAY}, {_MAX_DELAY}] secondes"
             raise ValueError(msg)
-        secret = self._reveal(query)
+        secret = self.get_secret(query)
         try:
             # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv
             self._spawn(
@@ -372,7 +368,7 @@ class KeePassXC:
         if not command:
             msg = "commande vide refusée"
             raise ValueError(msg)
-        secret = self._reveal(query)
+        secret = self.get_secret(query)
         try:
             # Liste fournie par l'appelant, jamais de shell
             return self._spawn(
