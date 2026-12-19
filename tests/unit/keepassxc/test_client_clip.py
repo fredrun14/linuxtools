@@ -32,6 +32,7 @@ class FauxPressePapiers:
         paste_code: int = 0,
     ) -> None:
         self.contenu = b""
+        self.mime = "text/plain"
         self.appels: list[list[str]] = []
         self.options: list[dict[str, Any]] = []
         self.copy_echoue = copy_echoue
@@ -47,10 +48,14 @@ class FauxPressePapiers:
             if self.paste_echoue is not None:
                 raise self.paste_echoue
             sortie: Any = None
+            code = self.paste_code
+            # Comme le vrai wl-paste : un `--type` absent du contenu échoue
+            if "--type" in argv and argv[argv.index("--type") + 1] != self.mime:
+                code = 1
             if kwargs.get("stdout") == subprocess.PIPE:
-                brut = self.contenu if self.paste_code == 0 else b""
+                brut = self.contenu if code == 0 else b""
                 sortie = brut.decode() if kwargs.get("text") else brut
-            return subprocess.CompletedProcess(argv, self.paste_code, stdout=sortie)
+            return subprocess.CompletedProcess(argv, code, stdout=sortie)
         if "--clear" in argv:
             self.contenu = b""
         else:
@@ -170,7 +175,7 @@ def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
     assert copie["stderr"] == subprocess.DEVNULL
     assert copie["check"] is True
     assert copie["text"] is True
-    assert presse.appels[1] == ["wl-paste", "--no-newline", "--type", "text/plain"]
+    assert presse.appels[1] == ["wl-paste", "--no-newline"]
     assert lecture["stdout"] == subprocess.PIPE
     assert lecture["stderr"] == subprocess.DEVNULL
     assert "text" not in lecture
@@ -185,6 +190,7 @@ def test_copy_contenu_non_texte_laisse_intact_sans_erreur(
 
     def copie_image(_: float) -> None:
         presse.contenu = b"\xff\xd8\xff"
+        presse.mime = "image/jpeg"
 
     _client(config, presse, copie_image).copy_to_clipboard(_FORGEJO)
 

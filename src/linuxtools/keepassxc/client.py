@@ -333,12 +333,13 @@ class KeePassXC:
         try:
             self._sleep(delay or self._config.clipboard_delay)
         finally:
-            # Octets : un contenu non texte ou des `\r\n` ne doivent rien fausser.
+            # Octets, sans `--type` : il fait échouer wl-paste sur un contenu
+            # non texte (image copiée), qui serait alors effacé à tort.
             # Illisible (wl-paste en échec) : on efface par précaution. Aucune
             # exception ici, pour ne pas masquer celle de l'attente.
             try:
                 current = self._spawn(
-                    ["wl-paste", "--no-newline", "--type", "text/plain"],
+                    ["wl-paste", "--no-newline"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     check=False,
