@@ -91,6 +91,17 @@ def test_cli_add_update_clip_pipe(
     assert capsys.readouterr().out == ""
 
 
+def test_cli_requete_attribut_dont_la_valeur_contient_un_egal(
+    client: KeePassXC, spawn: EspionSpawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stdin(monkeypatch, b"secret-egal\n")
+    assert main(["add", "egal", "--user", "fred", "--attr", "tag=a=b"], client) == 0
+
+    assert main(["clip", "--delay", "5", "tag=a=b"], client) == 0
+
+    assert spawn.appels[0][1]["input"] == b"secret-egal"
+
+
 def test_cli_add_generate_ignore_stdin_et_respecte_la_longueur(
     client: KeePassXC, monkeypatch: pytest.MonkeyPatch
 ) -> None:
