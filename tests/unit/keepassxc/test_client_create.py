@@ -101,6 +101,31 @@ def test_create_refuse_chemin_existant(
             assert (tmp_path / nom).read_bytes() == b"intact"
 
 
+def test_create_refuse_un_lien_pose_pendant_la_derivation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    cible = tmp_path / "cible"
+    cible.write_bytes(b"intact")
+    cible.chmod(0o644)
+    to_bytes = Database.to_bytes
+
+    def to_bytes_avec_course(self: Database) -> bytes:
+        # Le lien apparaît dans la fenêtre de la dérivation de clé (F24)
+        config.database.symlink_to(cible)
+        return to_bytes(self)
+
+    monkeypatch.setattr(Database, "to_bytes", to_bytes_avec_course)
+
+    with pytest.raises(KeePassXCError, match=r"neuve\.kdbx"):
+        KeePassXC.create(config)
+
+    assert cible.read_bytes() == b"intact"
+    assert stat.S_IMODE(cible.stat().st_mode) == 0o644
+    assert config.database.is_symlink()
+    assert fichiers(tmp_path) == {"cle.key", "mdp.txt", "cible", "neuve.kdbx"}
+
+
 def test_create_refuse_parent_absent(tmp_path: Path) -> None:
     config = dataclasses.replace(
         _config(tmp_path), database=tmp_path / "absent" / "neuve.kdbx"

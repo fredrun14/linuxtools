@@ -8,6 +8,7 @@ import secrets
 import stat
 import string
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -168,19 +169,33 @@ class KeePassXC:
                 absents ou non conformes.
         """
         path = config.database
-        if os.path.lexists(path):
-            msg = f"{path} : existe déjà, création refusée"
-            raise KeePassXCError(msg)
-        if not path.parent.is_dir():
-            msg = f"{path.parent} : dossier parent absent"
-            raise KeePassXCError(msg)
         secret, keyfile = _credentials(config, password)
         logger = logger or ConsoleLogger()
         database = Database.create(
             password=secret, keyfile=keyfile, name="Scripts", logger=logger
         )
         database.description = SCRIPTS_DB_MARKER
-        write_bytes_atomic(path, database.to_bytes())
+        data = database.to_bytes()
+        # Création exclusive (ADR création exclusive) : temporaire 0600 du
+        # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
+        # cassé compris, sans le suivre, même posée pendant la dérivation.
+        try:
+            fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            msg = f"{path.parent} : dossier parent absent"
+            raise KeePassXCError(msg) from exc
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            os.link(temp, path)
+        except FileExistsError as exc:
+            msg = f"{path} : existe déjà, création refusée"
+            raise KeePassXCError(msg) from exc
+        finally:
+            temp.unlink(missing_ok=True)
         logger.log_info(f"Base créée : {path}")
 
     def _open(self) -> tuple[Database, bytes, Path]:
