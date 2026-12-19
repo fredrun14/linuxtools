@@ -289,6 +289,23 @@ def test_cli_init_cree_la_base_et_affiche_le_chemin(
     assert neuve.database.read_bytes() == avant
 
 
+def test_cli_init_refuse_un_lien_casse_sans_creer_la_cible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cle = tmp_path / "cle.key"
+    cle.write_bytes(b"cle")
+    cle.chmod(0o600)
+    cible = tmp_path / "cible-absente.kdbx"
+    lien = tmp_path / "base.kdbx"
+    lien.symlink_to(cible)
+    _ecrire_toml(tmp_path, monkeypatch, KeePassXCConfig(database=lien, key_file=cle))
+
+    assert main(["init"]) == 1
+
+    assert not cible.exists()
+    assert lien.is_symlink()
+
+
 def test_cli_init_mot_de_passe_saisi_deux_fois(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

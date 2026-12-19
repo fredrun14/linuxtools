@@ -55,7 +55,9 @@ def _path(data: dict[str, Any], key: str, *, strict: bool = True) -> Path | None
     Args:
         data: Contenu du TOML.
         key: Nom de la clé.
-        strict: Exige que le chemin existe.
+        strict: Exige que le chemin existe. Sinon seul le dossier parent doit
+            exister : le dernier composant est gardé tel quel, car résoudre un
+            lien cassé en suivrait la cible (F23).
 
     Returns:
         Le chemin résolu, ou ``None``.
@@ -72,7 +74,9 @@ def _path(data: dict[str, Any], key: str, *, strict: bool = True) -> Path | None
         msg = f"{key} : chemin absolu attendu"
         raise KeePassXCError(msg)
     try:
-        return path.resolve(strict=strict)
+        if strict:
+            return path.resolve(strict=True)
+        return path.parent.resolve(strict=True) / path.name
     except (OSError, RuntimeError) as exc:
         msg = f"{key} : chemin introuvable ou boucle de liens"
         raise KeePassXCError(msg) from exc
