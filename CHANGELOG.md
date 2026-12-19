@@ -2,6 +2,17 @@
 
 ## [Non publié]
 
+## [6.2.0] - 2026-12-19
+
+### Ajouté
+
+- feat: commandes `linuxtools-keepassxc` et `linuxtools-chain` déclarées dans
+  `[project.scripts]`, posées dans `~/.local/bin/` par `uv tool install` ;
+  `linuxtools-keepassxc` exige l'extra `keepass` ; `python -m` reste équivalent
+  (T1, T2, T3).
+- docs: installation, mise à jour (`uv tool install --force`) et désinstallation des
+  commandes ; exemples des modules `chain` et `keepassxc` réécrits avec elles (T5).
+
 ## [6.1.0] - 2026-12-19
 
 ### Ajouté
