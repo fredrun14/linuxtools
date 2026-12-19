@@ -348,6 +348,7 @@ def test_cli_init_refuse_un_lien_casse_sans_creer_la_cible(
 
     assert not cible.exists()
     assert lien.is_symlink()
+    assert fichiers(tmp_path) == {"cle.key", "base.kdbx", "cfg"}
 
 
 def test_cli_init_mot_de_passe_saisi_deux_fois(
