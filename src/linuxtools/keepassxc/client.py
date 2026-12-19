@@ -1,5 +1,7 @@
 """Client d'une base KeePassXC dédiée aux scripts (extra ``keepass``)."""
 
+import contextlib
+import errno
 import os
 import re
 import secrets
@@ -57,7 +59,12 @@ def _read_file(path: Path, *, private: bool) -> bytes:
                 raise KeePassXCError(msg)
             return file.read()
     except OSError as exc:
-        msg = f"{path} : lecture impossible"
+        reason = (
+            "lien symbolique refusé"
+            if exc.errno == errno.ELOOP
+            else "lecture impossible"
+        )
+        msg = f"{path} : {reason}"
         raise KeePassXCError(msg) from exc
 
 
@@ -78,7 +85,9 @@ class KeePassXC:
 
         Args:
             config: réglages validés (`load_config`).
-            logger: journal (chemins d'entrée et noms seuls, jamais un secret).
+            logger: journal (chemins d'entrée et noms seuls, jamais un secret) ;
+                par défaut `ConsoleLogger`, qui écrit sur stdout : la CLI
+                injecte un `StderrLogger` pour garder stdout au secret.
             password: mot de passe de la base ; à défaut, lu dans
                 `config.password_file`.
         """
@@ -93,14 +102,25 @@ class KeePassXC:
             La base, ses octets d'origine (garde F-16) et son chemin.
 
         Raises:
-            KeePassXCError: fichier illisible ou non conforme, marqueur absent.
+            KeePassXCError: fichier illisible ou non conforme, mot de passe vide
+                ou non UTF-8, marqueur absent.
             KeePassError: identifiants faux, base corrompue ou KDBX 3 (propagée).
         """
         config = self._config
         password = self._password
+        source = "mot de passe fourni"
         if password is None and config.password_file is not None:
-            line = _read_file(config.password_file, private=True)
-            password = line.decode("utf-8").rstrip("\r\n")
+            source = str(config.password_file)
+            raw = _read_file(config.password_file, private=True)
+            # Refus traité hors du bloc : aucun contexte ne garde le contenu
+            with contextlib.suppress(UnicodeDecodeError):
+                password = raw.decode("utf-8").rstrip("\r\n")
+            if password is None:
+                msg = f"{source} : mot de passe illisible (UTF-8 attendu)"
+                raise KeePassXCError(msg)
+        if password == "":
+            msg = f"{source} : mot de passe vide"
+            raise KeePassXCError(msg)
         keyfile = (
             None
             if config.key_file is None
