@@ -18,13 +18,25 @@ _FORGEJO = EntryQuery(word="forgejo")
 
 
 class FauxPressePapiers:
-    """Faux `spawn` : simule `wl-copy` et `wl-paste` autour d'un contenu."""
+    """Faux `spawn` : simule `wl-copy` et `wl-paste` en respectant les options.
 
-    def __init__(self, *, copy_echoue: Exception | None = None) -> None:
-        self.contenu = ""
+    Le presse-papiers est un contenu en octets ; `wl-paste` rend `None` sans
+    `stdout=PIPE`, des octets sans `text`, une `str` avec `text=True`.
+    """
+
+    def __init__(
+        self,
+        *,
+        copy_echoue: Exception | None = None,
+        paste_echoue: Exception | None = None,
+        paste_code: int = 0,
+    ) -> None:
+        self.contenu = b""
         self.appels: list[list[str]] = []
         self.options: list[dict[str, Any]] = []
         self.copy_echoue = copy_echoue
+        self.paste_echoue = paste_echoue
+        self.paste_code = paste_code
 
     def __call__(
         self, argv: list[str], **kwargs: Any
@@ -32,13 +44,20 @@ class FauxPressePapiers:
         self.appels.append(argv)
         self.options.append(kwargs)
         if argv[0] == "wl-paste":
-            return subprocess.CompletedProcess(argv, 0, stdout=self.contenu)
+            if self.paste_echoue is not None:
+                raise self.paste_echoue
+            sortie: Any = None
+            if kwargs.get("stdout") == subprocess.PIPE:
+                brut = self.contenu if self.paste_code == 0 else b""
+                sortie = brut.decode() if kwargs.get("text") else brut
+            return subprocess.CompletedProcess(argv, self.paste_code, stdout=sortie)
         if "--clear" in argv:
-            self.contenu = ""
+            self.contenu = b""
         else:
             if self.copy_echoue is not None:
                 raise self.copy_echoue
-            self.contenu = kwargs["input"]
+            assert kwargs["text"] is True  # `input` est alors une str
+            self.contenu = kwargs["input"].encode()
         return subprocess.CompletedProcess(argv, 0)
 
 
@@ -58,7 +77,7 @@ def _client(
 def test_copy_efface_apres_delai(config: KeePassXCConfig) -> None:
     presse = FauxPressePapiers()
     attentes: list[float] = []
-    contenu_pendant: list[str] = []
+    contenu_pendant: list[bytes] = []
 
     def dormir(secondes: float) -> None:
         attentes.append(secondes)
@@ -67,8 +86,8 @@ def test_copy_efface_apres_delai(config: KeePassXCConfig) -> None:
     _client(config, presse, dormir).copy_to_clipboard(_FORGEJO, delay=7)
 
     assert attentes == [7]
-    assert contenu_pendant == [SECRET_FORGEJO]
-    assert presse.contenu == ""
+    assert contenu_pendant == [SECRET_FORGEJO.encode()]
+    assert presse.contenu == b""
     assert presse.appels[0] == ["wl-copy", "--sensitive", "--type", "text/plain"]
 
 
@@ -86,11 +105,11 @@ def test_copy_n_efface_pas_si_le_presse_papiers_a_change(
     presse = FauxPressePapiers()
 
     def autre_copie(_: float) -> None:
-        presse.contenu = "autre chose"
+        presse.contenu = b"autre chose"
 
     _client(config, presse, autre_copie).copy_to_clipboard(_FORGEJO)
 
-    assert presse.contenu == "autre chose"
+    assert presse.contenu == b"autre chose"
     assert ["wl-copy", "--clear"] not in presse.appels
 
 
@@ -103,7 +122,7 @@ def test_copy_efface_meme_si_sleep_interrompu(config: KeePassXCConfig) -> None:
     with pytest.raises(KeyboardInterrupt):
         _client(config, presse, interrompu).copy_to_clipboard(_FORGEJO)
 
-    assert presse.contenu == ""
+    assert presse.contenu == b""
 
 
 @pytest.mark.parametrize("delai", [0, -1, 301, True, 2.0])
@@ -139,3 +158,64 @@ def test_copy_secret_jamais_en_argv(config: KeePassXCConfig) -> None:
 
     assert all(SECRET_FORGEJO not in mot for argv in presse.appels for mot in argv)
     assert presse.options[0]["input"] == SECRET_FORGEJO
+
+
+def test_copy_options_de_chaque_appel(config: KeePassXCConfig) -> None:
+    presse = FauxPressePapiers()
+
+    _client(config, presse).copy_to_clipboard(_FORGEJO)
+
+    copie, lecture, effacement = presse.options
+    assert copie["stdout"] == subprocess.DEVNULL
+    assert copie["stderr"] == subprocess.DEVNULL
+    assert copie["check"] is True
+    assert copie["text"] is True
+    assert presse.appels[1] == ["wl-paste", "--no-newline", "--type", "text/plain"]
+    assert lecture["stdout"] == subprocess.PIPE
+    assert lecture["stderr"] == subprocess.DEVNULL
+    assert "text" not in lecture
+    assert effacement["check"] is False
+    assert all("shell" not in options for options in presse.options)
+
+
+def test_copy_contenu_non_texte_laisse_intact_sans_erreur(
+    config: KeePassXCConfig,
+) -> None:
+    presse = FauxPressePapiers()
+
+    def copie_image(_: float) -> None:
+        presse.contenu = b"\xff\xd8\xff"
+
+    _client(config, presse, copie_image).copy_to_clipboard(_FORGEJO)
+
+    assert presse.contenu == b"\xff\xd8\xff"
+    assert ["wl-copy", "--clear"] not in presse.appels
+
+
+@pytest.mark.parametrize(
+    "paste",
+    [{"paste_code": 1}, {"paste_echoue": FileNotFoundError("wl-paste")}],
+)
+def test_copy_efface_si_wl_paste_echoue(
+    config: KeePassXCConfig, paste: dict[str, Any]
+) -> None:
+    presse = FauxPressePapiers(**paste)
+
+    _client(config, presse).copy_to_clipboard(_FORGEJO)
+
+    assert ["wl-copy", "--clear"] in presse.appels
+    assert presse.contenu == b""
+
+
+def test_copy_interruption_non_masquee_par_wl_paste_en_echec(
+    config: KeePassXCConfig,
+) -> None:
+    presse = FauxPressePapiers(paste_echoue=FileNotFoundError("wl-paste"))
+
+    def interrompu(_: float) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _client(config, presse, interrompu).copy_to_clipboard(_FORGEJO)
+
+    assert presse.contenu == b""

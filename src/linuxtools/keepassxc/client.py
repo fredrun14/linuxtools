@@ -310,6 +310,8 @@ class KeePassXC:
             EntryNotFoundError: aucune correspondance.
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, secret vide ou `wl-copy` en échec.
+            OSError: `wl-copy --clear` inutilisable (propagée). Un `wl-paste`
+                en échec, lui, déclenche l'effacement sans lever d'erreur.
         """
         if delay is not None and (type(delay) is not int or delay not in DELAY_RANGE):
             msg = f"délai hors borne [{DELAY_RANGE[0]}, {DELAY_RANGE[-1]}] secondes"
@@ -331,18 +333,23 @@ class KeePassXC:
         try:
             self._sleep(delay or self._config.clipboard_delay)
         finally:
-            current = self._spawn(
-                ["wl-paste", "--no-newline"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                text=True,
-            )
-            if current.stdout == secret:
-                self._spawn(
-                    ["wl-copy", "--clear"],
+            # Octets : un contenu non texte ou des `\r\n` ne doivent rien fausser.
+            # Illisible (wl-paste en échec) : on efface par précaution. Aucune
+            # exception ici, pour ne pas masquer celle de l'attente.
+            try:
+                current = self._spawn(
+                    ["wl-paste", "--no-newline", "--type", "text/plain"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     check=False,
                 )
+                still_ours = (
+                    current.returncode != 0 or current.stdout == secret.encode()
+                )
+            except OSError:
+                still_ours = True
+            if still_ours:
+                self._spawn(["wl-copy", "--clear"], check=False)
 
     def pipe_secret(self, query: EntryQuery, command: Sequence[str]) -> int:
         """Écrit le secret sur le stdin d'une commande, sans shell.

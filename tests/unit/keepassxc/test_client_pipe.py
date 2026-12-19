@@ -48,6 +48,8 @@ def test_pipe_envoie_le_secret_sur_stdin(config: KeePassXCConfig) -> None:
     assert argv == _COMMANDE
     assert options["input"] == SECRET_FORGEJO
     assert options["check"] is False
+    assert options["text"] is True
+    assert "shell" not in options
     # Sortie non capturée : la commande hérite de stdout et stderr
     assert "stdout" not in options
     assert "stderr" not in options
