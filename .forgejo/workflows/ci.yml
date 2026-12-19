@@ -84,7 +84,7 @@ jobs:
         run: uv sync --all-extras
 
       # keepassxc-cli requis par tests/integration/test_keepass_keepassxc.py
-      # (en CI son absence fait échouer le test, il n'est pas sauté).
+      # et test_keepassxc_interop.py (en CI son absence fait échouer le test, il n'est pas sauté).
       - name: Installer keepassxc
         run: |
           set -euo pipefail

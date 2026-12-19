@@ -13,7 +13,8 @@ _APP_NAME = "keepassxc-tools"
 _CONFIG_FILENAME = "keepassxc.toml"
 _EXAMPLE_FILENAME = "keepassxc.example.toml"
 _KEYS = frozenset({"database", "key_file", "password_file", "clipboard_delay"})
-_DELAY_RANGE = range(1, 301)
+# Bornes du délai d'effacement (secondes), partagées avec le client
+DELAY_RANGE = range(1, 301)
 
 
 @dataclass(frozen=True)
@@ -42,18 +43,21 @@ class KeePassXCConfig:
             msg = "key_file ou password_file requis"
             raise ValueError(msg)
         if type(self.clipboard_delay) is not int or (
-            self.clipboard_delay not in _DELAY_RANGE
+            self.clipboard_delay not in DELAY_RANGE
         ):
             msg = "clipboard_delay doit être un entier de 1 à 300"
             raise ValueError(msg)
 
 
-def _path(data: dict[str, Any], key: str) -> Path | None:
+def _path(data: dict[str, Any], key: str, *, strict: bool = True) -> Path | None:
     """Rend le chemin absolu résolu d'une clé du TOML, ou None si elle est absente.
 
     Args:
         data: Contenu du TOML.
         key: Nom de la clé.
+        strict: Exige que le chemin existe. Sinon seul le dossier parent doit
+            exister : le dernier composant est gardé tel quel, car résoudre un
+            lien cassé en suivrait la cible (F23).
 
     Returns:
         Le chemin résolu, ou ``None``.
@@ -70,14 +74,19 @@ def _path(data: dict[str, Any], key: str) -> Path | None:
         msg = f"{key} : chemin absolu attendu"
         raise KeePassXCError(msg)
     try:
-        return path.resolve(strict=True)
+        if strict:
+            return path.resolve(strict=True)
+        return path.parent.resolve(strict=True) / path.name
     except (OSError, RuntimeError) as exc:
         msg = f"{key} : chemin introuvable ou boucle de liens"
         raise KeePassXCError(msg) from exc
 
 
-def load_config() -> KeePassXCConfig:
+def load_config(*, database_must_exist: bool = True) -> KeePassXCConfig:
     """Lit et valide ``keepassxc.toml`` (sans cascade ``/etc``).
+
+    Args:
+        database_must_exist: ``False`` pour ``init`` : la base à créer est absente.
 
     Returns:
         Les réglages validés.
@@ -99,7 +108,7 @@ def load_config() -> KeePassXCConfig:
     if unknown := data.keys() - _KEYS:
         msg = f"{config_file} : clé(s) inconnue(s) {sorted(unknown)}"
         raise KeePassXCError(msg)
-    if (database := _path(data, "database")) is None:
+    if (database := _path(data, "database", strict=database_must_exist)) is None:
         msg = "database : clé requise"
         raise KeePassXCError(msg)
     try:

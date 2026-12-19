@@ -160,3 +160,43 @@ def test_load_config_illisible_refuse(
 
     with pytest.raises(KeePassXCError, match=r"keepassxc\.toml"):
         load_config()
+
+
+def test_load_config_base_a_creer_accepte_une_base_absente(
+    ecrire_config: EcrireConfig, fichiers: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/neuve.kdbx"\nkey_file = "{fichiers}/cle.keyx"\n'
+    )
+
+    config = load_config(database_must_exist=False)
+
+    assert config.database == fichiers / "neuve.kdbx"
+    with pytest.raises(KeePassXCError, match="database"):
+        load_config()
+
+
+def test_load_config_base_a_creer_suit_le_lien_du_dossier_parent(
+    ecrire_config: EcrireConfig, fichiers: Path, tmp_path: Path
+) -> None:
+    reel = tmp_path / "reel"
+    reel.mkdir()
+    (tmp_path / "lien").symlink_to(reel)
+    ecrire_config(
+        f'database = "{tmp_path}/lien/neuve.kdbx"\nkey_file = "{fichiers}/cle.keyx"\n'
+    )
+
+    config = load_config(database_must_exist=False)
+
+    assert config.database == reel.resolve() / "neuve.kdbx"
+
+
+def test_load_config_base_a_creer_refuse_un_dossier_parent_absent(
+    ecrire_config: EcrireConfig, fichiers: Path, tmp_path: Path
+) -> None:
+    ecrire_config(
+        f'database = "{tmp_path}/absent/neuve.kdbx"\nkey_file = "{fichiers}/cle.keyx"\n'
+    )
+
+    with pytest.raises(KeePassXCError, match="database"):
+        load_config(database_must_exist=False)

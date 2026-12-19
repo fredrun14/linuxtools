@@ -39,6 +39,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module jobnotify](#-module-jobnotify)
 - [Module chain](#️-module-chain)
 - [Module keepass](#-module-keepass)
+- [Module keepassxc](#-module-keepassxc)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -63,6 +64,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **✅ Validation** — Validation de chemins (existence, permissions, world-writable) et données avec support optionnel Pydantic
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
+- **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`) ou presse-papiers effacé après délai
 - **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -102,7 +104,7 @@ pip install -e ".[validation]"   # validation Pydantic
 pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
 pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
-pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (module keepass)
+pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (modules keepass, keepassxc)
 pip install -e ".[http]"         # requests (linuxtools.webapi, network.router, updates)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
@@ -412,11 +414,18 @@ linuxtools/
 │   │   ├── catalog.py           # VaultCatalog, VaultCatalogError
 │   │   ├── _tables.py           # parseur privé de tableaux Markdown
 │   │   └── vaults.example.toml  # exemple de configuration empaqueté
-│   └── jobnotify/
-│       ├── __init__.py
-│       ├── spec.py              # Outcome, NoProbe, FingerprintProbe, Dnf5Probe, NotifiedJob
-│       ├── runtime.py           # hook stdlib seule, copié sur le poste (jamais importé)
-│       └── installer.py         # NotifiedJobInstaller
+│   ├── jobnotify/
+│   │   ├── __init__.py
+│   │   ├── spec.py              # Outcome, NoProbe, FingerprintProbe, Dnf5Probe, NotifiedJob
+│   │   ├── runtime.py           # hook stdlib seule, copié sur le poste (jamais importé)
+│   │   └── installer.py         # NotifiedJobInstaller
+│   └── keepassxc/
+│       ├── client.py            # KeePassXC (base dédiée aux scripts)
+│       ├── cli.py               # python -m linuxtools.keepassxc
+│       ├── config.py            # KeePassXCConfig, load_config
+│       ├── models.py            # NewEntry, EntryQuery
+│       ├── exceptions.py        # KeePassXCError et dérivées
+│       └── keepassxc.example.toml  # exemple de configuration empaqueté
 ├── tests/
 │   ├── __init__.py
 │   ├── test_logging.py
@@ -3672,7 +3681,9 @@ trouvees[0].trash()                     # vers la corbeille (créée à la deman
 API publique : `Database` (`create`, `open`, `from_bytes`, `to_bytes`, `save`, `root`,
 `recycle_bin`, `empty_recycle_bin`, `deref`, `name`, `description`,
 `recycle_bin_enabled`, `cipher` et `kdf` en lecture seule), `Group`, `Entry`,
-`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings` et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
+`AutoType`, `Cipher`, `KdfAlgorithm`, `KdfSettings`, les `TypedDict` des signatures
+(`CreateOptions`, `EntryFields`, `EntryUpdate`, `EntryCriteria`, `GroupFields`,
+`GroupUpdate`, `GroupCriteria`) et les exceptions `KeePassError`, `CredentialsError`, `CorruptedDatabaseError`,
 `UnsupportedFormatError`. Tout texte écrit doit respecter XML 1.0 : sinon `ValueError`
 (sans la valeur) et la base d'origine reste intacte. `tags` et `group_at` attendent une
 collection, pas une `str` (`TypeError`). Une vue détachée par `delete()` lève `ValueError`.
@@ -3695,6 +3706,223 @@ Acceptation A-11 (relecture et réécriture sans perte de **copies** de vos base
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
   (aucune base de référence produite par KeePassXC).
 - Fixtures et couverture : `tests/fixtures/keepass/README.md`.
+
+---
+
+## 🔏 Module `keepassxc`
+
+Coffre de secrets pour les **scripts** : inscrire un jeton, le remplacer, puis le
+restituer à une commande sans qu'il apparaisse à l'écran, dans un journal ou dans `ps`.
+Le module travaille sur une base KeePassXC **dédiée aux scripts**, jamais sur votre
+base personnelle : toute base dont la description ne contient pas le mot
+`linuxtools-keepassxc:scripts` est refusée avant la moindre recherche ou écriture.
+
+### Prérequis
+
+```bash
+pip install 'linuxtools[keepass]'    # même extra que le module keepass
+sudo dnf install wl-clipboard        # seulement pour `clip` (Wayland)
+```
+
+Chaque appel relit la base (aucun état gardé). Le fichier-clé et le fichier de mot de
+passe sont lus sans suivre de lien symbolique et doivent appartenir à l'utilisateur, en
+mode `0600` ; leur contenu n'apparaît dans aucun message.
+
+### Configuration
+
+Fichier `~/.config/keepassxc-tools/keepassxc.toml` (`$XDG_CONFIG_HOME` respecté, pas de
+cascade `/etc`). Schéma fermé : une clé inconnue est refusée. Absent, le message d'erreur
+cite le chemin de l'exemple empaqueté `keepassxc.example.toml` :
+
+```toml
+# Chemins absolus ; « ~ » accepté. Jamais le mot de passe lui-même.
+database = "~/secrets/scripts.kdbx"
+
+# Au moins un de key_file et password_file (les deux sont permis).
+key_file      = "~/secrets/scripts.keyx"
+# password_file = "~/secrets/scripts.pass"   # une ligne, mode 0600
+
+# Durée avant effacement du presse-papiers, en secondes (1 à 300).
+clipboard_delay = 10
+```
+
+Sans `password_file`, le mot de passe de la base est demandé par `getpass` si stdin est
+un terminal (saisie vide : fichier-clé seul). Quand stdin porte le secret (`add`,
+`update` alimentés par un tube), rien n'est demandé : prévoir `password_file` ou une
+base à fichier-clé seul.
+
+### Créer la base
+
+```bash
+python -m linuxtools.keepassxc init   # écrit le chemin de la base sur stdout
+```
+
+`init` (ou `KeePassXC.create(config, logger=None, *, password=None)`) crée une base vide
+nommée « Scripts », marqueur posé, en `0600`, avec les identifiants de la configuration
+(aucun secret généré ; au terminal, mot de passe demandé deux fois). Refus : chemin
+existant (fichier, lien, lien cassé : jamais écrasé), dossier parent absent (jamais
+créé), système de fichiers sans liens physiques (vfat, certains FUSE). Pour une base
+existante, poser le marqueur dans sa description depuis KeePassXC.
+
+Les dossiers ne sont pas créés par le module : les ajouter dans KeePassXC ou par
+`keepassxc-cli mkdir`.
+
+### API
+
+Le paquet n'exporte rien : importer depuis ses sous-modules.
+
+```python
+from linuxtools.keepassxc.client import KeePassXC
+from linuxtools.keepassxc.config import load_config
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.logging import StderrLogger
+
+# Logger par défaut : ConsoleLogger, sur stdout ; StderrLogger garde stdout libre.
+client = KeePassXC(load_config(), StderrLogger())   # password=… si pas de password_file
+
+# Inscription : dossier existant, libellé neuf (EntryExistsError sinon).
+# secret=None : 32 caractères générés (length dans [16, 256]).
+client.add(NewEntry(folder=("Infra",), label="forgejo", username="ci",
+                    attributes={"tag": "ci"}))
+
+requete = EntryQuery(word="forgejo")         # mot entier du titre, sans casse
+requete = EntryQuery(attributes={"tag": "ci"})   # ou attributs, égalité exacte
+
+code = client.pipe_secret(requete, ["systemd-creds", "encrypt", "--user",
+                                    "--name=forgejo", "-", "forgejo.cred"])
+client.copy_to_clipboard(requete, delay=20)  # wl-copy, effacé après 20 s
+client.update_secret(requete, nouveau_jeton) # nouveau_jeton : str de l'appelant
+secret = client.get_secret(requete)          # str en mémoire : voir plus bas
+```
+
+| Méthode | Effet |
+|---|---|
+| `add(entry)` | Inscrit une entrée ; n'écrase jamais (`EntryExistsError`), refuse un dossier absent ou dans la corbeille |
+| `update_secret(query, secret)` | Remplace le mot de passe seul (titre, utilisateur, attributs inchangés) ; secret vide : `ValueError` |
+| `get_secret(query)` | Rend le mot de passe ; secret vide : `KeePassXCError` |
+| `copy_to_clipboard(query, delay=None, *, waiting=None)` | Copie, attend `delay` s (défaut `clipboard_delay`), efface |
+| `pipe_secret(query, command)` | Écrit le secret sur le stdin de `command` (liste, jamais `str`) ; rend son code, 127 si introuvable |
+| `KeePassXC.create(config, …)` | Crée la base dédiée (voir ci-dessus) |
+
+La requête désigne **une seule** entrée, corbeille exclue : aucune correspondance lève
+`EntryNotFoundError`, plusieurs lèvent `AmbiguousEntryError` (chemins dans `.paths`).
+Une écriture refuse un fichier modifié depuis sa lecture (`DatabaseChangedError`). Toutes
+les exceptions dérivent de `KeePassXCError` (`ApplicationError`) ; des identifiants faux
+lèvent `CredentialsError` du module `keepass`.
+
+### CLI
+
+```bash
+python -m linuxtools.keepassxc init
+python -m linuxtools.keepassxc add Infra/forgejo --user ci --attr tag=ci   # secret : stdin ou getpass
+python -m linuxtools.keepassxc add Infra/sauvegarde --user borg --generate --length 40
+python -m linuxtools.keepassxc update forgejo                             # nouveau secret : stdin ou getpass
+python -m linuxtools.keepassxc clip --delay 20 forgejo
+python -m linuxtools.keepassxc pipe forgejo tag=ci -- COMMANDE ARG…
+```
+
+Une requête CLI est un mot au plus, plus des `NOM=VALEUR` (attributs). Le secret n'est
+**jamais** une option : il est lu sur stdin (fin de ligne retirée), ou par `getpass` si
+stdin est un terminal. Aucune sous-commande n'écrit de secret sur stdout ; le journal va
+sur stderr.
+
+| Code | Signification |
+|---|---|
+| 0 | Succès |
+| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec |
+| 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne |
+| code de la commande | `pipe` (127 : commande introuvable) |
+| 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |
+
+### Restituer un secret
+
+Un secret ne doit passer que par des canaux que seul son destinataire lit. D'où l'ordre
+de préférence : **`pipe` (stdin d'une commande) d'abord**, `clip` pour une saisie à la
+main, `get_secret` pour un code Python qui le consomme aussitôt.
+
+**Pourquoi jamais stdout, une variable d'environnement ou argv** :
+
+- **stdout** finit dans l'historique du terminal, une redirection, un journal de CI ou
+  un `| tee` oublié ;
+- **une variable d'environnement** se lit dans `/proc/<pid>/environ` (même utilisateur,
+  root) et passe à **tous** les processus fils ;
+- **argv** est visible de **tous** les utilisateurs (`ps`, `/proc/<pid>/cmdline`) et
+  reste dans l'historique du shell.
+
+#### `pipe` : vers un outil de chiffrement (recommandé)
+
+`pipe REQUÊTE… -- COMMANDE…` lance la commande sans shell et écrit le secret sur son
+stdin, en octets UTF-8, sans fin de ligne ajoutée. Ni argv, ni environnement, ni fichier
+temporaire ; stdout et stderr de la commande restent ceux du terminal. Le code de sortie
+est celui de la commande.
+
+```bash
+# systemd-creds : chiffre pour une unité utilisateur (« - » = lire stdin)
+python -m linuxtools.keepassxc pipe forgejo -- \
+    systemd-creds encrypt --user --name=forgejo - forgejo.cred
+# Unité système : « sudo systemd-creds encrypt --name=forgejo - /etc/credstore.encrypted/forgejo.cred »
+# (sudo demande son mot de passe sur le terminal, pas sur stdin ; variante non exécutée ici).
+
+# age : sans fichier d'entrée, age chiffre son stdin.
+# Syntaxe non vérifiée (age absent du poste de rédaction) : contrôler avec `age --help`.
+python -m linuxtools.keepassxc pipe forgejo -- \
+    age -r age1exempledestinataire -o forgejo.age
+
+# sops : un secret brut n'est pas un document YAML/JSON, d'où le type binary.
+# Syntaxe non vérifiée (sops absent du poste de rédaction) : contrôler avec
+# `sops encrypt --help` de votre version (sous-commande `encrypt` : sops >= 3.9).
+python -m linuxtools.keepassxc pipe forgejo -- \
+    sops encrypt --input-type binary --output-type binary \
+    --age age1exempledestinataire --output forgejo.enc /dev/stdin
+```
+
+Le fichier `.cred` se relit ensuite côté service par `LoadCredentialEncrypted=` et
+`SystemdCredentialProvider` (module `credentials`).
+
+#### `clip` : presse-papiers, pour une saisie à la main
+
+`clip` copie le secret par `wl-copy --sensitive` (indice pour les gestionnaires
+d'historique du presse-papiers), attend `--delay` secondes (défaut `clipboard_delay`,
+1 à 300), puis efface **seulement si le presse-papiers contient encore le secret** (ou
+s'il est illisible) : un texte ou une image copiés entre-temps restent en place.
+Ctrl-C, la fermeture du terminal (SIGHUP) ou SIGTERM interrompent l'attente, effacent,
+puis rendent 130, 129 ou 143 ; reçus pendant la lecture de la base, rien n'est copié.
+Wayland seul.
+
+#### `get_secret` : en Python
+
+`get_secret` rend une `str` : elle reste en mémoire tant que l'objet vit, et l'appelant
+répond de ne la journaliser, ni l'afficher, ni la passer en argv ou en environnement.
+Pour la confier à un programme, préférer `pipe_secret`.
+
+#### Rotation d'un jeton
+
+`add` inscrit le jeton neuf (refuse un libellé existant) ; `update` remplace celui d'une
+entrée existante en gardant l'ancien dans l'historique. Le nouveau jeton arrive sur
+stdin, jamais en option :
+
+```bash
+# « emettre-jeton » : la commande de l'appelant qui produit le jeton sur stdout
+emettre-jeton | python -m linuxtools.keepassxc update forgejo
+python -m linuxtools.keepassxc update forgejo   # au terminal : saisie par getpass
+```
+
+`printf 'jeton' | …` met le jeton dans l'historique du shell : à éviter.
+
+#### Limites
+
+- **SIGKILL pendant `clip`** : rien ne peut effacer, le secret reste au presse-papiers.
+- **Fenêtre entre lecture et `wl-copy`** : un signal reçu juste après la lecture de la
+  base est seulement noté ; la copie a lieu, puis l'effacement est immédiat. Pendant la
+  dérivation de clé (Argon2, en C), le signal n'est traité qu'à son retour.
+- **`wl-copy` hérité** : il reste en arrière-plan pour servir le presse-papiers, dans son
+  propre groupe de processus (Ctrl-C ne le tue pas) ; la CLI ne modifie jamais le masque
+  de signaux, qu'il hériterait. `clip` hors du thread principal rend 2.
+- **Pas de pièces jointes** : le module ne lit que le mot de passe d'une entrée, donc
+  pas de clé SSH ni de fichier. Un secret multiligne n'est pas vérifié (la CLI retire
+  la fin de ligne finale de stdin).
+- Interopérabilité : bases créées par `KeePassXC.create` relues et réécrites par
+  `keepassxc-cli` (`tests/integration/`).
 
 ---
 

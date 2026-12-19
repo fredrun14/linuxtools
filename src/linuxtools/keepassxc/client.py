@@ -1,0 +1,512 @@
+"""Client d'une base KeePassXC dédiée aux scripts (extra ``keepass``)."""
+
+import contextlib
+import errno
+import os
+import re
+import secrets
+import stat
+import string
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+from linuxtools.filesystem import write_bytes_atomic
+from linuxtools.keepass import Database, Entry, EntryCriteria
+from linuxtools.keepassxc.config import DELAY_RANGE, KeePassXCConfig
+from linuxtools.keepassxc.exceptions import (
+    AmbiguousEntryError,
+    DatabaseChangedError,
+    EntryExistsError,
+    EntryNotFoundError,
+    KeePassXCError,
+)
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.logging.base import Logger
+from linuxtools.logging.console_logger import ConsoleLogger
+
+# Mot de la description qui désigne la base dédiée (F-18) : sans lui, refus.
+SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
+
+# Seam de processus : même signature que `subprocess.run` (faux dans les tests)
+Spawn = Callable[..., subprocess.CompletedProcess[Any]]
+
+_COMMAND_NOT_FOUND = 127  # convention shell
+_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_GROUP_OTHER_BITS = 0o077
+_ALPHABET = string.ascii_letters + string.digits
+
+
+def _read_file(path: Path, *, private: bool) -> bytes:
+    """Lit un fichier par descripteur, sans suivre de lien symbolique.
+
+    Args:
+        path: fichier à lire.
+        private: exige un propriétaire = euid et aucun droit groupe/autres
+            (fichier-clé, mot de passe).
+
+    Returns:
+        Le contenu du fichier.
+
+    Raises:
+        KeePassXCError: lecture impossible, lien, fichier non régulier ou trop
+            ouvert (le message cite le chemin, jamais le contenu).
+    """
+    try:
+        with os.fdopen(os.open(path, _OPEN_FLAGS), "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                msg = f"{path} : fichier régulier attendu"
+                raise KeePassXCError(msg)
+            if private and (
+                info.st_uid != os.geteuid() or info.st_mode & _GROUP_OTHER_BITS
+            ):
+                msg = f"{path} : propriétaire et droits 0600 exigés"
+                raise KeePassXCError(msg)
+            return file.read()
+    except OSError as exc:
+        reason = (
+            "lien symbolique refusé"
+            if exc.errno == errno.ELOOP
+            else "lecture impossible"
+        )
+        msg = f"{path} : {reason}"
+        raise KeePassXCError(msg) from exc
+
+
+def _credentials(
+    config: KeePassXCConfig, password: str | None
+) -> tuple[str | None, bytes | None]:
+    """Lit le mot de passe et le fichier-clé avec les contrôles de l'ouverture.
+
+    Args:
+        config: réglages (`password_file`, `key_file`).
+        password: mot de passe de l'appelant ; à défaut, `config.password_file`.
+
+    Returns:
+        Le mot de passe (ou `None`) et le contenu du fichier-clé (ou `None`).
+
+    Raises:
+        KeePassXCError: fichier illisible ou non conforme, mot de passe vide
+            ou non UTF-8 (le message ne cite jamais le contenu).
+    """
+    source = "mot de passe fourni"
+    if password is None and config.password_file is not None:
+        source = str(config.password_file)
+        raw = _read_file(config.password_file, private=True)
+        # Refus traité hors du bloc : aucun contexte ne garde le contenu
+        with contextlib.suppress(UnicodeDecodeError):
+            password = raw.decode("utf-8").rstrip("\r\n")
+        if password is None:
+            msg = f"{source} : mot de passe illisible (UTF-8 attendu)"
+            raise KeePassXCError(msg)
+    if password == "":
+        msg = f"{source} : mot de passe vide"
+        raise KeePassXCError(msg)
+    keyfile = (
+        None if config.key_file is None else _read_file(config.key_file, private=True)
+    )
+    return password, keyfile
+
+
+class KeePassXC:
+    """Accès à une base dédiée aux scripts (marqueur obligatoire).
+
+    Chaque appel relit la base : le client ne garde aucun état.
+    """
+
+    def __init__(
+        self,
+        config: KeePassXCConfig,
+        logger: Logger | None = None,
+        *,
+        password: str | None = None,
+        spawn: Spawn = subprocess.run,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Prépare le client (aucune lecture avant le premier appel).
+
+        Args:
+            config: réglages validés (`load_config`).
+            logger: journal (chemins d'entrée et noms seuls, jamais un secret) ;
+                par défaut `ConsoleLogger`, qui écrit sur stdout : la CLI
+                injecte un `StderrLogger` pour garder stdout au secret.
+            password: mot de passe de la base ; à défaut, lu dans
+                `config.password_file`.
+            spawn: lanceur de processus (`subprocess.run` par défaut).
+            sleep: attente (`time.sleep` par défaut).
+        """
+        self._config = config
+        self._spawn = spawn
+        self._sleep = sleep
+        self._logger = logger or ConsoleLogger()
+        self._password = password
+
+    @classmethod
+    def create(
+        cls,
+        config: KeePassXCConfig,
+        logger: Logger | None = None,
+        *,
+        password: str | None = None,
+    ) -> None:
+        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenant 7).
+
+        Les identifiants sont ceux de la configuration, lus comme à l'ouverture ;
+        aucun secret n'est généré. Le dossier parent n'est jamais créé et un
+        chemin existant (fichier, lien, lien cassé) n'est jamais écrasé.
+
+        Args:
+            config: réglages ; `config.database` est le chemin à créer.
+            logger: journal (le chemin seul, jamais un mot de passe).
+            password: mot de passe de la base ; à défaut, `config.password_file`.
+
+        Raises:
+            KeePassXCError: chemin existant, dossier parent absent ou sans liens
+                physiques (vfat, FUSE…), identifiants absents ou non conformes.
+        """
+        path = config.database
+        secret, keyfile = _credentials(config, password)
+        logger = logger or ConsoleLogger()
+        database = Database.create(
+            password=secret, keyfile=keyfile, name="Scripts", logger=logger
+        )
+        database.description = SCRIPTS_DB_MARKER
+        data = database.to_bytes()
+        # Création exclusive (ADR création exclusive) : temporaire 0600 du
+        # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
+        # cassé compris, sans le suivre, même posée pendant la dérivation.
+        try:
+            fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            msg = f"{path.parent} : dossier parent absent"
+            raise KeePassXCError(msg) from exc
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            os.link(temp, path)
+        except FileExistsError as exc:
+            msg = f"{path} : existe déjà, création refusée"
+            raise KeePassXCError(msg) from exc
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
+                raise
+            msg = (
+                f"{path.parent} : liens physiques non pris en charge, "
+                "création exclusive impossible"
+            )
+            raise KeePassXCError(msg) from None
+        finally:
+            temp.unlink(missing_ok=True)
+        # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        logger.log_info(f"Base créée : {path}")
+
+    def _open(self) -> tuple[Database, bytes, Path]:
+        """Ouvre la base et vérifie le marqueur avant toute recherche ou écriture.
+
+        Returns:
+            La base, ses octets d'origine (garde F-16) et son chemin.
+
+        Raises:
+            KeePassXCError: fichier illisible ou non conforme, mot de passe vide
+                ou non UTF-8, marqueur absent.
+            KeePassError: identifiants faux, base corrompue ou KDBX 3 (propagée).
+        """
+        config = self._config
+        password, keyfile = _credentials(config, self._password)
+        original = _read_file(config.database, private=False)
+        database = Database.from_bytes(
+            original, password=password, keyfile=keyfile, logger=self._logger
+        )
+        if SCRIPTS_DB_MARKER not in database.description.split():
+            msg = (
+                f"{config.database} : base non dédiée aux scripts ; poser "
+                f"« {SCRIPTS_DB_MARKER} » dans sa description"
+            )
+            raise KeePassXCError(msg)
+        return database, original, config.database
+
+    @staticmethod
+    def _find(database: Database, query: EntryQuery) -> Entry:
+        """Désigne l'unique entrée qui répond à la requête (échec fermé).
+
+        Le mot est cherché entier et sans casse dans le titre ; les attributs
+        sont comparés à l'égalité exacte ; la corbeille est exclue.
+
+        Args:
+            database: base ouverte.
+            query: critères (au moins un, garanti par `EntryQuery`).
+
+        Returns:
+            L'entrée trouvée.
+
+        Raises:
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances (chemins cités).
+        """
+        criteria: EntryCriteria = {}
+        if query.word is not None:
+            criteria["title"] = re.compile(
+                rf"(?<!\w){re.escape(query.word)}(?!\w)", re.IGNORECASE
+            )
+        if query.attributes:
+            criteria["custom"] = query.attributes
+        found = database.root.find_entries(**criteria)
+        if not found:
+            msg = "aucune entrée ne correspond à la requête"
+            raise EntryNotFoundError(msg)
+        if len(found) > 1:
+            paths = tuple("/".join(entry.path) for entry in found)
+            msg = f"plusieurs entrées correspondent : {', '.join(paths)}"
+            raise AmbiguousEntryError(msg, paths)
+        return found[0]
+
+    def get_secret(self, query: EntryQuery) -> str:
+        """Rend le mot de passe de l'entrée désignée.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+
+        Returns:
+            Le secret (jamais journalisé).
+
+        Raises:
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme, ou secret de l'entrée vide.
+        """
+        database, _, _ = self._open()
+        entry = self._find(database, query)
+        if not entry.password:
+            msg = f"secret vide : {'/'.join(entry.path)}"
+            raise KeePassXCError(msg)
+        return entry.password
+
+    def _commit(self, database: Database, original: bytes, path: Path) -> None:
+        """Écrit la base si le fichier n'a pas changé depuis sa lecture (F-16).
+
+        Args:
+            database: base modifiée en mémoire.
+            original: octets lus à l'ouverture.
+            path: fichier de la base.
+
+        Raises:
+            DatabaseChangedError: le fichier a changé (rien n'est écrit).
+        """
+        data = database.to_bytes()
+        if _read_file(path, private=False) != original:
+            msg = f"{path} : modifiée depuis sa lecture, écriture refusée"
+            raise DatabaseChangedError(msg)
+        write_bytes_atomic(path, data)
+
+    def add(self, entry: NewEntry) -> None:
+        """Inscrit une nouvelle entrée (n'écrase jamais une entrée existante).
+
+        Args:
+            entry: entrée à inscrire ; secret généré s'il n'est pas fourni.
+
+        Raises:
+            KeePassXCError: base non conforme, dossier absent, homonyme ou dans
+                la corbeille.
+            EntryExistsError: le libellé existe déjà dans le dossier.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        database, original, path = self._open()
+        try:
+            group = database.root.group_at(entry.folder)
+        except ValueError as exc:
+            msg = "dossier ambigu : plusieurs sous-groupes portent le même nom"
+            raise KeePassXCError(msg) from exc
+        if group is None:
+            msg = f"dossier absent : {'/'.join(entry.folder)}"
+            raise KeePassXCError(msg)
+        bin_ = database.recycle_bin
+        if bin_ is not None and list(entry.folder[: len(bin_.path)]) == bin_.path:
+            msg = "dossier dans la corbeille : inscription refusée"
+            raise KeePassXCError(msg)
+        if group.find_entries(recursive=False, title=entry.label):
+            msg = f"entrée déjà présente : {'/'.join([*entry.folder, entry.label])}"
+            raise EntryExistsError(msg)
+        secret = entry.secret or "".join(
+            secrets.choice(_ALPHABET) for _ in range(entry.length)
+        )
+        group.add_entry(
+            entry.label,
+            username=entry.username,
+            password=secret,
+            custom=entry.attributes,
+        )
+        self._commit(database, original, path)
+        self._logger.log_info(
+            f"Entrée inscrite : {'/'.join([*entry.folder, entry.label])}"
+        )
+
+    def update_secret(self, query: EntryQuery, secret: str) -> None:
+        """Remplace le mot de passe de l'entrée désignée (une version d'historique).
+
+        Titre, utilisateur, dossier, attributs et tag restent inchangés ;
+        ni l'ancien ni le nouveau secret n'est journalisé.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            secret: nouveau secret, non vide.
+
+        Raises:
+            ValueError: secret vide (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        if not secret:
+            msg = "secret vide refusé"
+            raise ValueError(msg)
+        database, original, path = self._open()
+        entry = self._find(database, query)
+        entry.update(password=secret)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
+
+    def copy_to_clipboard(
+        self,
+        query: EntryQuery,
+        delay: int | None = None,
+        *,
+        waiting: Callable[[], AbstractContextManager[object]] | None = None,
+    ) -> None:
+        """Copie le secret dans le presse-papiers, puis l'efface après un délai.
+
+        L'effacement n'a lieu que si le presse-papiers contient encore le secret
+        ou s'il est illisible (`wl-paste`), même si l'attente est interrompue.
+        Wayland seul (`wl-clipboard`).
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            delay: secondes avant effacement, dans [1, 300] ; à défaut,
+                `config.clipboard_delay`.
+            waiting: fabrique du contexte qui entoure la lecture du secret,
+                puis l'attente (la CLI y rend SIGINT, SIGHUP et SIGTERM
+                interrupteurs ; interrompue, la lecture ne copie rien) ; à
+                défaut, aucun.
+
+        Raises:
+            ValueError: délai hors borne (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme, secret vide, `wl-copy` en échec
+                ou `wl-copy --clear` en échec (code non nul, ou tué).
+            OSError: `wl-copy --clear` inutilisable (propagée). Un `wl-paste`
+                en échec, lui, déclenche l'effacement sans lever d'erreur.
+        """
+        if delay is not None and (type(delay) is not int or delay not in DELAY_RANGE):
+            msg = f"délai hors borne [{DELAY_RANGE[0]}, {DELAY_RANGE[-1]}] secondes"
+            raise ValueError(msg)
+        interruptible = waiting or contextlib.nullcontext
+        with interruptible():
+            secret = self.get_secret(query)
+        try:
+            # Liste fixe, jamais de shell ; le secret passe par stdin, pas par argv.
+            # Groupe de processus propre (ici et plus bas) : un Ctrl-C du
+            # terminal ne tue ni la copie, ni la lecture, ni l'effacement.
+            self._spawn(
+                ["wl-copy", "--sensitive", "--type", "text/plain"],
+                input=secret.encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                process_group=0,
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            msg = "wl-copy a échoué : presse-papiers non alimenté"
+            raise KeePassXCError(msg) from exc
+        try:
+            with interruptible():
+                self._sleep(delay or self._config.clipboard_delay)
+        finally:
+            # Octets, sans `--type` : il fait échouer wl-paste sur un contenu
+            # non texte (image copiée), qui serait alors effacé à tort.
+            # Illisible (wl-paste en échec) : on efface par précaution. Seul
+            # `wl-copy --clear` peut lever (OSError, ou code non nul) : son
+            # erreur remplace alors l'exception de l'attente (gardée en
+            # `__context__`). Voulu : un effacement raté doit se voir, on ne
+            # l'avale pas.
+            try:
+                current = self._spawn(
+                    ["wl-paste", "--no-newline"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    process_group=0,
+                )
+                still_ours = (
+                    current.returncode != 0 or current.stdout == secret.encode()
+                )
+            except OSError:
+                still_ours = True
+            if still_ours:
+                # Aucun descripteur du terminal (ici et pour wl-paste) : avec
+                # `stty tostop`, un groupe d'arrière-plan qui y écrit est stoppé
+                # (SIGTTOU) et l'attente ne finit pas. L'échec se voit au code.
+                cleared = self._spawn(
+                    ["wl-copy", "--clear"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    process_group=0,
+                )
+                if cleared.returncode:  # non nul, ou négatif si tué
+                    msg = "wl-copy --clear a échoué : presse-papiers non effacé"
+                    raise KeePassXCError(msg)
+
+    def pipe_secret(self, query: EntryQuery, command: Sequence[str]) -> int:
+        """Écrit le secret sur le stdin d'une commande, sans shell.
+
+        Le secret est écrit en octets UTF-8 (indépendants de la locale) ; il ne
+        passe ni par argv, ni par l'environnement, ni par un fichier. Stdout et
+        stderr de la commande ne sont pas capturés.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            command: commande et arguments, fournis par le code appelant (jamais
+                construits depuis une entrée non fiable).
+
+        Returns:
+            Le code de retour de la commande, ou 127 si elle est introuvable.
+
+        Raises:
+            TypeError: commande donnée en `str` (avant toute ouverture).
+            ValueError: commande vide (avant toute ouverture).
+            EntryNotFoundError: aucune correspondance (rien n'est lancé).
+            AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
+            KeePassXCError: base non conforme ou secret vide.
+            PermissionError: exécutable non exécutable (propagée, comme toute
+                `OSError` autre que « introuvable »).
+        """
+        if isinstance(command, str):
+            msg = "commande : liste d'arguments attendue, pas une chaîne"
+            raise TypeError(msg)
+        if not command:
+            msg = "commande vide refusée"
+            raise ValueError(msg)
+        secret = self.get_secret(query)
+        try:
+            # Liste fournie par l'appelant, jamais de shell
+            return self._spawn(
+                list(command), input=secret.encode(), check=False
+            ).returncode
+        except FileNotFoundError:
+            return _COMMAND_NOT_FOUND

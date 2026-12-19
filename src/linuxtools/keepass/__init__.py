@@ -1,4 +1,9 @@
-"""Lecture et écriture des bases KeePass KDBX 4 (extra ``keepass``)."""
+"""Lecture et écriture des bases KeePass KDBX 4 (extra ``keepass``).
+
+Les ``TypedDict`` des signatures publiques (``EntryFields``, ``EntryUpdate``,
+``EntryCriteria``, ``GroupFields``, ``GroupUpdate``, ``GroupCriteria``,
+``CreateOptions``) sont exportés pour typer les appelants.
+"""
 
 try:
     # Sonde des seules dépendances externes de l'extra : un import interne en
@@ -13,8 +18,18 @@ except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(msg, name=exc.name) from exc
 
 from linuxtools.keepass._crypto import Cipher, KdfAlgorithm, KdfSettings
-from linuxtools.keepass._nodes import AutoType, Entry, Group
-from linuxtools.keepass.database import Database
+from linuxtools.keepass._nodes import (
+    AutoType,
+    Entry,
+    EntryCriteria,
+    EntryFields,
+    EntryUpdate,
+    Group,
+    GroupCriteria,
+    GroupFields,
+    GroupUpdate,
+)
+from linuxtools.keepass.database import CreateOptions, Database
 from linuxtools.keepass.exceptions import (
     CorruptedDatabaseError,
     CredentialsError,
@@ -26,10 +41,17 @@ __all__ = [
     "AutoType",
     "Cipher",
     "CorruptedDatabaseError",
+    "CreateOptions",
     "CredentialsError",
     "Database",
     "Entry",
+    "EntryCriteria",
+    "EntryFields",
+    "EntryUpdate",
     "Group",
+    "GroupCriteria",
+    "GroupFields",
+    "GroupUpdate",
     "KdfAlgorithm",
     "KdfSettings",
     "KeePassError",

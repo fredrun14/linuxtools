@@ -300,6 +300,7 @@ def test_api_publique_exportee_par_le_paquet() -> None:
     from linuxtools import keepass
 
     assert keepass.Database is Database
+    assert {"EntryCriteria", "EntryUpdate", "CreateOptions"} <= set(keepass.__all__)
     assert sorted(keepass.__all__) == keepass.__all__
     assert all(hasattr(keepass, nom) for nom in keepass.__all__)
 

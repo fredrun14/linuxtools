@@ -2,6 +2,42 @@
 
 ## [Non publié]
 
+## [6.1.0] - 2026-12-19
+
+### Ajouté
+
+- feat(keepassxc): module `linuxtools.keepassxc` (extra `keepass`), client `KeePassXC`
+  d'une base KeePassXC dédiée aux scripts : base refusée sans le mot
+  `linuxtools-keepassxc:scripts` dans sa description ; fichier-clé et fichier de mot de
+  passe lus sans suivre de lien, propriétaire et mode `0600` exigés (T6).
+- feat(keepassxc): configuration `~/.config/keepassxc-tools/keepassxc.toml` à schéma
+  fermé, exemple `keepassxc.example.toml` empaqueté ; modèles `NewEntry`, `EntryQuery`
+  et exceptions (`KeePassXCError`, `EntryNotFoundError`, `AmbiguousEntryError`,
+  `EntryExistsError`, `DatabaseChangedError`) ; présents depuis 5.1.0 sans entrée (T4, T5).
+- feat(keepassxc): `get_secret`, une seule entrée désignée par un mot entier du titre
+  et/ou des attributs, corbeille exclue, échec fermé si aucune ou plusieurs (T7).
+- feat(keepassxc): `add`, inscription sans jamais écraser, secret généré à défaut ;
+  écriture refusée si le fichier a changé depuis sa lecture (T8).
+- feat(keepassxc): `update_secret`, remplacement du secret d'une entrée existante
+  (une version d'historique), pour la rotation d'un jeton (T8bis).
+- feat(keepassxc): `copy_to_clipboard` (`wl-clipboard`), effacement après 1 à 300 s,
+  seulement si le presse-papiers contient encore le secret (T9).
+- feat(keepassxc): `pipe_secret`, secret écrit sur le stdin d'une commande, sans shell,
+  argv ni environnement ; code de la commande, 127 si introuvable (T10).
+- feat(keepassxc): `KeePassXC.create`, création exclusive de la base dédiée, marqueur
+  posé, en `0600`, sans jamais écraser un chemin existant (T11bis).
+- feat(keepassxc): CLI `python -m linuxtools.keepassxc` : `init`, `add`, `update`,
+  `clip`, `pipe … -- …` ; secret lu sur stdin ou par `getpass`, jamais sur stdout ;
+  `clip` interrompu par SIGINT, SIGHUP ou SIGTERM efface puis rend 130, 129 ou 143 (T11).
+- test(keepassxc): interopérabilité `keepassxc-cli` sur des bases créées par
+  `KeePassXC.create` (T13).
+- feat(keepass): `custom` dans `EntryFields`, champs personnalisés posés à la création ;
+  feat(filesystem): `write_bytes_atomic` ; feat(logging): `StderrLogger` ; présents
+  depuis 5.1.0 sans entrée (T1, T2, T3).
+- feat(keepass): `CreateOptions`, `EntryFields`, `EntryUpdate`, `EntryCriteria`,
+  `GroupFields`, `GroupUpdate` et `GroupCriteria` sont exportés par
+  `linuxtools.keepass` (types des signatures publiques) (F02).
+
 ## [6.0.0] - 2026-12-17
 
 ### ⚠️ Rupture
