@@ -75,6 +75,21 @@ def test_pipe_commande_vide_refusee(config: KeePassXCConfig) -> None:
     assert spawn.appels == []
 
 
+def test_pipe_commande_str_refusee_sans_rien_lancer(
+    config: KeePassXCConfig,
+) -> None:
+    spawn = FauxSpawn()
+    journal = JournalEspion()
+    commande: Any = "age -e"  # contourne le typage : on teste la garde d'exécution
+
+    with pytest.raises(TypeError, match="liste") as info:
+        KeePassXC(config, journal, spawn=spawn).pipe_secret(_FORGEJO, commande)
+
+    assert spawn.appels == []
+    assert SECRET_FORGEJO not in str(info.value)
+    assert journal.messages == []
+
+
 @pytest.mark.parametrize(
     ("requete", "erreur"),
     [

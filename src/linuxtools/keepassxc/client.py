@@ -359,11 +359,17 @@ class KeePassXC:
             Le code de retour de la commande, ou 127 si elle est introuvable.
 
         Raises:
+            TypeError: commande donnée en `str` (avant toute ouverture).
             ValueError: commande vide (avant toute ouverture).
             EntryNotFoundError: aucune correspondance (rien n'est lancé).
             AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
             KeePassXCError: base non conforme ou secret vide.
+            PermissionError: exécutable non exécutable (propagée, comme toute
+                `OSError` autre que « introuvable »).
         """
+        if isinstance(command, str):
+            msg = "commande : liste d'arguments attendue, pas une chaîne"
+            raise TypeError(msg)
         if not command:
             msg = "commande vide refusée"
             raise ValueError(msg)
