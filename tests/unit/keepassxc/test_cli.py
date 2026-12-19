@@ -23,10 +23,12 @@ from linuxtools.keepassxc.models import EntryQuery
 from linuxtools.logging.stderr_logger import StderrLogger
 
 from .conftest import (
+    CLE_OPENSSH,
     MOT_DE_PASSE,
     SECRET_GITHUB,
     EspionSpawn,
     FauxStdin,
+    ajouter_cle_ssh,
     creer_base,
     ecrire_toml,
     fichiers,
@@ -856,3 +858,41 @@ def test_cli_module_executable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_cli_attribut_sans_egal_est_un_usage_invalide(client: KeePassXC) -> None:
     assert main(["add", "g", "--user", "fred", "--attr", "sans-egal"], client) == 2
+
+
+def test_cli_ssh_add_transmet_requete_et_lifetime(
+    client: KeePassXC, config: KeePassXCConfig, spawn: EspionSpawn
+) -> None:
+    ajouter_cle_ssh(config)
+
+    assert main(["ssh-add", "--lifetime", "60", "deploy"], client) == 0
+
+    ((argv, options),) = spawn.appels
+    assert argv == ["ssh-add", "-t", "60", "-"]
+    assert options["input"] == CLE_OPENSSH.encode() + b"\n"
+
+
+def test_cli_ssh_add_code_de_sortie_de_ssh_add(
+    client: KeePassXC, config: KeePassXCConfig, spawn: EspionSpawn
+) -> None:
+    ajouter_cle_ssh(config)
+    spawn.code = 3  # distinct de l'usage (2) et des erreurs (1)
+
+    assert main(["ssh-add", "deploy"], client) == 3
+    assert main(["ssh-add", "--lifetime", "0", "deploy"], client) == 2  # usage
+
+
+def test_cli_ssh_add_refus_message_constant(
+    client: KeePassXC,
+    config: KeePassXCConfig,
+    spawn: EspionSpawn,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ajouter_cle_ssh(config, attributs={})
+
+    assert main(["ssh-add", "deploy"], client) == 1
+
+    sortie = capsys.readouterr()
+    assert spawn.appels == []
+    assert "ssh-add refusé" in sortie.err
+    assert "sentinelle" not in sortie.out + sortie.err

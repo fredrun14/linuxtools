@@ -84,14 +84,16 @@ jobs:
         run: uv sync --all-extras
 
       # keepassxc-cli requis par tests/integration/test_keepass_keepassxc.py
-      # et test_keepassxc_interop.py (en CI son absence fait échouer le test, il n'est pas sauté).
-      - name: Installer keepassxc
+      # et test_keepassxc_interop.py ; ssh-keygen, ssh-agent et ssh-add
+      # (openssh-client) par test_ssh_add_agent_jetable.py (en CI leur absence
+      # fait échouer le test, il n'est pas sauté).
+      - name: Installer keepassxc et openssh-client
         run: |
           set -euo pipefail
           SUDO=$(command -v sudo || true)
           $SUDO apt-get update
           $SUDO env DEBIAN_FRONTEND=noninteractive \
-            apt-get install -y --no-install-recommends keepassxc
+            apt-get install -y --no-install-recommends keepassxc openssh-client
 
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov
