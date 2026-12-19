@@ -87,3 +87,26 @@ def test_piece_jointe_importee_par_keepassxc_relue_et_reecrite_sans_perte(
     assert _exporte(base, "b.bin") == _OCTETS
     reouverte = Database.open(base, password=_MASTER)
     assert reouverte.root.find_entries(title="Cle")[0].attachments == attendu
+
+
+def test_piece_jointe_remplacee_et_supprimee_relue_par_keepassxc_cli(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "base.kdbx"
+    database = Database.create(password=_MASTER, kdf=_KDF)
+    attendu = {"a.bin": b"ancien", "b.bin": b"a supprimer"}
+    entree = database.root.add_entry("Cle", attachments=attendu)
+    database.save(base)
+
+    # Les anciens binaires ne restent référencés que par l'historique
+    entree.update(attachments={"a.bin": _OCTETS})
+    entree.delete_attachment("b.bin")
+    database.save()
+
+    assert _exporte(base, "a.bin") == _OCTETS
+    with pytest.raises(subprocess.CalledProcessError):
+        _exporte(base, "b.bin")
+    assert [v.attachments for v in entree.history][-2:] == [
+        attendu,
+        {"a.bin": _OCTETS, "b.bin": b"a supprimer"},
+    ]
