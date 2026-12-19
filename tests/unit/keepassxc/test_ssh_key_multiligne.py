@@ -7,14 +7,16 @@ import pytest
 
 from linuxtools.keepassxc.cli import main
 from linuxtools.keepassxc.client import SSH_KEY_ATTRIBUTE, SSH_KEY_KIND, KeePassXC
+from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
 
 from .conftest import (
     CLE_OPENSSH,
     CLE_PEM,
-    SECRET_FORGEJO,
+    EspionSpawn,
     FauxStdin,
     JournalEspion,
+    ajouter_cle_ssh,
     creer_base,
 )
 
@@ -24,8 +26,13 @@ _FINS = pytest.mark.parametrize("fin", ["", "\n"], ids=["sans_saut", "avec_saut"
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> KeePassXC:
-    return KeePassXC(creer_base(tmp_path), JournalEspion())
+def config(tmp_path: Path) -> KeePassXCConfig:
+    return creer_base(tmp_path)
+
+
+@pytest.fixture
+def client(config: KeePassXCConfig) -> KeePassXC:
+    return KeePassXC(config, JournalEspion())
 
 
 def _stdin(monkeypatch: pytest.MonkeyPatch, texte: str) -> None:
@@ -64,16 +71,25 @@ def test_ssh_key_roundtrip_bibliotheque(client: KeePassXC, cle: str) -> None:
 
 @_FINS
 def test_update_rotation_cle_multiligne(
-    client: KeePassXC, monkeypatch: pytest.MonkeyPatch, fin: str
+    config: KeePassXCConfig,
+    client: KeePassXC,
+    monkeypatch: pytest.MonkeyPatch,
+    fin: str,
 ) -> None:
+    ajouter_cle_ssh(config, CLE_OPENSSH)
     _stdin(monkeypatch, CLE_PEM + fin)
 
-    code = main(["update", "forgejo"], client)
+    code = main(["update", "deploy"], client)
 
     assert code == 0
-    assert client.get_secret(EntryQuery(word="forgejo")) == CLE_PEM
+    assert client.get_secret(_CLE_SSH) == CLE_PEM
 
 
-def test_secret_ordinaire_inchange(client: KeePassXC) -> None:
-    # Aucun saut de ligne ajouté ni retiré pour un secret ordinaire (F-30)
-    assert client.get_secret(EntryQuery(word="forgejo")) == SECRET_FORGEJO
+def test_pipe_cle_sans_saut_final_retabli(config: KeePassXCConfig) -> None:
+    # Hors ssh_add, la clé part telle que stockée : aucun saut final (F-30)
+    ajouter_cle_ssh(config)
+    spawn = EspionSpawn()
+
+    KeePassXC(config, spawn=spawn).pipe_secret(_CLE_SSH, ["age", "-e"])
+
+    assert spawn.appels[0][1]["input"] == CLE_OPENSSH.encode()
