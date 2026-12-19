@@ -275,6 +275,45 @@ def test_cli_premier_sigterm_hors_attente_n_empeche_pas_l_effacement(
     assert signal.getsignal(signal.SIGTERM) is temoin_sigterm
 
 
+def test_cli_sigterm_pendant_l_attente_interrompt_le_sleep(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+    spawn: EspionSpawn,
+) -> None:
+    notes: list[str] = []
+
+    def interrompre(_: float) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        notes.append("non interrompu")
+
+    client = KeePassXC(config, spawn=spawn, sleep=interrompre)
+
+    assert main(["clip", "forgejo"], client) == 143
+    assert notes == []
+
+
+def test_cli_sigterm_pendant_wl_copy_efface_en_dernier_et_rend_143(
+    temoin_sigterm: Callable[[int, FrameType | None], None],
+    config: KeePassXCConfig,
+) -> None:
+    class SpawnInterrompu(EspionSpawn):
+        """Reçoit SIGTERM au premier ``wl-copy`` (copie, hors attente)."""
+
+        def __call__(
+            self, argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[Any]:
+            if not self.appels:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return super().__call__(argv, **kwargs)
+
+    spawn = SpawnInterrompu()
+    client = KeePassXC(config, spawn=spawn, sleep=lambda _: None)
+
+    assert main(["clip", "forgejo"], client) == 143
+    assert spawn.appels[0][0][0] == "wl-copy"
+    assert spawn.appels[-1][0] == ["wl-copy", "--clear"]
+
+
 def test_cli_clip_ne_bloque_pas_sigterm_dans_les_processus_lances(
     temoin_sigterm: Callable[[int, FrameType | None], None],
     config: KeePassXCConfig,

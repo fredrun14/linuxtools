@@ -144,6 +144,31 @@ def test_copy_efface_meme_si_sleep_interrompu(config: KeePassXCConfig) -> None:
     assert presse.contenu == b""
 
 
+def test_copy_contexte_waiting_entoure_le_seul_sleep(config: KeePassXCConfig) -> None:
+    evenements: list[str] = []
+
+    class Contexte:
+        """Contexte espion : consigne l'entrée et la sortie."""
+
+        def __enter__(self) -> None:
+            evenements.append("entree")
+
+        def __exit__(self, *_: object) -> None:
+            evenements.append("sortie")
+
+    class PresseEspion(FauxPressePapiers):
+        def __call__(self, argv: list[str], **kwargs: Any) -> Any:
+            evenements.append(argv[0])
+            return super().__call__(argv, **kwargs)
+
+    presse = PresseEspion()
+    client = _client(config, presse, lambda _: evenements.append("sleep"))
+
+    client.copy_to_clipboard(_FORGEJO, waiting=Contexte())
+
+    assert evenements == ["wl-copy", "entree", "sleep", "sortie", "wl-paste", "wl-copy"]
+
+
 @pytest.mark.parametrize("delai", [0, -1, 301, True, 2.0])
 def test_copy_delai_hors_borne_refuse(config: KeePassXCConfig, delai: int) -> None:
     presse = FauxPressePapiers()
