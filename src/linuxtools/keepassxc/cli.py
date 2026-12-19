@@ -1,0 +1,217 @@
+"""CLI ``python -m linuxtools.keepassxc`` : add, update, clip, pipe, init.
+
+Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
+
+Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
+2 usage (argparse, ``ValueError``) ; code de la commande pour ``pipe`` ;
+143 SIGTERM reçu pendant ``clip`` (presse-papiers effacé).
+"""
+
+import argparse
+import getpass
+import signal
+import sys
+from collections.abc import Callable, Sequence
+from types import FrameType
+
+from linuxtools.errors.exceptions import ApplicationError
+from linuxtools.keepassxc.client import KeePassXC
+from linuxtools.keepassxc.config import KeePassXCConfig, load_config
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.logging.base import Logger
+from linuxtools.logging.stderr_logger import StderrLogger
+
+_EXIT_USAGE = 2
+_EXIT_SIGTERM = 143  # 128 + SIGTERM
+
+
+class _Terminated(Exception):  # noqa: N818 - signal, pas une erreur
+    """SIGTERM reçu : lève dans l'attente de ``clip`` pour effacer puis sortir."""
+
+
+def _terminate(_signum: int, _frame: FrameType | None) -> None:
+    """Gestionnaire de SIGTERM."""
+    raise _Terminated
+
+
+def _query(tokens: Sequence[str]) -> EntryQuery:
+    """Construit la requête : ``NOM=VALEUR`` = attribut, le reste = mot unique.
+
+    Raises:
+        ValueError: plus d'un mot, ou requête invalide.
+    """
+    words = [token for token in tokens if "=" not in token]
+    if len(words) > 1:
+        msg = "requête : un seul mot attendu (et des NOM=VALEUR)"
+        raise ValueError(msg)
+    attributes = dict(token.split("=", 1) for token in tokens if "=" in token)
+    return EntryQuery(word=words[0] if words else None, attributes=attributes)
+
+
+def _attribute(text: str) -> tuple[str, str]:
+    """Analyse ``NOM=VALEUR`` (option ``--attr``)."""
+    name, separator, value = text.partition("=")
+    if not separator:
+        msg = f"attribut « {name} » : NOM=VALEUR attendu"
+        raise argparse.ArgumentTypeError(msg)
+    return name, value
+
+
+def _read_secret() -> str:
+    """Lit le secret sur stdin, ou par ``getpass`` si c'est un terminal.
+
+    Raises:
+        ValueError: secret non UTF-8 (le contenu n'est jamais cité).
+    """
+    if sys.stdin.isatty():
+        return getpass.getpass("Secret : ")
+    try:
+        return sys.stdin.buffer.read().decode("utf-8").rstrip("\r\n")
+    except UnicodeDecodeError:
+        msg = "secret illisible (UTF-8 attendu)"
+        raise ValueError(msg) from None
+
+
+def _base_password(config: KeePassXCConfig, *, confirm: bool = False) -> str | None:
+    """Demande le mot de passe de la base si rien ne le fournit.
+
+    Rien n'est demandé si ``password_file`` est configuré ou si stdin n'est pas
+    un terminal ; une saisie vide équivaut à « aucun mot de passe » (base à
+    fichier-clé seul).
+
+    Raises:
+        ValueError: confirmation différente de la saisie.
+    """
+    if config.password_file is not None or not sys.stdin.isatty():
+        return None
+    password = getpass.getpass("Mot de passe de la base : ")
+    if confirm and getpass.getpass("Confirmation : ") != password:
+        msg = "confirmation différente de la saisie"
+        raise ValueError(msg)
+    return password or None
+
+
+def _add(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+    *folder, label = args.entry.split("/")
+    secret = None if args.generate else _read_secret()
+    client.add(
+        NewEntry(
+            folder=tuple(folder),
+            label=label,
+            username=args.user,
+            attributes=dict(args.attr),
+            secret=secret,
+            length=args.length or 32,
+        )
+    )
+    return 0
+
+
+def _update(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+    query = _query(args.query)
+    client.update_secret(query, _read_secret())
+    return 0
+
+
+def _clip(args: argparse.Namespace, client: KeePassXC, _command: list[str]) -> int:
+    previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        client.copy_to_clipboard(_query(args.query), args.delay)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    return 0
+
+
+def _pipe(args: argparse.Namespace, client: KeePassXC, command: list[str]) -> int:
+    return client.pipe_secret(_query(args.query), command)
+
+
+_VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC, list[str]], int]] = {
+    "add": _add,
+    "update": _update,
+    "clip": _clip,
+    "pipe": _pipe,
+}
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Construit l'analyseur (sans lire la configuration)."""
+    parser = argparse.ArgumentParser(
+        prog="python -m linuxtools.keepassxc",
+        description="Base KeePassXC dédiée aux scripts. Le secret ne sort jamais "
+        "sur stdout ; il est lu sur stdin (ou par getpass), jamais en option.",
+    )
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    add = verbs.add_parser("add", help="inscrire une entrée (secret sur stdin)")
+    add.add_argument("entry", metavar="[DOSSIER/…/]LIBELLÉ")
+    add.add_argument("--user", required=True)
+    add.add_argument("--attr", type=_attribute, action="append", default=[])
+    add.add_argument("--generate", action="store_true", help="générer le secret")
+    add.add_argument("--length", type=int, help="longueur générée (avec --generate)")
+    verbs.add_parser("update", help="remplacer le secret (stdin)").add_argument(
+        "query", nargs="+", metavar="REQUÊTE"
+    )
+    clip = verbs.add_parser("clip", help="copier le secret, puis l'effacer")
+    clip.add_argument("--delay", type=int, help="secondes avant effacement")
+    clip.add_argument("query", nargs="+", metavar="REQUÊTE")
+    verbs.add_parser(
+        "pipe", help="écrire le secret sur le stdin de COMMANDE : pipe REQUÊTE -- CMD"
+    ).add_argument("query", nargs="+", metavar="REQUÊTE")
+    verbs.add_parser("init", help="créer la base dédiée (refuse d'écraser)")
+    return parser
+
+
+def _parse(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
+    """Analyse ``argv`` ; pour ``pipe``, coupe la commande au premier ``--``."""
+    arguments = list(argv)
+    command: list[str] = []
+    if arguments[:1] == ["pipe"] and "--" in arguments:
+        cut = arguments.index("--")
+        arguments, command = arguments[:cut], arguments[cut + 1 :]
+    parser = _parser()
+    args = parser.parse_args(arguments)
+    if args.verb == "pipe" and not command:
+        parser.error("pipe : « -- COMMANDE… » requis")
+    if args.verb == "add" and args.length is not None and not args.generate:
+        parser.error("--length n'a de sens qu'avec --generate")
+    return args, command
+
+
+def _init(logger: Logger) -> int:
+    config = load_config(database_must_exist=False)
+    KeePassXC.create(config, logger, password=_base_password(config, confirm=True))
+    sys.stdout.write(f"{config.database}\n")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None, client: KeePassXC | None = None) -> int:
+    """Point d'entrée : analyse, délègue au client, traduit les erreurs en code.
+
+    Args:
+        argv: arguments ; ``sys.argv[1:]`` par défaut.
+        client: client à utiliser ; à défaut, construit après l'analyse depuis
+            la configuration (``--help`` n'en demande pas).
+
+    Returns:
+        Le code de retour (voir le module).
+    """
+    logger = StderrLogger()
+    try:
+        args, command = _parse(sys.argv[1:] if argv is None else argv)
+    except SystemExit as exc:  # argparse : usage (2) ou --help (0)
+        return int(exc.code or 0)
+    try:
+        if args.verb == "init":
+            return _init(logger)
+        if client is None:
+            config = load_config()
+            client = KeePassXC(config, logger, password=_base_password(config))
+        return _VERBS[args.verb](args, client, command)
+    except _Terminated:
+        return _EXIT_SIGTERM
+    except ValueError as exc:
+        logger.log_error(str(exc))
+        return _EXIT_USAGE
+    except (ApplicationError, OSError) as exc:
+        logger.log_error(str(exc))
+        return 1

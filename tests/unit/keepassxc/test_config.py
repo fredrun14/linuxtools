@@ -160,3 +160,17 @@ def test_load_config_illisible_refuse(
 
     with pytest.raises(KeePassXCError, match=r"keepassxc\.toml"):
         load_config()
+
+
+def test_load_config_base_a_creer_accepte_une_base_absente(
+    ecrire_config: EcrireConfig, fichiers: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/neuve.kdbx"\nkey_file = "{fichiers}/cle.keyx"\n'
+    )
+
+    config = load_config(database_must_exist=False)
+
+    assert config.database == fichiers / "neuve.kdbx"
+    with pytest.raises(KeePassXCError, match="database"):
+        load_config()

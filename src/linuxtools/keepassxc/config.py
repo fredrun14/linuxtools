@@ -49,12 +49,13 @@ class KeePassXCConfig:
             raise ValueError(msg)
 
 
-def _path(data: dict[str, Any], key: str) -> Path | None:
+def _path(data: dict[str, Any], key: str, *, strict: bool = True) -> Path | None:
     """Rend le chemin absolu résolu d'une clé du TOML, ou None si elle est absente.
 
     Args:
         data: Contenu du TOML.
         key: Nom de la clé.
+        strict: Exige que le chemin existe.
 
     Returns:
         Le chemin résolu, ou ``None``.
@@ -71,14 +72,17 @@ def _path(data: dict[str, Any], key: str) -> Path | None:
         msg = f"{key} : chemin absolu attendu"
         raise KeePassXCError(msg)
     try:
-        return path.resolve(strict=True)
+        return path.resolve(strict=strict)
     except (OSError, RuntimeError) as exc:
         msg = f"{key} : chemin introuvable ou boucle de liens"
         raise KeePassXCError(msg) from exc
 
 
-def load_config() -> KeePassXCConfig:
+def load_config(*, database_must_exist: bool = True) -> KeePassXCConfig:
     """Lit et valide ``keepassxc.toml`` (sans cascade ``/etc``).
+
+    Args:
+        database_must_exist: ``False`` pour ``init`` : la base à créer est absente.
 
     Returns:
         Les réglages validés.
@@ -100,7 +104,7 @@ def load_config() -> KeePassXCConfig:
     if unknown := data.keys() - _KEYS:
         msg = f"{config_file} : clé(s) inconnue(s) {sorted(unknown)}"
         raise KeePassXCError(msg)
-    if (database := _path(data, "database")) is None:
+    if (database := _path(data, "database", strict=database_must_exist)) is None:
         msg = "database : clé requise"
         raise KeePassXCError(msg)
     try:
