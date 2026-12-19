@@ -2,6 +2,18 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(keepassxc): clé privée SSH (OpenSSH ou PEM, multiligne) dans le mot de passe
+  d'une entrée marquée `linuxtools:kind=ssh-key` (constantes `SSH_KEY_ATTRIBUTE`,
+  `SSH_KEY_KIND`) ; aller-retour par `add`, `update` et la bibliothèque vérifié (T1).
+- feat(keepassxc): `KeePassXC.ssh_add(query, *, lifetime=None)` écrit la clé sur le
+  stdin de `ssh-add [-t N] -`, terminée par un seul saut de ligne ; refus sans rien
+  lancer si le marqueur ou l'en-tête de clé privée manque ; rend le code de `ssh-add`,
+  127 s'il est introuvable (T2).
+- feat(keepassxc): sous-commande `linuxtools-keepassxc ssh-add [--lifetime N]
+  REQUÊTE…`, code de sortie de `ssh-add` (T3).
+
 ## [6.2.0] - 2026-12-19
 
 ### Ajouté

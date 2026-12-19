@@ -6,16 +6,22 @@ from typing import Any
 
 import pytest
 
-from linuxtools.keepass import Database
-from linuxtools.keepassxc.client import SSH_KEY_ATTRIBUTE, SSH_KEY_KIND, KeePassXC
+from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.exceptions import KeePassXCError
 from linuxtools.keepassxc.models import EntryQuery
 
-from .conftest import CLE_OPENSSH, EspionSpawn, JournalEspion, creer_base, modifier_base
+from .conftest import (
+    CLE_OPENSSH,
+    MARQUEUR_SSH,
+    EspionSpawn,
+    JournalEspion,
+    ajouter_cle_ssh,
+    creer_base,
+)
 
 _DEPLOY = EntryQuery(word="deploy")
-_MARQUEUR = {SSH_KEY_ATTRIBUTE: SSH_KEY_KIND}
+_MARQUEUR = MARQUEUR_SSH
 
 
 def _base(
@@ -23,11 +29,7 @@ def _base(
 ) -> KeePassXCConfig:
     """Base jetable avec une entrée « deploy » portant `secret` et `attributs`."""
     config = creer_base(dossier)
-
-    def ajouter(base: Database) -> None:
-        base.root.add_entry("deploy", password=secret, custom=attributs)
-
-    modifier_base(config, ajouter)
+    ajouter_cle_ssh(config, secret, attributs)
     return config
 
 

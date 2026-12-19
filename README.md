@@ -64,7 +64,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **✅ Validation** — Validation de chemins (existence, permissions, world-writable) et données avec support optionnel Pydantic
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
-- **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`) ou presse-papiers effacé après délai
+- **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`), clé SSH à l'agent (`ssh-add`) ou presse-papiers effacé après délai
 - **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -3828,6 +3828,7 @@ secret = client.get_secret(requete)          # str en mémoire : voir plus bas
 | `get_secret(query)` | Rend le mot de passe ; secret vide : `KeePassXCError` |
 | `copy_to_clipboard(query, delay=None, *, waiting=None)` | Copie, attend `delay` s (défaut `clipboard_delay`), efface |
 | `pipe_secret(query, command)` | Écrit le secret sur le stdin de `command` (liste, jamais `str`) ; rend son code, 127 si introuvable |
+| `ssh_add(query, *, lifetime=None)` | Restitue la clé SSH de l'entrée à l'agent par `ssh-add -` (voir *Clé SSH*) ; rend son code, 127 si introuvable |
 | `KeePassXC.create(config, …)` | Crée la base dédiée (voir ci-dessus) |
 
 La requête désigne **une seule** entrée, corbeille exclue : aucune correspondance lève
@@ -3845,6 +3846,7 @@ linuxtools-keepassxc add Infra/sauvegarde --user borg --generate --length 40
 linuxtools-keepassxc update forgejo                             # nouveau secret : stdin ou getpass
 linuxtools-keepassxc clip --delay 20 forgejo
 linuxtools-keepassxc pipe forgejo tag=ci -- COMMANDE ARG…
+linuxtools-keepassxc ssh-add --lifetime 3600 deploy
 ```
 
 Une requête CLI est un mot au plus, plus des `NOM=VALEUR` (attributs). Le secret n'est
@@ -3857,7 +3859,7 @@ sur stderr.
 | 0 | Succès |
 | 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec |
 | 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne |
-| code de la commande | `pipe` (127 : commande introuvable) |
+| code de la commande | `pipe`, `ssh-add` (127 : commande introuvable) |
 | 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |
 
 ### Restituer un secret
@@ -3935,6 +3937,30 @@ linuxtools-keepassxc update forgejo   # au terminal : saisie par getpass
 
 `printf 'jeton' | …` met le jeton dans l'historique du shell : à éviter.
 
+#### Clé SSH : stocker et restituer à l'agent
+
+Une clé privée SSH (OpenSSH ou PEM, texte multiligne) se range dans le mot de passe
+d'une entrée marquée `linuxtools:kind=ssh-key` (constantes `SSH_KEY_ATTRIBUTE`,
+`SSH_KEY_KIND`) ; la clé publique peut aller dans un attribut. `getpass` ne lit qu'une
+ligne : la clé arrive par redirection de stdin.
+
+```bash
+linuxtools-keepassxc add Infra/deploy --user fred \
+    --attr linuxtools:kind=ssh-key --attr "ssh_public_key=$(cat id_deploy.pub)" \
+    < id_deploy
+linuxtools-keepassxc update deploy < id_deploy_neuve   # rotation, ancienne en historique
+linuxtools-keepassxc ssh-add --lifetime 3600 deploy    # agent de $SSH_AUTH_SOCK
+```
+
+`ssh-add` lance `ssh-add [-t N] -` sans shell et écrit la clé sur son stdin, terminée
+par un seul saut de ligne (exigé par `ssh-add` pour une clé OpenSSH) : ni argv, ni
+environnement, ni fichier temporaire. Sans le marqueur, ou si le contenu ne commence pas
+par un en-tête `-----BEGIN … PRIVATE KEY-----` (clé publique, certificat, `.ppk`…),
+l'entrée est refusée sans rien lancer (code 1, message constant). `--lifetime` : entier
+≥ 1. Une clé chiffrée : `ssh-add` demande lui-même sa phrase (terminal ou
+`SSH_ASKPASS`), elle ne passe jamais par linuxtools. `get_secret`, `pipe` et `clip`
+rendent la clé sans saut de ligne final.
+
 #### Limites
 
 - **SIGKILL pendant `clip`** : rien ne peut effacer, le secret reste au presse-papiers.
@@ -3944,9 +3970,9 @@ linuxtools-keepassxc update forgejo   # au terminal : saisie par getpass
 - **`wl-copy` hérité** : il reste en arrière-plan pour servir le presse-papiers, dans son
   propre groupe de processus (Ctrl-C ne le tue pas) ; la CLI ne modifie jamais le masque
   de signaux, qu'il hériterait. `clip` hors du thread principal rend 2.
-- **Pas de pièces jointes** : le module ne lit que le mot de passe d'une entrée, donc
-  pas de clé SSH ni de fichier. Un secret multiligne n'est pas vérifié (la CLI retire
-  la fin de ligne finale de stdin).
+- **Pas de pièces jointes** : le module ne lit que le mot de passe d'une entrée ; une
+  clé SSH y tient (voir *Clé SSH*), pas un fichier joint. La CLI retire la fin de
+  ligne finale de stdin.
 - Interopérabilité : bases créées par `KeePassXC.create` relues et réécrites par
   `keepassxc-cli` (`tests/integration/`).
 

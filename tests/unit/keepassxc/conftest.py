@@ -9,7 +9,12 @@ from typing import Any
 import pytest
 
 from linuxtools.keepass import Database, KdfAlgorithm, KdfSettings
-from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
+from linuxtools.keepassxc.client import (
+    SCRIPTS_DB_MARKER,
+    SSH_KEY_ATTRIBUTE,
+    SSH_KEY_KIND,
+    KeePassXC,
+)
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.logging.base import Logger
 
@@ -34,6 +39,7 @@ CLE_PEM = (
     "MIIEowIBAAKCAQEA-cle-pem-sentinelle\n"
     "-----END RSA PRIVATE KEY-----"
 )
+MARQUEUR_SSH = {SSH_KEY_ATTRIBUTE: SSH_KEY_KIND}
 
 
 class JournalEspion(Logger):
@@ -119,6 +125,19 @@ def modifier_base(
     base, _, chemin = KeePassXC(config)._open()
     modification(base)
     chemin.write_bytes(base.to_bytes())
+
+
+def ajouter_cle_ssh(
+    config: KeePassXCConfig,
+    secret: str = CLE_OPENSSH,
+    attributs: dict[str, str] = MARQUEUR_SSH,
+) -> None:
+    """Ajoute à la base l'entrée « deploy » portant `secret` et `attributs`."""
+
+    def ajouter(base: Database) -> None:
+        base.root.add_entry("deploy", password=secret, custom=attributs)
+
+    modifier_base(config, ajouter)
 
 
 def fichiers(dossier: Path) -> set[str]:

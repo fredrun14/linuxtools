@@ -24,6 +24,8 @@ from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
 
 from .conftest import (
+    CLE_OPENSSH,
+    CLE_PEM,
     MOT_DE_PASSE,
     SECRET_FORGEJO,
     SECRET_GITHUB,
@@ -31,6 +33,7 @@ from .conftest import (
     FauxStdin,
     JournalEspion,
     _prive,
+    ajouter_cle_ssh,
     creer_base,
     ecrire_toml,
 )
@@ -45,8 +48,11 @@ SENTINELLES = (
     SECRET_FORGEJO,
     SECRET_GITHUB,
     SECRET_NOUVEAU,
+    "cle-openssh-sentinelle",  # corps de CLE_OPENSSH (clé ancienne)
+    "cle-pem-sentinelle",  # corps de CLE_PEM (clé nouvelle)
 )
 _FORGEJO = EntryQuery(word="forgejo")
+_DEPLOY = EntryQuery(word="deploy")
 
 
 @dataclass
@@ -199,6 +205,16 @@ def _pipe_ambigu(env: Env) -> None:
     env.client().pipe_secret(EntryQuery(word="token"), ["age"])
 
 
+def _ssh_add_ok(env: Env) -> None:
+    ajouter_cle_ssh(env.config)
+    env.client().ssh_add(_DEPLOY, lifetime=60)
+
+
+def _ssh_add_refus(env: Env) -> None:
+    ajouter_cle_ssh(env.config, attributs={})
+    env.client().ssh_add(_DEPLOY)
+
+
 # --- CLI ---------------------------------------------------------------------
 
 
@@ -235,6 +251,22 @@ def _cli_pipe_ambigu(env: Env) -> None:
     _cli(env, ["pipe", "token", "--", "age"])
 
 
+def _cli_ssh_add(env: Env) -> None:
+    ajouter_cle_ssh(env.config)
+    _cli(env, ["ssh-add", "deploy"])
+
+
+def _cli_ssh_add_refus(env: Env) -> None:
+    ajouter_cle_ssh(env.config, attributs={})
+    _cli(env, ["ssh-add", "deploy"])
+
+
+def _cli_update_cle(env: Env) -> None:
+    # Rotation : l'ancienne clé (OpenSSH) est remplacée par la nouvelle (PEM)
+    ajouter_cle_ssh(env.config, CLE_OPENSSH)
+    _cli(env, ["update", "deploy"], CLE_PEM.encode() + b"\n")
+
+
 def _cli_init(env: Env) -> None:
     config = _create_config(env)
     ecrire_toml(env.dossier, env.monkeypatch, config)
@@ -267,6 +299,8 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "pipe_secret_introuvable": (_pipe_introuvable, False),
     "pipe_secret_permission_refusee": (_pipe_permission_refusee, True),
     "pipe_secret_ambigu": (_pipe_ambigu, True),
+    "ssh_add": (_ssh_add_ok, False),
+    "ssh_add_refus": (_ssh_add_refus, True),
     "cli_add": (_cli_add, False),
     "cli_update": (_cli_update, False),
     "cli_update_ambigu": (_cli_update_ambigu, False),
@@ -274,6 +308,9 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "cli_clip": (_cli_clip, False),
     "cli_pipe": (_cli_pipe, False),
     "cli_pipe_ambigu": (_cli_pipe_ambigu, False),
+    "cli_ssh_add": (_cli_ssh_add, False),
+    "cli_ssh_add_refus": (_cli_ssh_add_refus, False),
+    "cli_update_cle": (_cli_update_cle, False),
     "cli_init": (_cli_init, False),
 }
 
@@ -287,6 +324,9 @@ CODES: dict[str, tuple[int, ...]] = {
     "cli_clip": (0,),
     "cli_pipe": (0,),
     "cli_pipe_ambigu": (1,),
+    "cli_ssh_add": (0,),
+    "cli_ssh_add_refus": (1,),
+    "cli_update_cle": (0,),
     "cli_init": (0, 1),
 }
 

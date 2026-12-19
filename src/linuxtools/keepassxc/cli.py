@@ -1,12 +1,12 @@
-"""CLI ``linuxtools-keepassxc`` : add, update, clip, pipe, init.
+"""CLI ``linuxtools-keepassxc`` : add, update, clip, pipe, ssh-add, init.
 
 Équivalent : ``python -m linuxtools.keepassxc``.
 
 Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
 
 Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
-2 usage (argparse, ``ValueError``) ; code de la commande pour ``pipe`` ;
-128 + numéro du signal reçu pendant ``clip`` : 130 SIGINT, 129 SIGHUP, 143
+2 usage (argparse, ``ValueError``) ; code de la commande lancée pour ``pipe`` et
+``ssh-add`` ; 128 + numéro du signal reçu pendant ``clip`` : 130 SIGINT, 129 SIGHUP, 143
 SIGTERM (presse-papiers effacé ; le premier signal reçu fixe le code).
 """
 
@@ -172,11 +172,16 @@ def _pipe(args: argparse.Namespace, client: KeePassXC) -> int:
     return client.pipe_secret(_query(args.query), args.command)
 
 
+def _ssh_add(args: argparse.Namespace, client: KeePassXC) -> int:
+    return client.ssh_add(_query(args.query), lifetime=args.lifetime)
+
+
 _VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC], int]] = {
     "add": _add,
     "update": _update,
     "clip": _clip,
     "pipe": _pipe,
+    "ssh-add": _ssh_add,
 }
 
 
@@ -203,6 +208,9 @@ def _parser() -> argparse.ArgumentParser:
     verbs.add_parser(
         "pipe", help="écrire le secret sur le stdin de COMMANDE : pipe REQUÊTE -- CMD"
     ).add_argument("query", nargs="+", metavar="REQUÊTE")
+    ssh_add = verbs.add_parser("ssh-add", help="restituer la clé SSH à l'agent")
+    ssh_add.add_argument("--lifetime", type=int, help="durée dans l'agent (s)")
+    ssh_add.add_argument("query", nargs="+", metavar="REQUÊTE")
     verbs.add_parser("init", help="créer la base dédiée (refuse d'écraser)")
     return parser
 
