@@ -18,22 +18,21 @@ SCRIPTS_ATTENDUS = {
 }
 
 
-def test_project_scripts_declare_les_deux_commandes() -> None:
-    # Arrange
+@pytest.fixture(scope="module")
+def scripts() -> dict[str, str]:
+    """Table ``[project.scripts]``, lue une seule fois pour le module."""
     with PYPROJECT.open("rb") as fichier:
-        projet = tomllib.load(fichier)["project"]
+        table: dict[str, str] = tomllib.load(fichier)["project"].get("scripts", {})
+    return table
 
-    # Act
-    scripts = projet.get("scripts", {})
 
+def test_project_scripts_declare_les_deux_commandes(scripts: dict[str, str]) -> None:
     # Assert
     assert scripts == SCRIPTS_ATTENDUS
 
 
-def _cible(commande: str) -> Callable[[list[str]], int]:
+def _cible(cible: str) -> Callable[[list[str]], int]:
     """Résout la cible déclarée comme le fait le script généré par l'installeur."""
-    with PYPROJECT.open("rb") as fichier:
-        cible = tomllib.load(fichier)["project"]["scripts"][commande]
     module, _, attribut = cible.partition(":")
     fonction: Callable[[list[str]], int] = getattr(
         importlib.import_module(module), attribut
@@ -43,10 +42,10 @@ def _cible(commande: str) -> Callable[[list[str]], int]:
 
 @pytest.mark.parametrize("commande", sorted(SCRIPTS_ATTENDUS))
 def test_project_scripts_help_sort_en_code_0(
-    commande: str, capsys: pytest.CaptureFixture[str]
+    commande: str, scripts: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Arrange
-    main = _cible(commande)
+    main = _cible(scripts[commande])
 
     # Act
     code = main(["--help"])
