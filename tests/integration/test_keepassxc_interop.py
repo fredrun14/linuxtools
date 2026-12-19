@@ -72,9 +72,13 @@ def base(
         tmp_path / "scripts.kdbx", key_file=key_file, password_file=password_file
     )
     KeePassXC.create(config, StderrLogger())
+    # KeePassXC réécrit la base avant linuxtools (A-09)
+    _cli("mkdir", "-q", *options, config.database, "Infra")
     client = KeePassXC(config, StderrLogger())
     client.add(
-        NewEntry((), "Serveur", "alice", {"tag": "infra", "service": "ssh"}, _SECRET)
+        NewEntry(
+            ("Infra",), "Serveur", "alice", {"tag": "infra", "service": "ssh"}, _SECRET
+        )
     )
     yield client, [*options, str(config.database)]
     shutil.rmtree(tmp_path)
@@ -90,10 +94,10 @@ def test_interop_keepassxc_cli_relit_entrees_attributs_tags(
     assert SCRIPTS_DB_MARKER in info
     assert "Cipher: AES 256-bit\n" in info
     assert "KDF: Argon2id " in info
-    assert _cli("ls", "-q", "-R", *options) == "Serveur\n"
+    assert _cli("ls", "-q", "-R", *options) == "Infra/\n  Serveur\n"
     attributes = ("tag", "service", "UserName", "Password")
     flags = [arg for name in attributes for arg in ("-a", name)]
-    shown = _cli("show", "-q", "-s", *flags, *options, "Serveur")
+    shown = _cli("show", "-q", "-s", *flags, *options, "Infra/Serveur")
     assert shown == f"infra\nssh\nalice\n{_SECRET}\n"
 
 
@@ -114,4 +118,6 @@ def test_interop_pipe_secret_vers_cat(
     capfd.readouterr()
 
     assert client.pipe_secret(EntryQuery(word="Serveur"), ["cat"]) == 0
-    assert capfd.readouterr().out == _SECRET
+    captured = capfd.readouterr()
+    assert captured.out == _SECRET
+    assert _SECRET not in captured.err
