@@ -1,6 +1,7 @@
 """Création de la base dédiée : marqueur, 0600, refus d'écraser (T11bis, avenant 7)."""
 
 import dataclasses
+import errno
 import os
 import stat
 from collections.abc import Callable
@@ -124,6 +125,41 @@ def test_create_refuse_un_lien_pose_pendant_la_derivation(
     assert stat.S_IMODE(cible.stat().st_mode) == 0o644
     assert config.database.is_symlink()
     assert fichiers(tmp_path) == {"cle.key", "mdp.txt", "cible", "neuve.kdbx"}
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EOPNOTSUPP])
+def test_create_liens_physiques_non_pris_en_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    config = _config(tmp_path)
+    avant = fichiers(tmp_path)
+
+    def link_refuse(*_: object, **__: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "link", link_refuse)
+
+    with pytest.raises(KeePassXCError, match="liens physiques non pris en charge") as e:
+        KeePassXC.create(config)
+
+    assert ".neuve.kdbx." not in str(e.value)
+    assert fichiers(tmp_path) == avant
+
+
+def test_create_autre_erreur_de_lien_propagee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+
+    def link_refuse(*_: object, **__: object) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "link", link_refuse)
+
+    with pytest.raises(OSError, match="Input/output"):
+        KeePassXC.create(config)
+
+    assert not config.database.exists()
 
 
 def test_create_refuse_parent_absent(tmp_path: Path) -> None:

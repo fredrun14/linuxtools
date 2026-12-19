@@ -165,8 +165,8 @@ class KeePassXC:
             password: mot de passe de la base ; à défaut, `config.password_file`.
 
         Raises:
-            KeePassXCError: chemin existant, dossier parent absent, identifiants
-                absents ou non conformes.
+            KeePassXCError: chemin existant, dossier parent absent ou sans liens
+                physiques (vfat, FUSE…), identifiants absents ou non conformes.
         """
         path = config.database
         secret, keyfile = _credentials(config, password)
@@ -194,6 +194,14 @@ class KeePassXC:
         except FileExistsError as exc:
             msg = f"{path} : existe déjà, création refusée"
             raise KeePassXCError(msg) from exc
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
+                raise
+            msg = (
+                f"{path.parent} : liens physiques non pris en charge, "
+                "création exclusive impossible"
+            )
+            raise KeePassXCError(msg) from None
         finally:
             temp.unlink(missing_ok=True)
         logger.log_info(f"Base créée : {path}")
