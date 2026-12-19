@@ -56,6 +56,7 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             if socket.exists():
                 break
             time.sleep(0.1)
+        assert socket.exists(), "ssh-agent jetable non démarré"
         yield
     finally:
         process.terminate()
