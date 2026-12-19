@@ -64,12 +64,21 @@ def test_delete_attachment_absente_keyerror(riche: Database) -> None:
     assert site.history[-1].attachments == {"pj.txt": b"contenu pj\n"}
 
 
-@pytest.mark.parametrize("ref", ["x", "99", "-1", "²", None])
+_SANS_VALUE = "<Binary> sans <Value>"
+
+
+@pytest.mark.parametrize(
+    "ref",
+    ["x", "99", "-1", "²", pytest.param("1" * 5000, id="geant"), None, _SANS_VALUE],
+)
 def test_attachment_ref_invalide_corrupted(riche: Database, ref: str | None) -> None:
     site = _site(riche)
-    valeur = site._element.findall("Binary/Value")[0]
+    binaire = site._element.findall("Binary")[0]
+    valeur = binaire.findall("Value")[0]
     del valeur.attrib["Ref"]
-    if ref is not None:
+    if ref == _SANS_VALUE:
+        binaire.remove(valeur)
+    elif ref is not None:
         valeur.set("Ref", ref)
 
     with pytest.raises(CorruptedDatabaseError) as erreur:

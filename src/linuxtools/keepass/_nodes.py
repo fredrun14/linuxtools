@@ -35,6 +35,8 @@ _EPOCH = datetime(1, 1, 1, tzinfo=UTC)
 _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
 _MAX_ICON = 68
+# Chiffres d'un `Ref` de pièce jointe, bornés avant `int()` (ValueError > 4300)
+_MAX_REF_DIGITS = 18
 _ROOT_REMOVAL = "le groupe racine ne peut pas être retiré"
 _MOVE_REFUSED = "déplacement impossible : groupe cible étranger ou dans le nœud"
 
@@ -918,12 +920,13 @@ class Entry(_Node):
         """Indice du pool désigné par `Binary/Value/@Ref`, contrôlé.
 
         Raises:
-            CorruptedDatabaseError: `Ref` absent, non entier ou hors du pool
-                (message sans contenu).
+            CorruptedDatabaseError: `Ref` absent, non entier, trop long ou hors
+                du pool (message sans contenu).
         """
         value = binary.find("Value")
         ref = "" if value is None else value.get("Ref", "")
-        if not (ref.isascii() and ref.isdigit()) or int(ref) >= len(self._pool):
+        valid = ref.isascii() and ref.isdigit() and len(ref) <= _MAX_REF_DIGITS
+        if not valid or int(ref) >= len(self._pool):
             msg = "pièce jointe : référence au pool absente ou invalide"
             raise CorruptedDatabaseError(msg)
         return int(ref)
