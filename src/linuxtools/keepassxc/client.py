@@ -46,7 +46,9 @@ _SSH_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\n")
 _KEEAGENT_SETTINGS = "KeeAgent.settings"
 # Aide installée avec le paquet (entry point) ; lit la phrase dans un tube hérité
 _ASKPASS = "linuxtools-keepassxc-askpass"
-_ASKPASS_MAX_BYTES = 1024  # phrase secrète transmise à ssh-add, au plus
+# Phrase secrète transmise à ssh-add, au plus : OpenSSH (readpass.c) lit 1023
+# octets de la sortie de l'aide et tronquerait le reste sans le dire
+ASKPASS_MAX_BYTES = 1023
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -590,7 +592,7 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
             KeePassXCError: base non conforme, marqueur absent, contenu non
                 reconnu ou plusieurs pièces jointes (message constant) ; aide
-                askpass absente, phrase de plus de 1024 octets (rien n'est lancé).
+                askpass absente, phrase de plus de 1023 octets (rien n'est lancé).
             PermissionError: ``ssh-add`` non exécutable (propagée, comme toute
                 `OSError` autre que « introuvable »).
         """
@@ -633,18 +635,18 @@ class KeePassXC:
 
         Raises:
             KeePassXCError: aide absente ou non exécutable, phrase de plus de
-                1024 octets (rien n'est lancé).
+                1023 octets (rien n'est lancé).
         """
         helper = Path(sysconfig.get_path("scripts")) / _ASKPASS
         if not (helper.is_file() and os.access(helper, os.X_OK)):
             msg = f"{helper} : aide askpass absente ou non exécutable"
             raise KeePassXCError(msg)
-        if len(passphrase) > _ASKPASS_MAX_BYTES:
-            msg = f"phrase secrète de plus de {_ASKPASS_MAX_BYTES} octets refusée"
+        if len(passphrase) > ASKPASS_MAX_BYTES:
+            msg = f"phrase secrète de plus de {ASKPASS_MAX_BYTES} octets refusée"
             raise KeePassXCError(msg)
         read_fd, write_fd = os.pipe()
         try:
-            # Au plus 1024 octets < PIPE_BUF : écriture atomique, sans blocage
+            # Au plus 1023 octets < PIPE_BUF : écriture atomique, sans blocage
             with os.fdopen(write_fd, "wb") as pipe:
                 pipe.write(passphrase)
             env = {

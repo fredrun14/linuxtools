@@ -921,7 +921,7 @@ def test_askpass_copie_le_fd_sur_stdout(
     assert _askpass(b"phrase \xc3\xa9", monkeypatch, capsysbinary) == b"phrase \xc3\xa9"
 
 
-def test_askpass_tronque_a_1024(
+def test_askpass_tronque_a_1023(
     monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
-    assert _askpass(b"a" * 2000, monkeypatch, capsysbinary) == b"a" * 1024
+    assert _askpass(b"a" * 2000, monkeypatch, capsysbinary) == b"a" * 1023

@@ -24,7 +24,7 @@ from types import FrameType
 
 from linuxtools.errors.exceptions import ApplicationError
 from linuxtools.keepassxc.client import (
-    _ASKPASS_MAX_BYTES,
+    ASKPASS_MAX_BYTES,
     SSH_KEY_ATTRIBUTE,
     SSH_KEY_KIND,
     KeePassXC,
@@ -269,14 +269,14 @@ def _init(logger: Logger) -> int:
 def askpass() -> int:
     """Aide ``linuxtools-keepassxc-askpass`` : rend à ``ssh-add`` sa phrase secrète.
 
-    Lancée par ``ssh-add`` (``SSH_ASKPASS``), elle copie au plus 1024 octets du
+    Lancée par ``ssh-add`` (``SSH_ASKPASS``), elle copie au plus 1023 octets du
     tube hérité ``$LINUXTOOLS_ASKPASS_FD`` sur stdout, lu par ``ssh-add``.
 
     Returns:
         0.
     """
     fd = int(os.environ["LINUXTOOLS_ASKPASS_FD"])
-    sys.stdout.buffer.write(os.read(fd, _ASKPASS_MAX_BYTES))
+    sys.stdout.buffer.write(os.read(fd, ASKPASS_MAX_BYTES))
     return 0
 
 

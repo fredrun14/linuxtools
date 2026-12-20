@@ -181,21 +181,23 @@ def test_ssh_add_mode_piece_jointe_env_sans_phrase(
     assert all("sentinelle" not in texte for texte in [*argv, *ajouts.values()])
 
 
-def test_ssh_add_mode_piece_jointe_phrase_1025_octets_refus_sans_spawn(
+def test_ssh_add_mode_piece_jointe_phrase_1024_octets_refus_sans_spawn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     faux_askpass(tmp_path, monkeypatch)
     spawn = LecteurTube()
-    client = KeePassXC(_jointe(tmp_path, phrase="é" * 512 + "x"), spawn=spawn)
+    # OpenSSH (readpass.c) lit au plus 1023 octets de l'aide : 1024 tronquerait
+    client = KeePassXC(_jointe(tmp_path, phrase="é" * 512), spawn=spawn)
 
-    with pytest.raises(KeePassXCError, match="1024 octets"):
+    with pytest.raises(KeePassXCError, match="1023 octets"):
         client.ssh_add(_DEPLOY)
 
     assert spawn.appels == []
-    # 1024 octets exactement : acceptés
+    # 1023 octets exactement : acceptés
     (tmp_path / "b").mkdir()
-    KeePassXC(_jointe(tmp_path / "b", phrase="é" * 512), spawn=spawn).ssh_add(_DEPLOY)
-    assert spawn.lu == "é".encode() * 512
+    phrase = "é" * 511 + "x"
+    KeePassXC(_jointe(tmp_path / "b", phrase=phrase), spawn=spawn).ssh_add(_DEPLOY)
+    assert spawn.lu == phrase.encode()
 
 
 def _sans_aide(aide: Path) -> None:

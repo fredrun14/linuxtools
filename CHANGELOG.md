@@ -35,7 +35,8 @@
   phrase, fournie par `SSH_ASKPASS_REQUIRE=force` et la nouvelle commande
   `linuxtools-keepassxc-askpass`, qui la lit dans un tube hérité (`pass_fds`) :
   l'environnement ne porte que le chemin de l'aide et le numéro du descripteur ;
-  phrase de plus de 1024 octets ou aide absente → refus sans rien lancer (T9).
+  phrase de plus de 1023 octets (`ASKPASS_MAX_BYTES`, limite de lecture d'OpenSSH)
+  ou aide absente → refus sans rien lancer (T9, F01, F05).
 
 ### Modifié
 
