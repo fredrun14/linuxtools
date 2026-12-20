@@ -3815,6 +3815,11 @@ doivent exister (au terminal, mot de passe demandé deux fois).
   retirés ; un fichier préexistant n'est jamais supprimé. Après une coupure brutale
   (`SIGKILL`, courant), un fichier orphelin peut subsister : `init` refuse de l'écraser,
   le supprimer à la main.
+- Si `init` échoue après la création de la base (erreur d'E/S au `fsync` du dossier), la
+  base et les fichiers générés sont conservés et valides : vérifier leur présence avant de
+  relancer ; la relance est refusée (« existe déjà »).
+- Un signal reçu à l'instant précis du lien peut laisser une base sans ses fichiers
+  générés : supprimer la base, puis relancer `init`.
 
 > ⚠️ **Le fichier-clé généré est irremplaçable** : sans lui, la base est perdue.
 > Sauvegardez-le hors du nœud (`init` ne le copie ni ne l'affiche).

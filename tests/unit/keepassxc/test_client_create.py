@@ -1,5 +1,6 @@
 """Création de la base dédiée : marqueur, 0600, refus d'écraser (T11bis, avenant 7)."""
 
+import base64
 import dataclasses
 import errno
 import os
@@ -422,16 +423,19 @@ def test_create_echec_liens_physiques_apres_generation_retire_tout(
 
 
 def test_create_echec_journalise_le_retrait_sans_secret(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secrets_generes: list[str]
 ) -> None:
     config = _config_generation(tmp_path)
     journal = JournalEspion()
     _fsync_dossier_echoue(monkeypatch, 1)
 
-    with pytest.raises(OSError, match="fsync"):
+    with pytest.raises(OSError, match="fsync") as info:
         KeePassXC.create(config, journal, generate_key_file=True)
 
     assert f"Fichier retiré après échec : {tmp_path / 'cle.key'}" in journal.messages
+    sortie = " ".join([*journal.messages, str(info.value), repr(info.value)])
+    assert secrets_generes  # la clé a bien été tirée
+    assert not any(secret in sortie for secret in secrets_generes)
 
 
 def test_create_genere_cle_32_octets_0600_base_ouvrable(tmp_path: Path) -> None:
@@ -551,6 +555,23 @@ def test_create_generation_mot_de_passe_refuse_sans_password_file_ou_avec_passwo
     assert fichiers(tmp_path) == set()
 
 
+def test_secrets_generes_capture_la_cle_et_le_mot_de_passe_reels(
+    tmp_path: Path, secrets_generes: list[str]
+) -> None:
+    """Preuve que l'espion voit les vraies valeurs : sinon la non-fuite est vide."""
+    config = _config_generation(tmp_path)
+
+    KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert config.key_file is not None
+    assert config.password_file is not None
+    cle = config.key_file.read_bytes()
+    mot_de_passe = config.password_file.read_text(encoding="utf-8").rstrip("\n")
+    formes_cle = {cle.decode("latin-1"), cle.hex(), base64.b64encode(cle).decode()}
+    assert formes_cle <= set(secrets_generes)
+    assert mot_de_passe in secrets_generes
+
+
 def test_create_generation_ne_fuit_pas(
     tmp_path: Path, secrets_generes: list[str]
 ) -> None:
@@ -563,7 +584,6 @@ def test_create_generation_ne_fuit_pas(
             config, journal, generate_key_file=True, generate_password=True
         )
 
-    assert len(secrets_generes) >= 4  # clé (3 formes) et mot de passe tirés
     sortie = " ".join([*journal.messages, str(info.value), repr(info.value)])
     for secret in secrets_generes:
         assert secret not in sortie

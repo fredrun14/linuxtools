@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from linuxtools.errors.exceptions import ApplicationError
+from linuxtools.keepass import CredentialsError
 from linuxtools.keepassxc.cli import _Interruption, _Terminated, askpass, main
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
@@ -1061,7 +1061,7 @@ def test_cli_init_les_deux_options(
         dataclasses.replace(config, key_file=None),
         dataclasses.replace(config, key_file=autre),
     ):
-        with pytest.raises(ApplicationError):
+        with pytest.raises(CredentialsError):
             KeePassXC(faux).get_secret(EntryQuery(word="sonde"))
 
 
@@ -1149,7 +1149,7 @@ def test_cli_init_generation_ne_fuit_pas(
     assert main(["init", "--generate-key-file", "--generate-password"]) == 1
 
     sortie = capsys.readouterr()
-    assert len(secrets_generes) >= 4  # clé (3 formes) et mot de passe tirés
+    assert secrets_generes  # preuve de capture : test_client_create
     for flux in (sortie.out, sortie.err):
         for secret in secrets_generes:
             assert secret not in flux
