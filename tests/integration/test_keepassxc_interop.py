@@ -1,6 +1,7 @@
-"""Interopérabilité de `linuxtools.keepassxc` avec `keepassxc-cli` (A-09, A-15).
+"""Interopérabilité de `linuxtools.keepassxc` avec `keepassxc-cli` (A-09, A-15, A-30).
 
-Bases jetables créées par `KeePassXC.create` dans `tmp_path` (aucune base réelle) ;
+Bases jetables créées par `KeePassXC.create` dans `tmp_path` (aucune base réelle), ou
+copie de la fixture écrite par KeePassXC (`mkdir`, A-30) ;
 le mot de passe factice passe par un fichier `0600` et par le stdin de
 `keepassxc-cli`, jamais par argv ni par le journal.
 """
@@ -154,21 +155,23 @@ def test_mkdir_base_ecrite_par_keepassxc_preservee(tmp_path: Path) -> None:
     key_file.chmod(0o600)
     database = tmp_path / "riche.kdbx"
     shutil.copy(fixtures / "kdbx4_riche_chacha20_argon2d_cle.kdbx", database)
+    options = ["-q", "--no-password", "-k", str(key_file)]
+    # « Avant » relevé sur la copie d'origine écrite par KeePassXC, marqueur non posé
+    avant = _cli("ls", "-R", *options, database).splitlines()
+    exporte_avant = tmp_path / "pj-avant.txt"
+    _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_avant)
+    flags = ["-s", "-a", "UserName", "-a", "Password"]
+    entree_avant = _cli("show", *options, *flags, database, "Web/site")
     # Marqueur posé par `keepass`, comme pour une base dédiée
     posee = Database.open(database, keyfile=key_file.read_bytes())
     posee.description = f"{posee.description} {SCRIPTS_DB_MARKER}"
     posee.save()
-    options = ["-q", "--no-password", "-k", str(key_file)]
-    avant = _cli("ls", "-R", *options, database).splitlines()
-    exporte_avant = tmp_path / "pj-avant.txt"
-    _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_avant)
 
     KeePassXC(KeePassXCConfig(database, key_file=key_file)).mkdir(("Neuf", "Sous"))
 
     apres = _cli("ls", "-R", *options, database).splitlines()
-    # Deux dossiers et la ligne « [empty] » du dernier
-    assert len(apres) == len(avant) + 3
-    assert set(avant) <= set(apres)
+    assert apres == [*avant, "Neuf/", "  Sous/", "    [empty]"]
+    assert _cli("show", *options, *flags, database, "Web/site") == entree_avant
     exporte_apres = tmp_path / "pj-apres.txt"
     _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_apres)
     assert exporte_apres.read_bytes() == exporte_avant.read_bytes()
