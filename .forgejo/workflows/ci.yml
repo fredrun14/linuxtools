@@ -200,6 +200,46 @@ jobs:
             *)  echo "Échec du merge (HTTP ${code})" >&2; exit 1 ;;
           esac
 
+  # Tag de version — pose et pousse `vX.Y.Z` quand un merge sur master fait
+  # monter `[project].version` et que toute la CI est verte. Idempotent : tag
+  # déjà présent = rien à faire. Ne remplace pas le bump des consommateurs
+  # (`make bump-consumers`, resté manuel). Le tag poussé avec le jeton du dépôt
+  # relance la CI sur `tags: v*` : `promote` l'envoie alors à GitHub.
+  # ⚠ Ne JAMAIS ajouter ce job aux checks requis (même piège que `promote`).
+  tag:
+    runs-on: ubuntu-latest
+    needs: [lint, test, build]
+    # ⚠ Une seule ligne : voir l'avertissement sur le `if:` de `promote`.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Jeton du dépôt (et non celui par défaut) : un push de tag fait avec
+          # lui déclenche bien les workflows.
+          token: ${{ secrets.LINUXTOOLS_CI }}
+
+      - name: Poser le tag annoté de la version si absent
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)
+          [ -n "${version}" ] || { echo "version introuvable" >&2; exit 1; }
+          tag="v${version}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null; then
+            echo "Tag ${tag} déjà présent : rien à faire."
+            exit 0
+          fi
+          # Le titre du CHANGELOG est posé dans le commit du bump : sans lui,
+          # la version n'est pas prête (échec voulu, jamais de tag à vide).
+          if ! grep -q "^## \[${version}\] - " CHANGELOG.md; then
+            echo "CHANGELOG.md sans titre « ## [${version}] - date » : pas de tag." >&2
+            exit 1
+          fi
+          git config user.name "linuxtools-ci"
+          git config user.email "noreply@ricfasohel.fr"
+          git tag -a "${tag}" -m "linuxtools ${version}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${tag}"
+          echo "Tag ${tag} poussé sur ${GITHUB_SHA}."
+
   # Promotion — propage vers GitHub le commit/tag qui a passé TOUTE la CI.
   # Ne tourne QUE sur Forgejo (GitHub ne lit pas .forgejo/) et seulement sur
   # un push master ou un tag v* validé. Déclenche la synchro du miroir de
