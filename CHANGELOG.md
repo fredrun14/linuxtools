@@ -2,6 +2,20 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(keepassxc): `init --generate-key-file` et `--generate-password` (et
+  `KeePassXC.create(generate_key_file=, generate_password=)`) génèrent le fichier-clé
+  (32 octets aléatoires) et le mot de passe (32 caractères) de la base dédiée, en
+  `0600`, sans jamais écraser ; sur échec, seuls les fichiers générés par l'appel sont
+  retirés ; rappel de sauvegarde sur stderr, aucun secret en sortie (T3, T4).
+
+### Modifié
+
+- feat(keepassxc): `load_config(absent_ok=…)` : `key_file` et `password_file` que
+  `init` va générer n'ont pas à exister (défaut inchangé) ; `add --generate` et `create`
+  partagent `_generate_password` et `_create_exclusive` (T1, T2).
+
 ## [6.4.0] - 2026-12-20
 
 ### Ajouté
