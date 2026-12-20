@@ -3,6 +3,8 @@
 Équivalent : ``python -m linuxtools.keepassxc``.
 
 Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
+``askpass`` (entry point ``linuxtools-keepassxc-askpass``) est l'aide de
+``ssh-add`` : elle seule écrit une phrase secrète sur stdout, lu par ``ssh-add``.
 
 Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
 2 usage (argparse, ``ValueError``) ; code de la commande lancée pour ``pipe`` et
@@ -13,6 +15,7 @@ SIGTERM (presse-papiers effacé ; le premier signal reçu fixe le code).
 import argparse
 import contextlib
 import getpass
+import os
 import signal
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -21,6 +24,7 @@ from types import FrameType
 
 from linuxtools.errors.exceptions import ApplicationError
 from linuxtools.keepassxc.client import (
+    _ASKPASS_MAX_BYTES,
     SSH_KEY_ATTRIBUTE,
     SSH_KEY_KIND,
     KeePassXC,
@@ -259,6 +263,20 @@ def _init(logger: Logger) -> int:
     config = load_config(database_must_exist=False)
     KeePassXC.create(config, logger, password=_base_password(config, confirm=True))
     sys.stdout.write(f"{config.database}\n")
+    return 0
+
+
+def askpass() -> int:
+    """Aide ``linuxtools-keepassxc-askpass`` : rend à ``ssh-add`` sa phrase secrète.
+
+    Lancée par ``ssh-add`` (``SSH_ASKPASS``), elle copie au plus 1024 octets du
+    tube hérité ``$LINUXTOOLS_ASKPASS_FD`` sur stdout, lu par ``ssh-add``.
+
+    Returns:
+        0.
+    """
+    fd = int(os.environ["LINUXTOOLS_ASKPASS_FD"])
+    sys.stdout.buffer.write(os.read(fd, _ASKPASS_MAX_BYTES))
     return 0
 
 

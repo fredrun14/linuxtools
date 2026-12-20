@@ -30,6 +30,12 @@
   (fichier 0600 sans lien, en-tête de clé privée exigé) ; `NewEntry.attachments`
   (hors `repr`) ; `linuxtools-keepassxc add … --attach-key CHEMIN` pose le marqueur
   `linuxtools:kind=ssh-key`, le secret lu sur stdin étant la phrase de la clé (T8).
+- feat(keepassxc): `ssh_add` en mode pièce jointe — la clé est l'unique pièce jointe
+  hors `KeeAgent.settings` (plus d'une : refus sans rien lancer), le mot de passe sa
+  phrase, fournie par `SSH_ASKPASS_REQUIRE=force` et la nouvelle commande
+  `linuxtools-keepassxc-askpass`, qui la lit dans un tube hérité (`pass_fds`) :
+  l'environnement ne porte que le chemin de l'aide et le numéro du descripteur ;
+  phrase de plus de 1024 octets ou aide absente → refus sans rien lancer (T9).
 
 ### Modifié
 

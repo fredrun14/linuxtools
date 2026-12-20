@@ -11,10 +11,15 @@ import pytest
 
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
-# Attendu écrit à la main (plan 6.2.0), pas relu depuis le code.
-SCRIPTS_ATTENDUS = {
+# Attendu écrit à la main (plans 6.2.0 et avenant 9 T9), pas relu depuis le code.
+COMMANDES = {
     "linuxtools-keepassxc": "linuxtools.keepassxc.cli:main",
     "linuxtools-chain": "linuxtools.chain.__main__:main",
+}
+# Aide de ssh-add (SSH_ASKPASS) : sans argument ni --help
+SCRIPTS_ATTENDUS = {
+    **COMMANDES,
+    "linuxtools-keepassxc-askpass": "linuxtools.keepassxc.cli:askpass",
 }
 
 
@@ -26,7 +31,7 @@ def scripts() -> dict[str, str]:
     return table
 
 
-def test_project_scripts_declare_les_deux_commandes(scripts: dict[str, str]) -> None:
+def test_project_scripts_declare_les_commandes(scripts: dict[str, str]) -> None:
     # Assert
     assert scripts == SCRIPTS_ATTENDUS
 
@@ -40,7 +45,7 @@ def _cible(cible: str) -> Callable[[list[str]], int]:
     return fonction
 
 
-@pytest.mark.parametrize("commande", sorted(SCRIPTS_ATTENDUS))
+@pytest.mark.parametrize("commande", sorted(COMMANDES))
 def test_project_scripts_help_sort_en_code_0(
     commande: str, scripts: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:

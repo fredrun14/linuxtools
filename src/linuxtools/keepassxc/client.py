@@ -8,6 +8,7 @@ import secrets
 import stat
 import string
 import subprocess
+import sysconfig
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -43,6 +44,9 @@ _COMMAND_NOT_FOUND = 127  # convention shell
 _SSH_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\n")
 # Pièce jointe des réglages de l'agent SSH de KeePassXC (KeeAgentSettings.cpp)
 _KEEAGENT_SETTINGS = "KeeAgent.settings"
+# Aide installée avec le paquet (entry point) ; lit la phrase dans un tube hérité
+_ASKPASS = "linuxtools-keepassxc-askpass"
+_ASKPASS_MAX_BYTES = 1024  # phrase secrète transmise à ssh-add, au plus
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -563,9 +567,13 @@ class KeePassXC:
     def ssh_add(self, query: EntryQuery, *, lifetime: int | None = None) -> int:
         """Restitue la clé SSH d'une entrée à l'agent par ``ssh-add -`` (stdin).
 
-        La clé est envoyée terminée par un seul saut de ligne ; elle ne passe
-        ni par argv, ni par l'environnement, ni par un fichier. Stdout et
-        stderr de ``ssh-add`` ne sont pas capturés.
+        Mode champ : la clé est le mot de passe ; ``ssh-add`` demande lui-même
+        une éventuelle phrase. Mode pièce jointe (convention KeePassXC) : la
+        clé est l'unique pièce jointe hors ``KeeAgent.settings`` et le mot de
+        passe sa phrase, que l'aide ``linuxtools-keepassxc-askpass`` lit dans
+        un tube hérité. La clé est envoyée terminée par un seul saut de ligne ;
+        ni elle ni la phrase ne passent par argv, l'environnement ou un
+        fichier. Stdout et stderr de ``ssh-add`` ne sont pas capturés.
 
         Args:
             query: mot entier du titre et/ou attributs.
@@ -580,8 +588,9 @@ class KeePassXC:
                 toute ouverture).
             EntryNotFoundError: aucune correspondance (rien n'est lancé).
             AmbiguousEntryError: plusieurs correspondances (rien n'est lancé).
-            KeePassXCError: base non conforme, marqueur absent ou contenu non
-                reconnu (message constant, rien n'est lancé).
+            KeePassXCError: base non conforme, marqueur absent, contenu non
+                reconnu ou plusieurs pièces jointes (message constant) ; aide
+                askpass absente, phrase de plus de 1024 octets (rien n'est lancé).
             PermissionError: ``ssh-add`` non exécutable (propagée, comme toute
                 `OSError` autre que « introuvable »).
         """
@@ -591,25 +600,75 @@ class KeePassXC:
             raise ValueError(msg)
         database, _, _ = self._open()
         entry = self._find(database, query)
-        key = entry.password.encode()
+        # Mode pièce jointe : l'unique pièce hors réglages est la clé, le mot de
+        # passe sa phrase (convention KeePassXC) ; sinon la clé est le mot de passe
+        keys = [v for k, v in entry.attachments.items() if k != _KEEAGENT_SETTINGS]
+        key = keys[0] if keys else entry.password.encode()
         # Échec fermé (F-31) : marqueur posé ET en-tête de clé privée en tête
         marked = entry.custom_properties.get(SSH_KEY_ATTRIBUTE) == SSH_KEY_KIND
-        if not marked or not _SSH_PRIVATE_KEY.match(key):
+        if len(keys) > 1 or not marked or not _SSH_PRIVATE_KEY.match(key):
             msg = (
                 f"ssh-add refusé : marqueur {SSH_KEY_ATTRIBUTE}={SSH_KEY_KIND} "
-                "et clé privée PEM exigés"
+                "et clé privée PEM exigés, au plus une pièce jointe"
             )
             raise KeePassXCError(msg)
         option = ["-t", str(lifetime)] if lifetime else []
-        return self._run(["ssh-add", *option, "-"], key.rstrip(b"\r\n") + b"\n")
+        command = ["ssh-add", *option, "-"]
+        data = key.rstrip(b"\r\n") + b"\n"
+        if not keys:
+            return self._run(command, data)
+        return self._run_with_passphrase(command, data, entry.password.encode())
 
-    def _run(self, command: list[str], data: bytes) -> int:
+    def _run_with_passphrase(
+        self, command: list[str], data: bytes, passphrase: bytes
+    ) -> int:
+        """Lance ``command`` ; l'aide askpass lui lit ``passphrase`` dans un tube.
+
+        Seuls le chemin de l'aide et le numéro du descripteur passent par
+        l'environnement ; la phrase est écrite dans le tube, fermé en écriture
+        avant le lancement et en lecture après.
+
+        Returns:
+            Le code de retour de la commande, ou 127 si elle est introuvable.
+
+        Raises:
+            KeePassXCError: aide absente ou non exécutable, phrase de plus de
+                1024 octets (rien n'est lancé).
+        """
+        helper = Path(sysconfig.get_path("scripts")) / _ASKPASS
+        if not (helper.is_file() and os.access(helper, os.X_OK)):
+            msg = f"{helper} : aide askpass absente ou non exécutable"
+            raise KeePassXCError(msg)
+        if len(passphrase) > _ASKPASS_MAX_BYTES:
+            msg = f"phrase secrète de plus de {_ASKPASS_MAX_BYTES} octets refusée"
+            raise KeePassXCError(msg)
+        read_fd, write_fd = os.pipe()
+        try:
+            # Au plus 1024 octets < PIPE_BUF : écriture atomique, sans blocage
+            with os.fdopen(write_fd, "wb") as pipe:
+                pipe.write(passphrase)
+            env = {
+                **os.environ,
+                "SSH_ASKPASS": str(helper),
+                "SSH_ASKPASS_REQUIRE": "force",
+                "LINUXTOOLS_ASKPASS_FD": str(read_fd),
+            }
+            return self._run(command, data, env=env, pass_fds=(read_fd,))
+        finally:
+            os.close(read_fd)
+
+    def _run(self, command: list[str], data: bytes, **options: object) -> int:
         """Lance ``command`` sans shell, ``data`` sur stdin, sorties héritées.
+
+        Args:
+            command: commande et arguments.
+            data: octets écrits sur stdin.
+            **options: options ajoutées à ``spawn`` (``env``, ``pass_fds``).
 
         Returns:
             Le code de retour de la commande, ou 127 si elle est introuvable.
         """
         try:
-            return self._spawn(command, input=data, check=False).returncode
+            return self._spawn(command, input=data, check=False, **options).returncode
         except FileNotFoundError:
             return _COMMAND_NOT_FOUND
