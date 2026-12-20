@@ -56,12 +56,13 @@ _KEY_FILE_BYTES = 32
 _PASSWORD_LENGTH = 32
 
 
-def _create_exclusive(path: Path, data: bytes) -> None:
+def _create_exclusive(path: Path, data: bytes, created: list[Path]) -> None:
     """Écrit un fichier neuf en `0600`, sans jamais écraser ni suivre de lien.
 
     Args:
         path: fichier à créer ; son dossier parent doit exister.
         data: contenu complet.
+        created: ajoute `path` dès le lien posé, avant le reste du ménage.
 
     Raises:
         KeePassXCError: chemin existant (fichier, lien, lien cassé), dossier
@@ -82,6 +83,7 @@ def _create_exclusive(path: Path, data: bytes) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.link(temp, path)
+        created.append(path)  # le lien est le point de validation
     except FileExistsError as exc:
         msg = f"{path} : existe déjà, création refusée"
         raise KeePassXCError(msg) from exc
@@ -282,8 +284,9 @@ class KeePassXC:
         `config.key_file` (resp. `config.password_file`) est d'abord **créé** :
         32 octets aléatoires (resp. un mot de passe de 32 caractères et un saut
         de ligne), en `0600`, sans jamais écraser. Si la création de la base
-        échoue ensuite, les fichiers générés par cet appel sont retirés ; un
-        fichier préexistant ne l'est jamais. Le dossier parent n'est jamais créé.
+        échoue ensuite, les fichiers générés par cet appel sont retirés (sauf si
+        la base est déjà liée : le lien est le point de validation) ; un fichier
+        préexistant ne l'est jamais. Le dossier parent n'est jamais créé.
 
         Args:
             config: réglages ; `config.database` est le chemin à créer.
@@ -311,26 +314,31 @@ class KeePassXC:
         logger = logger or ConsoleLogger()
         created: list[Path] = []
         try:
-            # Un fichier n'entre dans `created` qu'une fois écrit : un préexistant
-            # (refusé par l'écriture exclusive) n'est jamais retiré.
+            # Un fichier entre dans `created` dès son lien posé (`_create_exclusive`) :
+            # un préexistant (refusé par le lien) n'est jamais retiré.
             if generate_key_file and key_file is not None:
-                _create_exclusive(key_file, secrets.token_bytes(_KEY_FILE_BYTES))
-                created.append(key_file)
+                _create_exclusive(
+                    key_file, secrets.token_bytes(_KEY_FILE_BYTES), created
+                )
                 logger.log_info(f"Fichier-clé créé : {key_file}")
             if generate_password and password_file is not None:
                 mot_de_passe = _generate_password(_PASSWORD_LENGTH)
-                _create_exclusive(password_file, f"{mot_de_passe}\n".encode())
-                created.append(password_file)
+                _create_exclusive(password_file, f"{mot_de_passe}\n".encode(), created)
                 logger.log_info(f"Mot de passe créé : {password_file}")
             secret, keyfile = _credentials(config, password)
             database = Database.create(
                 password=secret, keyfile=keyfile, name="Scripts", logger=logger
             )
             database.description = SCRIPTS_DB_MARKER
-            _create_exclusive(config.database, database.to_bytes())
+            _create_exclusive(config.database, database.to_bytes(), created)
         except BaseException:
-            for fichier in created:
-                fichier.unlink(missing_ok=True)
+            # Base liée : elle est valide, on ne retire rien. Sinon on retire les
+            # fichiers générés ; une erreur de retrait ne masque pas l'origine.
+            if config.database not in created:
+                for fichier in created:
+                    with contextlib.suppress(OSError):
+                        fichier.unlink(missing_ok=True)
+                        logger.log_warning(f"Fichier retiré après échec : {fichier}")
             raise
         logger.log_info(f"Base créée : {config.database}")
 

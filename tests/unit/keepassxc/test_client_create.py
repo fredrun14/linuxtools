@@ -322,6 +322,81 @@ def test_create_echec_sur_interruption_retire_les_fichiers(
     assert fichiers(tmp_path) == set()
 
 
+def _fsync_dossier_echoue(monkeypatch: pytest.MonkeyPatch, rang: int) -> None:
+    """Fait lever `OSError` au `rang`-ième `fsync` de dossier (1 = clé, 3 = base)."""
+    fsync_reel = os.fsync
+    vus: list[int] = []
+
+    def fsync_piege(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            vus.append(fd)
+            if len(vus) == rang:
+                raise OSError(errno.EIO, "fsync")
+        fsync_reel(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync_piege)
+
+
+def test_create_echec_fsync_apres_lien_retire_la_cle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_generation(tmp_path)
+    _fsync_dossier_echoue(monkeypatch, 1)
+
+    with pytest.raises(OSError, match="fsync"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == set()
+
+
+def test_create_echec_fsync_de_la_base_ne_retire_rien(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_generation(tmp_path)
+    _fsync_dossier_echoue(monkeypatch, 3)
+
+    with pytest.raises(OSError, match="fsync"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == {"neuve.kdbx", "cle.key", "mdp.txt"}
+
+
+def test_create_echec_du_menage_ne_masque_rien_et_continue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_generation(tmp_path)
+    unlink_reel = Path.unlink
+
+    def unlink_piege(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "cle.key":
+            raise OSError(errno.EACCES, "retrait")
+        unlink_reel(self, missing_ok=missing_ok)
+
+    def echoue(*_: object, **__: object) -> None:
+        raise RuntimeError("origine")
+
+    monkeypatch.setattr(Database, "create", echoue)
+    monkeypatch.setattr(Path, "unlink", unlink_piege)
+
+    with pytest.raises(RuntimeError, match="origine"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == {"cle.key"}
+
+
+def test_create_echec_journalise_le_retrait_sans_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_generation(tmp_path)
+    journal = JournalEspion()
+    _fsync_dossier_echoue(monkeypatch, 1)
+
+    with pytest.raises(OSError, match="fsync"):
+        KeePassXC.create(config, journal, generate_key_file=True)
+
+    assert f"Fichier retiré après échec : {tmp_path / 'cle.key'}" in journal.messages
+
+
 def test_create_genere_cle_32_octets_0600_base_ouvrable(tmp_path: Path) -> None:
     config = dataclasses.replace(
         _config(tmp_path, mot_de_passe=False), key_file=tmp_path / "gen.key"
