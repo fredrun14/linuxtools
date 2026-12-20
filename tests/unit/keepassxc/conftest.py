@@ -1,6 +1,8 @@
 """Bases jetables et journal espion du client `linuxtools.keepassxc`."""
 
+import base64
 import io
+import secrets
 import subprocess
 import sysconfig
 from collections.abc import Callable, Mapping
@@ -10,6 +12,7 @@ from typing import Any
 import pytest
 
 from linuxtools.keepass import Database, KdfAlgorithm, KdfSettings
+from linuxtools.keepassxc import client as client_module
 from linuxtools.keepassxc.client import (
     SCRIPTS_DB_MARKER,
     SSH_KEY_ATTRIBUTE,
@@ -17,6 +20,7 @@ from linuxtools.keepassxc.client import (
     KeePassXC,
 )
 from linuxtools.keepassxc.config import KeePassXCConfig
+from linuxtools.keepassxc.models import EntryQuery, NewEntry
 from linuxtools.logging.base import Logger
 
 # KDF minimale : les tests ne vérifient pas la robustesse de la dérivation
@@ -212,3 +216,38 @@ def ecrire_toml(
     fichier = racine / "cfg" / "keepassxc-tools" / "keepassxc.toml"
     fichier.parent.mkdir(parents=True)
     fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def secrets_generes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Espionne la génération : formes (brut, hex, base64) de chaque valeur tirée."""
+    valeurs: list[str] = []
+    token_reel = secrets.token_bytes
+    mot_de_passe_reel = client_module._generate_password
+
+    def token_espion(nbytes: int | None = None) -> bytes:
+        octets = token_reel(nbytes)
+        valeurs.extend(
+            [octets.decode("latin-1"), octets.hex(), base64.b64encode(octets).decode()]
+        )
+        return octets
+
+    def mot_de_passe_espion(length: int) -> str:
+        valeur = mot_de_passe_reel(length)
+        valeurs.append(valeur)
+        return valeur
+
+    monkeypatch.setattr(secrets, "token_bytes", token_espion)
+    monkeypatch.setattr(client_module, "_generate_password", mot_de_passe_espion)
+    return valeurs
+
+
+def ouvrir_par_api_publique(config: KeePassXCConfig) -> str:
+    """Ouvre la base par `mkdir`, `add` puis `get_secret` ; rend le secret relu."""
+    client = KeePassXC(config)
+    client.mkdir(("Scripts",))
+    entree = NewEntry(
+        folder=("Scripts",), label="sonde", username="u", secret="secret-de-sonde"
+    )
+    client.add(entree)
+    return client.get_secret(EntryQuery(word="sonde"))

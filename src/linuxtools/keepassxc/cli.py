@@ -2,6 +2,10 @@
 
 Équivalent : ``python -m linuxtools.keepassxc``.
 
+``init`` crée la base dédiée ; ``--generate-key-file`` et ``--generate-password``
+génèrent les fichiers ``key_file`` et ``password_file`` configurés (jamais écrasés ;
+rappel de sauvegarde sur stderr, stdout = chemin de la base seul).
+
 Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
 ``askpass`` (entry point ``linuxtools-keepassxc-askpass``) est l'aide de
 ``ssh-add`` : elle seule écrit une phrase secrète sur stdout, lu par ``ssh-add``.
@@ -243,7 +247,17 @@ def _parser() -> argparse.ArgumentParser:
     ssh_add = verbs.add_parser("ssh-add", help="restituer la clé SSH à l'agent")
     ssh_add.add_argument("--lifetime", type=int, help="durée dans l'agent (s)")
     ssh_add.add_argument("query", nargs="+", metavar="REQUÊTE")
-    verbs.add_parser("init", help="créer la base dédiée (refuse d'écraser)")
+    init = verbs.add_parser("init", help="créer la base dédiée (refuse d'écraser)")
+    init.add_argument(
+        "--generate-key-file",
+        action="store_true",
+        help="générer le fichier-clé configuré (key_file)",
+    )
+    init.add_argument(
+        "--generate-password",
+        action="store_true",
+        help="générer le mot de passe configuré (password_file)",
+    )
     return parser
 
 
@@ -268,9 +282,34 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
-def _init(logger: Logger) -> int:
-    config = load_config(database_must_exist=False)
-    KeePassXC.create(config, logger, password=_base_password(config, confirm=True))
+def _init(logger: Logger, args: argparse.Namespace) -> int:
+    generated = {
+        "key_file": args.generate_key_file,
+        "password_file": args.generate_password,
+    }
+    config = load_config(
+        database_must_exist=False,
+        absent_ok=frozenset(name for name, wanted in generated.items() if wanted),
+    )
+    # Mot de passe généré : aucune saisie au terminal
+    password = None if args.generate_password else _base_password(config, confirm=True)
+    KeePassXC.create(
+        config,
+        logger,
+        password=password,
+        generate_key_file=args.generate_key_file,
+        generate_password=args.generate_password,
+    )
+    if args.generate_key_file:
+        logger.log_warning(
+            f"{config.key_file} : fichier-clé irremplaçable — sans lui la base "
+            "est perdue, sauvegardez-le hors du nœud"
+        )
+    if args.generate_password:
+        logger.log_warning(
+            f"{config.password_file} : mot de passe généré — "
+            "sauvegardez-le hors du nœud"
+        )
     sys.stdout.write(f"{config.database}\n")
     return 0
 
@@ -311,7 +350,7 @@ def main(argv: Sequence[str] | None = None, client: KeePassXC | None = None) -> 
         return int(exc.code or 0)
     try:
         if args.verb == "init":
-            return _init(logger)
+            return _init(logger, args)
         if client is None:
             config = load_config()
             client = KeePassXC(config, logger, password=_base_password(config))

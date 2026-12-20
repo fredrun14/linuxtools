@@ -3795,14 +3795,38 @@ base à fichier-clé seul.
 
 ```bash
 linuxtools-keepassxc init   # écrit le chemin de la base sur stdout
+linuxtools-keepassxc init --generate-key-file --generate-password
 ```
 
-`init` (ou `KeePassXC.create(config, logger=None, *, password=None)`) crée une base vide
-nommée « Scripts », marqueur posé, en `0600`, avec les identifiants de la configuration
-(aucun secret généré ; au terminal, mot de passe demandé deux fois). Refus : chemin
-existant (fichier, lien, lien cassé : jamais écrasé), dossier parent absent (jamais
-créé), système de fichiers sans liens physiques (vfat, certains FUSE). Pour une base
-existante, poser le marqueur dans sa description depuis KeePassXC.
+`init` (ou `KeePassXC.create(config, logger=None, *, password=None,
+generate_key_file=False, generate_password=False)`) crée une base vide nommée
+« Scripts », marqueur posé, en `0600`, avec les identifiants de la configuration.
+Sans option, aucun secret n'est généré : les fichiers `key_file` et `password_file`
+doivent exister (au terminal, mot de passe demandé deux fois).
+
+- `--generate-key-file` crée `key_file` : 32 octets aléatoires, en `0600`.
+- `--generate-password` crée `password_file` : 32 caractères aléatoires et un saut de
+  ligne, en `0600` ; plus aucune saisie au terminal.
+- Les deux se combinent. Le fichier à générer doit être déclaré dans la configuration
+  (son dossier doit exister) et ne doit pas exister : il n'est **jamais écrasé** (fichier,
+  lien, lien cassé). `stdout` reste le chemin de la base ; un rappel de sauvegarde sort
+  sur `stderr`, sans aucun secret.
+- Si la création de la base échoue ensuite, les fichiers générés par cet appel sont
+  retirés ; un fichier préexistant n'est jamais supprimé. Après une coupure brutale
+  (`SIGKILL`, courant), un fichier orphelin peut subsister : `init` refuse de l'écraser,
+  le supprimer à la main.
+- Si `init` échoue après la création de la base (erreur d'E/S au `fsync` du dossier), la
+  base et les fichiers générés sont conservés et valides : vérifier leur présence avant de
+  relancer ; la relance est refusée (« existe déjà »).
+- Un signal reçu à l'instant précis du lien peut laisser une base sans ses fichiers
+  générés : supprimer la base, puis relancer `init`.
+
+> ⚠️ **Le fichier-clé généré est irremplaçable** : sans lui, la base est perdue.
+> Sauvegardez-le hors du nœud (`init` ne le copie ni ne l'affiche).
+
+Refus : chemin existant (fichier, lien, lien cassé : jamais écrasé), dossier parent
+absent (jamais créé), système de fichiers sans liens physiques (vfat, certains FUSE).
+Pour une base existante, poser le marqueur dans sa description depuis KeePassXC.
 
 `add` ne crée jamais de dossier : le créer d'abord par `mkdir` (niveaux intermédiaires
 compris, une seule écriture, sans effet si tout existe). Les noms sont sensibles à la
@@ -3849,7 +3873,7 @@ secret = client.get_secret(requete)          # str en mémoire : voir plus bas
 | `copy_to_clipboard(query, delay=None, *, waiting=None)` | Copie, attend `delay` s (défaut `clipboard_delay`), efface |
 | `pipe_secret(query, command)` | Écrit le secret sur le stdin de `command` (liste, jamais `str`) ; rend son code, 127 si introuvable |
 | `ssh_add(query, *, lifetime=None)` | Restitue la clé SSH de l'entrée à l'agent par `ssh-add -`, en mode champ ou pièce jointe (voir *Clé SSH*) ; rend son code, 127 si introuvable |
-| `KeePassXC.create(config, …)` | Crée la base dédiée (voir ci-dessus) |
+| `KeePassXC.create(config, …, generate_key_file=, generate_password=)` | Crée la base dédiée, et au besoin son fichier-clé et son mot de passe (voir ci-dessus) |
 
 Fonction du même module : `ssh_key_attachments(path)` rend les pièces jointes d'une clé
 SSH au format de l'agent de KeePassXC, à passer à `NewEntry(attachments=…)` (voir *Clé

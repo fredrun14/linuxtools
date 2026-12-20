@@ -52,6 +52,62 @@ ASKPASS_MAX_BYTES = 1023
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
+_KEY_FILE_BYTES = 32
+_PASSWORD_LENGTH = 32
+
+
+def _create_exclusive(path: Path, data: bytes, created: list[Path]) -> None:
+    """Écrit un fichier neuf en `0600`, sans jamais écraser ni suivre de lien.
+
+    Args:
+        path: fichier à créer ; son dossier parent doit exister.
+        data: contenu complet.
+        created: ajoute `path` dès le lien posé, avant le reste du ménage.
+
+    Raises:
+        KeePassXCError: chemin existant (fichier, lien, lien cassé), dossier
+            parent absent, ou système de fichiers sans liens physiques.
+    """
+    # Création exclusive (ADR création exclusive) : temporaire 0600 du
+    # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
+    # cassé compris, sans le suivre, même posée pendant la dérivation.
+    try:
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        msg = f"{path.parent} : dossier parent absent"
+        raise KeePassXCError(msg) from exc
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temp, path)
+        created.append(path)  # le lien est le point de validation
+    except FileExistsError as exc:
+        msg = f"{path} : existe déjà, création refusée"
+        raise KeePassXCError(msg) from exc
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
+            raise
+        msg = (
+            f"{path.parent} : liens physiques non pris en charge, "
+            "création exclusive impossible"
+        )
+        raise KeePassXCError(msg) from None
+    finally:
+        temp.unlink(missing_ok=True)
+    # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _generate_password(length: int) -> str:
+    """Tire un mot de passe aléatoire de `length` caractères de `_ALPHABET`."""
+    return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
 def _read_file(path: Path, *, private: bool) -> bytes:
@@ -218,65 +274,76 @@ class KeePassXC:
         logger: Logger | None = None,
         *,
         password: str | None = None,
+        generate_key_file: bool = False,
+        generate_password: bool = False,
     ) -> None:
-        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenant 7).
+        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenants 7 et 11).
 
-        Les identifiants sont ceux de la configuration, lus comme à l'ouverture ;
-        aucun secret n'est généré. Le dossier parent n'est jamais créé et un
-        chemin existant (fichier, lien, lien cassé) n'est jamais écrasé.
+        Sans option, aucun secret n'est généré (avenant 7). Avec
+        `generate_key_file` (resp. `generate_password`), le fichier
+        `config.key_file` (resp. `config.password_file`) est d'abord **créé** :
+        32 octets aléatoires (resp. un mot de passe de 32 caractères et un saut
+        de ligne), en `0600`, sans jamais écraser. Si la création de la base
+        échoue ensuite, les fichiers générés par cet appel sont retirés (sauf si
+        la base est déjà liée : le lien est le point de validation) ; un fichier
+        préexistant ne l'est jamais. Le dossier parent n'est jamais créé.
 
         Args:
             config: réglages ; `config.database` est le chemin à créer.
-            logger: journal (le chemin seul, jamais un mot de passe).
+            logger: journal (les chemins seuls, jamais un secret).
             password: mot de passe de la base ; à défaut, `config.password_file`.
+            generate_key_file: générer `config.key_file`.
+            generate_password: générer `config.password_file`.
 
         Raises:
-            KeePassXCError: chemin existant, dossier parent absent ou sans liens
-                physiques (vfat, FUSE…), identifiants absents ou non conformes.
+            KeePassXCError: chemin existant (base, fichier-clé ou mot de passe),
+                dossier parent absent, liens physiques non pris en charge,
+                identifiants absents ou non conformes, génération demandée sans
+                `key_file` (resp. `password_file`) configuré, ou avec `password=`.
         """
-        path = config.database
-        secret, keyfile = _credentials(config, password)
-        logger = logger or ConsoleLogger()
-        database = Database.create(
-            password=secret, keyfile=keyfile, name="Scripts", logger=logger
-        )
-        database.description = SCRIPTS_DB_MARKER
-        data = database.to_bytes()
-        # Création exclusive (ADR création exclusive) : temporaire 0600 du
-        # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
-        # cassé compris, sans le suivre, même posée pendant la dérivation.
-        try:
-            fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            msg = f"{path.parent} : dossier parent absent"
-            raise KeePassXCError(msg) from exc
-        temp = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.link(temp, path)
-        except FileExistsError as exc:
-            msg = f"{path} : existe déjà, création refusée"
-            raise KeePassXCError(msg) from exc
-        except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
-                raise
+        key_file, password_file = config.key_file, config.password_file
+        if generate_key_file and key_file is None:
+            msg = "key_file non configuré : génération impossible"
+            raise KeePassXCError(msg)
+        if generate_password and (password_file is None or password is not None):
             msg = (
-                f"{path.parent} : liens physiques non pris en charge, "
-                "création exclusive impossible"
+                "password_file non configuré ou mot de passe fourni : "
+                "génération impossible"
             )
-            raise KeePassXCError(msg) from None
-        finally:
-            temp.unlink(missing_ok=True)
-        # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
-        dir_fd = os.open(path.parent, os.O_RDONLY)
+            raise KeePassXCError(msg)
+        logger = logger or ConsoleLogger()
+        created: list[Path] = []
         try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-        logger.log_info(f"Base créée : {path}")
+            # Un fichier entre dans `created` dès son lien posé (`_create_exclusive`) :
+            # un préexistant (refusé par le lien) n'est jamais retiré.
+            if generate_key_file and key_file is not None:
+                _create_exclusive(
+                    key_file, secrets.token_bytes(_KEY_FILE_BYTES), created
+                )
+                logger.log_info(f"Fichier-clé créé : {key_file}")
+            if generate_password and password_file is not None:
+                mot_de_passe = _generate_password(_PASSWORD_LENGTH)
+                _create_exclusive(password_file, f"{mot_de_passe}\n".encode(), created)
+                logger.log_info(f"Mot de passe créé : {password_file}")
+            secret, keyfile = _credentials(config, password)
+            database = Database.create(
+                password=secret, keyfile=keyfile, name="Scripts", logger=logger
+            )
+            database.description = SCRIPTS_DB_MARKER
+            _create_exclusive(config.database, database.to_bytes(), created)
+        except BaseException:
+            # Base liée : elle est valide, on ne retire rien. Sinon on retire les
+            # fichiers générés ; une erreur de retrait ne masque pas l'origine.
+            if config.database not in created:
+                for fichier in created:
+                    try:
+                        fichier.unlink(missing_ok=True)
+                    except OSError:
+                        logger.log_error(f"Retrait impossible : {fichier}")
+                    else:
+                        logger.log_warning(f"Fichier retiré après échec : {fichier}")
+            raise
+        logger.log_info(f"Base créée : {config.database}")
 
     def _open(self) -> tuple[Database, bytes, Path]:
         """Ouvre la base et vérifie le marqueur avant toute recherche ou écriture.
@@ -430,9 +497,7 @@ class KeePassXC:
         if group.find_entries(recursive=False, title=entry.label):
             msg = f"entrée déjà présente : {'/'.join([*entry.folder, entry.label])}"
             raise EntryExistsError(msg)
-        secret = entry.secret or "".join(
-            secrets.choice(_ALPHABET) for _ in range(entry.length)
-        )
+        secret = entry.secret or _generate_password(entry.length)
         group.add_entry(
             entry.label,
             username=entry.username,

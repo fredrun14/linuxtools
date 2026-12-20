@@ -82,11 +82,17 @@ def _path(data: dict[str, Any], key: str, *, strict: bool = True) -> Path | None
         raise KeePassXCError(msg) from exc
 
 
-def load_config(*, database_must_exist: bool = True) -> KeePassXCConfig:
+def load_config(
+    *,
+    database_must_exist: bool = True,
+    absent_ok: frozenset[str] = frozenset(),
+) -> KeePassXCConfig:
     """Lit et valide ``keepassxc.toml`` (sans cascade ``/etc``).
 
     Args:
         database_must_exist: ``False`` pour ``init`` : la base à créer est absente.
+        absent_ok: Noms parmi ``key_file`` et ``password_file`` que ``init`` va
+            générer : leur dossier parent doit exister, pas le fichier.
 
     Returns:
         Les réglages validés.
@@ -114,8 +120,8 @@ def load_config(*, database_must_exist: bool = True) -> KeePassXCConfig:
     try:
         return KeePassXCConfig(
             database,
-            _path(data, "key_file"),
-            _path(data, "password_file"),
+            _path(data, "key_file", strict="key_file" not in absent_ok),
+            _path(data, "password_file", strict="password_file" not in absent_ok),
             data.get("clipboard_delay", 10),
         )
     except ValueError as exc:
