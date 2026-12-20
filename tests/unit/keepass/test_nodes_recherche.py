@@ -19,7 +19,7 @@ _HOSTILES = ['"', '" or "1"="1', "']", "$x", "//*", ".*"]
 def _groupe(arbre: ET.Element, nom: str) -> Group:
     """Le groupe `nom` de l'arbre de test."""
     return next(
-        Group(arbre, g) for g in arbre.iter("Group") if g.findtext("Name") == nom
+        Group(arbre, g, []) for g in arbre.iter("Group") if g.findtext("Name") == nom
     )
 
 

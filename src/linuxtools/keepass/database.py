@@ -108,7 +108,7 @@ class Database:
         self._kdbx = kdbx
         self._key = key
         self._path = path
-        self._root = Group(kdbx.tree, element)
+        self._root = Group(kdbx.tree, element, kdbx.binaries)
         self._logger = logger or ConsoleLogger()
 
     @classmethod
@@ -268,7 +268,7 @@ class Database:
     @property
     def recycle_bin(self) -> Group | None:
         """Groupe corbeille, `None` s'il n'existe pas encore."""
-        return find_recycle_bin(self._kdbx.tree)
+        return find_recycle_bin(self._kdbx.tree, self._kdbx.binaries)
 
     def empty_recycle_bin(self) -> int:
         """Supprime définitivement le contenu de la corbeille (elle-même reste).

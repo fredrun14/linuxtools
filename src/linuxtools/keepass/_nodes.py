@@ -1,8 +1,8 @@
 """Modèle d'une base KeePass : `Entry` et `Group`, vues sur l'arbre XML.
 
-Un nœud ne porte que le document (`KeePassFile`) et son élément : pas de
-`Logger`, pas de copie des données. Ni titre, ni nom, ni valeur de champ
-n'apparaissent dans un `repr`.
+Un nœud ne porte que le document (`KeePassFile`), son élément et le pool de
+binaires du document (pièces jointes) : pas de `Logger`, pas de copie des
+données. Ni titre, ni nom, ni valeur de champ n'apparaissent dans un `repr`.
 """
 
 import base64
@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from itertools import chain
 from typing import Any, Self, TypedDict, Unpack
 from uuid import UUID, uuid4
+
+from linuxtools.keepass.exceptions import CorruptedDatabaseError
 
 # Attribut de `Entry` -> clé du `String` KeePass correspondant.
 _STRING_KEYS = {
@@ -33,6 +35,8 @@ _EPOCH = datetime(1, 1, 1, tzinfo=UTC)
 _NO_UUID = base64.b64encode(bytes(16)).decode()
 _DEFAULT_GROUP_ICON = 48
 _MAX_ICON = 68
+# Chiffres d'un `Ref` de pièce jointe, bornés avant `int()` (ValueError > 4300)
+_MAX_REF_DIGITS = 18
 _ROOT_REMOVAL = "le groupe racine ne peut pas être retiré"
 _MOVE_REFUSED = "déplacement impossible : groupe cible étranger ou dans le nœud"
 
@@ -48,6 +52,7 @@ class EntryFields(TypedDict, total=False):
     icon: int
     autotype: "AutoType"
     custom: Mapping[str, str]  # champs personnalisés (non protégés)
+    attachments: Mapping[str, bytes]  # pièces jointes, créées ou remplacées
 
 
 class EntryUpdate(EntryFields, total=False):
@@ -278,6 +283,19 @@ def _checked_custom(custom: Mapping[str, str]) -> dict[str, str]:
     return {_custom_key(k): checked_text(v) for k, v in custom.items()}
 
 
+def _checked_attachments(attachments: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Pièces jointes dont les noms (comme une clé `custom`) et contenus sont contrôlés.
+
+    Raises:
+        TypeError: contenu autre que `bytes` (message sans la valeur).
+        ValueError: nom vide, réservé ou hors XML 1.0.
+    """
+    if not all(isinstance(v, bytes) for v in attachments.values()):
+        msg = "pièce jointe : des octets (bytes) sont attendus"
+        raise TypeError(msg)
+    return {_custom_key(k): v for k, v in attachments.items()}
+
+
 # Champ -> contrôle et normalisation (appliqués avant toute écriture).
 _ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_STRING_KEYS, checked_text),
@@ -285,6 +303,7 @@ _ENTRY_PREPARE: dict[str, Callable[[Any], Any]] = {
     "icon": _icon_number,
     "autotype": _checked_autotype,
     "custom": _checked_custom,
+    "attachments": _checked_attachments,
 }
 _GROUP_PREPARE: dict[str, Callable[[Any], Any]] = {
     **dict.fromkeys(_GROUP_KEYS, checked_text),
@@ -316,17 +335,18 @@ def _refuse_str(value: object, name: str) -> None:
         raise TypeError(msg)
 
 
-def find_recycle_bin(root: ET.Element) -> "Group | None":
+def find_recycle_bin(root: ET.Element, pool: list[bytes]) -> "Group | None":
     """Groupe désigné par `Meta/RecycleBinUUID`.
 
     Args:
         root: élément racine du document (`KeePassFile`).
+        pool: binaires du document, portés par la vue rendue.
 
     Returns:
         Le groupe, ou `None` s'il n'existe pas.
     """
     found = _recycle_bin_element(root)
-    return None if found is None else Group(root, found)
+    return None if found is None else Group(root, found, pool)
 
 
 def _recycle_bin_element(root: ET.Element) -> ET.Element | None:
@@ -426,17 +446,24 @@ class _Node:
     """Identité et position d'un nœud (`Entry` ou `Group`) dans le document."""
 
     def __init__(
-        self, root: ET.Element, element: ET.Element, *, archived: bool = False
+        self,
+        root: ET.Element,
+        element: ET.Element,
+        pool: list[bytes],
+        *,
+        archived: bool = False,
     ) -> None:
         """Crée la vue.
 
         Args:
             root: élément racine du document (`KeePassFile`).
             element: élément `Entry` ou `Group` du nœud.
+            pool: binaires du document (octet d'indicateurs compris), partagé.
             archived: vue d'une version de l'historique (lecture seule).
         """
         self._root = root
         self._element = element
+        self._pool = pool
         self._archived = archived
 
     @property
@@ -448,7 +475,7 @@ class _Node:
     def parent(self) -> "Group | None":
         """Groupe contenant le nœud, `None` pour le groupe racine."""
         parent = self._parent_element()
-        return Group(self._root, parent) if parent.tag == "Group" else None
+        return Group(self._root, parent, self._pool) if parent.tag == "Group" else None
 
     def _parent_element(self) -> ET.Element:
         """Élément parent, retrouvé depuis la racine du document.
@@ -510,7 +537,11 @@ class _Node:
                 de ses descendants.
         """
         target = next(
-            (g for g in self._root.iter("Group") if Group(self._root, g) == group),
+            (
+                g
+                for g in self._root.iter("Group")
+                if Group(self._root, g, self._pool) == group
+            ),
             None,
         )
         if target is None or _contains(self._element, target):
@@ -651,21 +682,23 @@ class Entry(_Node):
         flags = {c.tag: c.text for c in self._root.iterfind("Meta/MemoryProtection/*")}
         return flags.get(f"Protect{key}") == "True"
 
+    def _keyed_child(self, tag: str, key: str, before: Collection[str]) -> ET.Element:
+        """Enfant `tag` de clé `key`, créé au besoin avant les balises `before`."""
+        found = next(
+            (c for c in self._element.findall(tag) if c.findtext("Key") == key), None
+        )
+        if found is None:
+            found = ET.Element(tag)
+            found.append(_text_element("Key", key))
+            self._element.insert(_index_before(self._element, before), found)
+        return found
+
     def _set_string(self, key: str, value: str, *, protect: bool) -> None:
-        """Écrit le `String` `key` (créé avant `AutoType` et `History`).
+        """Écrit le `String` `key` (créé avant `Binary`, `AutoType` et `History`).
 
         `key` et `value` sont déjà contrôlés ; l'appelant horodate.
         """
-        string = next(
-            (s for s in self._element.findall("String") if s.findtext("Key") == key),
-            None,
-        )
-        if string is None:
-            string = ET.Element("String")
-            string.append(_text_element("Key", key))
-            self._element.insert(
-                _index_before(self._element, {"AutoType", "History"}), string
-            )
+        string = self._keyed_child("String", key, {"Binary", "AutoType", "History"})
         field = _child(string, "Value")
         field.text = value
         if protect:
@@ -680,8 +713,10 @@ class Entry(_Node):
             **fields: champs à écrire (`EntryUpdate`).
 
         Raises:
-            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
-            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
+            TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
+                pièce jointe autre que `bytes`.
+            ValueError: clé de `custom` ou nom de pièce jointe vide, réservé ou
+                hors XML 1.0.
         """
         values = _prepared(fields, _ENTRY_PREPARE)
         if not values:
@@ -702,9 +737,22 @@ class Entry(_Node):
             elif attr == "custom":
                 for key, text in value.items():
                     self._set_string(key, text, protect=False)
+            elif attr == "attachments":
+                for name, data in value.items():
+                    self._set_binary(name, data)
             else:
                 self._write_autotype(value)
         self._stamp("LastModificationTime")
+
+    def _set_binary(self, name: str, data: bytes) -> None:
+        """Ajoute `data` au pool et y pointe la pièce jointe `name` (créée au besoin).
+
+        `name` et `data` sont déjà contrôlés ; l'ancien binaire reste dans le pool.
+        """
+        binary = self._keyed_child("Binary", name, {"AutoType", "History"})
+        # Octet d'indicateurs KDBX 4 : 0x01, protection en mémoire (comme KeePassXC)
+        self._pool.append(b"\x01" + data)
+        _child(binary, "Value").set("Ref", str(len(self._pool) - 1))
 
     def _write_autotype(self, auto: "AutoType") -> None:
         """Remplace `Enabled`, `DefaultSequence` et `Association`, garde le reste."""
@@ -748,7 +796,7 @@ class Entry(_Node):
         et `path` y lèvent `ValueError`.
         """
         return [
-            Entry(self._root, e, archived=True)
+            Entry(self._root, e, self._pool, archived=True)
             for e in self._element.findall("History/Entry")
         ]
 
@@ -782,20 +830,42 @@ class Entry(_Node):
             KeyError: champ personnalisé absent.
             ValueError: version d'historique.
         """
+        self._remove("String", key, "champ personnalisé absent", _RESERVED_KEYS)
+
+    def delete_attachment(self, name: str) -> None:
+        """Supprime une pièce jointe (son binaire reste dans le pool).
+
+        Args:
+            name: nom de la pièce jointe.
+
+        Raises:
+            KeyError: pièce jointe absente.
+            ValueError: version d'historique.
+        """
+        self._remove("Binary", name, "pièce jointe absente")
+
+    def _remove(
+        self, tag: str, key: str, missing: str, reserved: Collection[str] = ()
+    ) -> None:
+        """Retire l'enfant `tag` de clé `key` en archivant une version.
+
+        Raises:
+            KeyError: aucun enfant `tag` de clé `key` hors `reserved` (`missing`).
+            ValueError: version d'historique.
+        """
         self._require_live()
-        for string in self._element.findall("String"):
-            if string.findtext("Key") == key and key not in _RESERVED_KEYS:
+        for item in self._element.findall(tag):
+            if item.findtext("Key") == key and key not in reserved:
                 self._record_version()
-                self._element.remove(string)
+                self._element.remove(item)
                 self._stamp("LastModificationTime")
                 return
-        msg = "champ personnalisé absent"
-        raise KeyError(msg)
+        raise KeyError(missing)
 
     @property
     def path(self) -> list[str]:
         """Noms des groupes depuis la racine (exclue), puis titre de l'entrée."""
-        return [*Group(self._root, self._parent_element()).path, self.title]
+        return [*Group(self._root, self._parent_element(), self._pool).path, self.title]
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -827,6 +897,33 @@ class Entry(_Node):
     def custom_properties(self) -> dict[str, str]:
         """Champs personnalisés (clé -> valeur), hors champs standard."""
         return {k: v for k, v in self._strings() if k not in _RESERVED_KEYS}
+
+    @property
+    def attachments(self) -> dict[str, bytes]:
+        """Pièces jointes (nom -> octets, sans l'octet d'indicateurs KDBX 4).
+
+        Raises:
+            CorruptedDatabaseError: `Ref` absent, non entier ou hors du pool.
+        """
+        return {
+            b.findtext("Key", ""): self._pool[self._ref(b)][1:]
+            for b in self._element.findall("Binary")
+        }
+
+    def _ref(self, binary: ET.Element) -> int:
+        """Indice du pool désigné par `Binary/Value/@Ref`, contrôlé.
+
+        Raises:
+            CorruptedDatabaseError: `Ref` absent, non entier, trop long ou hors
+                du pool (message sans contenu).
+        """
+        value = binary.find("Value")
+        ref = "" if value is None else value.get("Ref", "")
+        valid = ref.isascii() and ref.isdigit() and len(ref) <= _MAX_REF_DIGITS
+        if not valid or int(ref) >= len(self._pool):
+            msg = "pièce jointe : référence au pool absente ou invalide"
+            raise CorruptedDatabaseError(msg)
+        return int(ref)
 
 
 class Group(_Node):
@@ -882,8 +979,10 @@ class Group(_Node):
             L'entrée créée.
 
         Raises:
-            TypeError: champ inconnu, icône booléenne ou `enabled` non booléen.
-            ValueError: clé de `custom` vide, réservée ou hors XML 1.0.
+            TypeError: champ inconnu, icône booléenne, `enabled` non booléen ou
+                pièce jointe autre que `bytes`.
+            ValueError: clé de `custom` ou nom de pièce jointe vide, réservé ou
+                hors XML 1.0.
         """
         values = _prepared({"title": title, **fields}, _ENTRY_PREPARE)
         auto = ET.Element("AutoType")
@@ -903,7 +1002,7 @@ class Group(_Node):
                 ET.Element("History"),
             ]
         )
-        entry = Entry(self._root, element)
+        entry = Entry(self._root, element, self._pool)
         entry._write(values)  # noqa: SLF001 - création : pas de version à archiver
         self._element.append(element)
         return entry
@@ -922,7 +1021,7 @@ class Group(_Node):
             TypeError: champ inconnu ou icône booléenne.
         """
         element = new_group_element(name)
-        group = type(self)(self._root, element)
+        group = type(self)(self._root, element, self._pool)
         group.update(**fields)
         self._element.append(element)
         return group
@@ -955,7 +1054,7 @@ class Group(_Node):
         return [
             entry
             for element in scope
-            for entry in Group(self._root, element).entries
+            for entry in Group(self._root, element, self._pool).entries
             if all(_ENTRY_TESTS[k](entry, v) for k, v in criteria.items())
         ]
 
@@ -975,7 +1074,10 @@ class Group(_Node):
             TypeError: critère inconnu.
         """
         check_fields(criteria, _GROUP_TESTS)
-        groups = (type(self)(self._root, e) for e in self._scan(recursive=recursive))
+        groups = (
+            type(self)(self._root, e, self._pool)
+            for e in self._scan(recursive=recursive)
+        )
         return [
             g for g in groups if all(_GROUP_TESTS[k](g, v) for k, v in criteria.items())
         ]
@@ -1007,9 +1109,14 @@ class Group(_Node):
     @property
     def entries(self) -> list[Entry]:
         """Entrées directes du groupe."""
-        return [Entry(self._root, e) for e in self._element.findall("Entry")]
+        return [
+            Entry(self._root, e, self._pool) for e in self._element.findall("Entry")
+        ]
 
     @property
     def subgroups(self) -> list[Self]:
         """Sous-groupes directs."""
-        return [type(self)(self._root, g) for g in self._element.findall("Group")]
+        return [
+            type(self)(self._root, g, self._pool)
+            for g in self._element.findall("Group")
+        ]

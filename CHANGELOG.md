@@ -13,6 +13,29 @@
   127 s'il est introuvable (T2).
 - feat(keepassxc): sous-commande `linuxtools-keepassxc ssh-add [--lifetime N]
   REQUÊTE…`, code de sortie de `ssh-add` (T3).
+- feat(keepass): pièces jointes KDBX 4 — `Entry.attachments` (nom → octets), clé
+  `attachments` de `add_entry` (aucune version) et `update` (une version, l'historique
+  garde l'ancien contenu), `Entry.delete_attachment(name)` (`KeyError` si absente) ;
+  nom contrôlé comme une clé `custom` à l'écriture (`ValueError`), contenu autre que
+  `bytes` → `TypeError` ; référence au pool absente, invalide ou hors du pool, ou
+  `<Value>` portant son contenu en ligne (valide en KDBX, non produit par KeePassXC,
+  non pris en charge) → `CorruptedDatabaseError`, sans contenu dans les messages
+  (T6, F01, F03, F10, F12).
+- test(keepass): interopérabilité des pièces jointes avec `keepassxc-cli` (A-26) —
+  écrites par `keepass` et exportées par `attachment-export`, importées par
+  `attachment-import` et relues par `keepass`, réécriture sans perte (T7) ; contenu
+  remplacé exporté, pièce supprimée absente pour `keepassxc-cli` (F02).
+
+### Modifié
+
+- refactor(keepass): les vues `Entry` et `Group` portent le pool de binaires du
+  document (pièces jointes) : leur constructeur (réservé à `Database`) prend un
+  nouvel argument `pool` obligatoire ; comportement inchangé (T5, F13).
+
+### Corrigé
+
+- fix(keepass): un nouveau champ `String` s'insère avant les `Binary` de l'entrée,
+  dans l'ordre écrit par KeePassXC (F05).
 
 ## [6.2.0] - 2026-12-19
 

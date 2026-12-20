@@ -3698,6 +3698,9 @@ trouvees = base.root.find_entries(title="exemple")   # égalité ou re.Pattern, 
 trouvees[0].update(password="y")        # une mutation = une version d'historique
 base.deref("{REF:P@T:exemple}")         # résout une référence : mot de passe de « exemple »
 base.name = "Autre nom"                 # métadonnées : name, description, recycle_bin_enabled
+trouvees[0].update(attachments={"cle.txt": b"..."})  # pièce jointe créée ou remplacée
+trouvees[0].attachments                 # {"cle.txt": b"..."} (octets exacts)
+trouvees[0].delete_attachment("cle.txt")  # KeyError si absente
 trouvees[0].trash()                     # vers la corbeille (créée à la demande)
 ```
 
@@ -3728,6 +3731,14 @@ Acceptation A-11 (relecture et réécriture sans perte de **copies** de vos base
   et KDF sont fixés à la création.
 - Argon2id et le fichier-clé XML v2 ne sont prouvés que par aller-retour interne
   (aucune base de référence produite par KeePassXC).
+- Pièces jointes : à l'écriture, le nom est contrôlé comme une clé `custom` — vide,
+  réservé (`Title`, `UserName`, `Password`, `URL`, `Notes`) ou hors XML 1.0 →
+  `ValueError` ; une pièce de ce nom créée par KeePassXC reste lisible et supprimable.
+  Le contenu doit être en `bytes` (`TypeError` sinon). Une référence au pool absente,
+  invalide ou hors du pool lève `CorruptedDatabaseError`, de même qu'un `<Value>`
+  portant son contenu en ligne (sans `Ref`) : valide en KDBX mais non produit par
+  KeePassXC, il n'est pas pris en charge. Un binaire remplacé ou supprimé reste dans
+  le fichier (historique, pas de ramasse-miettes) jusqu'à une sauvegarde par KeePassXC.
 - Fixtures et couverture : `tests/fixtures/keepass/README.md`.
 
 ---

@@ -19,7 +19,7 @@ from .conftest import uuid_b64
 def _groupe(arbre: ET.Element, nom: str) -> Group:
     """Le groupe `nom` de l'arbre de test."""
     return next(
-        Group(arbre, g) for g in arbre.iter("Group") if g.findtext("Name") == nom
+        Group(arbre, g, []) for g in arbre.iter("Group") if g.findtext("Name") == nom
     )
 
 
@@ -28,7 +28,7 @@ def _entree(arbre: ET.Element, titre: str) -> Entry:
     return next(
         e
         for g in arbre.iter("Group")
-        for e in Group(arbre, g).entries
+        for e in Group(arbre, g, []).entries
         if e.title == titre
     )
 
@@ -85,7 +85,7 @@ def test_cle_reservee_refusee_sous_O() -> None:
         "import xml.etree.ElementTree as ET\n"
         "from linuxtools.keepass._nodes import Entry\n"
         "r = ET.fromstring('<KeePassFile><Entry/></KeePassFile>')\n"
-        "e = Entry(r, r[0])\n"
+        "e = Entry(r, r[0], [])\n"
         "try:\n"
         "    e.set_custom_property('Password', 'x')\n"
         "except ValueError:\n"
