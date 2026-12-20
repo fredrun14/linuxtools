@@ -7,6 +7,7 @@ l'utilisateur ne sont touchés. L'agent tourne au premier plan (`-D`) et s'arrê
 son PID en fin de test.
 """
 
+import functools
 import os
 import shutil
 import subprocess
@@ -69,7 +70,9 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         process.wait(timeout=10)
 
 
-def _cle_et_client(dossier: Path, phrase: str) -> tuple[Path, str, KeePassXC]:
+def _cle_et_client(
+    dossier: Path, phrase: str, *, timeout: float | None = None
+) -> tuple[Path, str, KeePassXC]:
     """Clé `ssh-keygen` jetable (phrase `phrase`), son empreinte, base dédiée."""
     cle = dossier / "id_jetable"
     _lancer(
@@ -90,7 +93,8 @@ def _cle_et_client(dossier: Path, phrase: str) -> tuple[Path, str, KeePassXC]:
     mot_de_passe.write_text("mdp-maitre-jetable", encoding="utf-8")
     config = KeePassXCConfig(dossier / "scripts.kdbx", password_file=mot_de_passe)
     KeePassXC.create(config, StderrLogger())
-    return cle, empreinte, KeePassXC(config, StderrLogger())
+    spawn = functools.partial(subprocess.run, timeout=timeout)
+    return cle, empreinte, KeePassXC(config, StderrLogger(), spawn=spawn)
 
 
 @pytest.mark.usefixtures("agent")
@@ -144,3 +148,31 @@ def test_ssh_add_cle_chiffree_jointe_acceptee_par_l_agent(tmp_path: Path) -> Non
         "scripts.kdbx",
         "scripts.pass",
     }
+
+
+@pytest.mark.usefixtures("agent")
+def test_ssh_add_phrase_fausse_refusee_par_ssh_add(tmp_path: Path) -> None:
+    # Délai : une aide qui bouclerait ferait échouer le test au lieu de le bloquer
+    cle, empreinte, client = _cle_et_client(tmp_path, "phrase-jetable", timeout=30)
+    client.add(
+        NewEntry(
+            folder=(),
+            label="deploy",
+            username="fred",
+            attributes={SSH_KEY_ATTRIBUTE: SSH_KEY_KIND},
+            secret="phrase-fausse",
+            attachments=ssh_key_attachments(cle),
+        )
+    )
+
+    assert client.ssh_add(EntryQuery(word="deploy")) == 1
+
+    # Agent vide : `ssh-add -l` rend 1, sans l'empreinte
+    liste = subprocess.run(
+        ["ssh-add", "-l"],  # noqa: S607 - résolu par PATH
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert empreinte not in liste.stdout

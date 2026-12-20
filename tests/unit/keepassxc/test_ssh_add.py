@@ -130,11 +130,16 @@ class LecteurTube(EspionSpawn):
     def __init__(self) -> None:
         super().__init__()
         self.lu = b""
+        self.fin = b"non lu"
 
     def __call__(
         self, argv: list[str], **kwargs: Any
     ) -> subprocess.CompletedProcess[Any]:
-        self.lu = os.read(kwargs["pass_fds"][0], 4096)
+        fd = kwargs["pass_fds"][0]
+        self.lu = os.read(fd, 4096)
+        # Non bloquant : écriture encore ouverte → BlockingIOError, pas d'attente
+        os.set_blocking(fd, False)
+        self.fin = os.read(fd, 1)
         return super().__call__(argv, **kwargs)
 
 
@@ -161,6 +166,7 @@ def test_ssh_add_mode_piece_jointe_phrase_dans_le_tube(
     assert options["env"]["SSH_ASKPASS"] == str(aide)
     assert options["env"]["SSH_ASKPASS_REQUIRE"] == "force"
     assert spawn.lu == _PHRASE.encode()
+    assert spawn.fin == b""  # fin de fichier : écriture fermée avant le lancement
 
 
 def test_ssh_add_mode_piece_jointe_env_sans_phrase(
