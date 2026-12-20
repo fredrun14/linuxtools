@@ -27,7 +27,7 @@ from linuxtools.keepassxc.exceptions import (
     EntryNotFoundError,
     KeePassXCError,
 )
-from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.keepassxc.models import EntryQuery, NewEntry, _check_names
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -444,6 +444,42 @@ class KeePassXC:
         self._logger.log_info(
             f"Entrée inscrite : {'/'.join([*entry.folder, entry.label])}"
         )
+
+    def mkdir(self, folder: tuple[str, ...]) -> bool:
+        """Crée un dossier (et ses niveaux intermédiaires) dans la base dédiée.
+
+        Args:
+            folder: noms des niveaux, depuis la racine.
+
+        Returns:
+            True si au moins un niveau a été créé ; False si tout existait.
+
+        Raises:
+            TypeError: `folder` est une chaîne.
+            ValueError: `folder` vide ou nom refusé.
+            KeePassXCError: base non conforme, niveau ambigu, dossier dans la
+                corbeille.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        # Vu comme `object` : un appelant non typé peut passer une chaîne
+        received: object = folder
+        if isinstance(received, str):
+            msg = "folder : tuple de noms attendu, pas une chaîne"
+            raise TypeError(msg)
+        if not folder:
+            msg = "dossier : chemin vide refusé"
+            raise ValueError(msg)
+        _check_names("dossier", folder)
+        database, original, path = self._open()
+        group, missing = self._resolve_folder(database, folder)
+        if not missing:
+            self._logger.log_info(f"Dossier déjà présent : {'/'.join(folder)}")
+            return False
+        for name in missing:
+            group = group.add_group(name)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Dossier créé : {'/'.join(folder)}")
+        return True
 
     def update_secret(self, query: EntryQuery, secret: str) -> None:
         """Remplace le mot de passe de l'entrée désignée (une version d'historique).
