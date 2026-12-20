@@ -1,5 +1,6 @@
 """Création de la base dédiée : marqueur, 0600, refus d'écraser (T11bis, avenant 7)."""
 
+import base64
 import dataclasses
 import errno
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from linuxtools.keepass import Database
-from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
+from linuxtools.keepassxc.client import _ALPHABET, SCRIPTS_DB_MARKER, KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.exceptions import KeePassXCError
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
@@ -271,3 +272,178 @@ def test_create_journal_sans_mot_de_passe(tmp_path: Path) -> None:
     assert any("neuve.kdbx" in m for m in journal.messages)
     assert _SENTINELLE not in " ".join(journal.messages)
     assert Database.from_bytes(config.database.read_bytes(), password=_SENTINELLE)
+
+
+def _config_generation(dossier: Path) -> KeePassXCConfig:
+    """Fichier-clé et mot de passe à générer : absents du disque."""
+    return KeePassXCConfig(
+        database=dossier / "neuve.kdbx",
+        key_file=dossier / "cle.key",
+        password_file=dossier / "mdp.txt",
+    )
+
+
+def test_create_echec_retire_les_fichiers_generes(tmp_path: Path) -> None:
+    config = _config_generation(tmp_path)
+    config.database.write_bytes(b"intact")
+
+    with pytest.raises(KeePassXCError, match=r"neuve\.kdbx"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == {"neuve.kdbx"}
+    assert config.database.read_bytes() == b"intact"
+
+
+def test_create_echec_garde_le_fichier_preexistant(tmp_path: Path) -> None:
+    config = _config_generation(tmp_path)
+    _prive(tmp_path / "mdp.txt", b"preexistant\n")
+    config.database.write_bytes(b"intact")
+
+    with pytest.raises(KeePassXCError, match=r"mdp\.txt"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == {"neuve.kdbx", "mdp.txt"}
+    assert (tmp_path / "mdp.txt").read_bytes() == b"preexistant\n"
+
+
+def test_create_echec_sur_interruption_retire_les_fichiers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config_generation(tmp_path)
+
+    def interrompu(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Database, "create", interrompu)
+
+    with pytest.raises(KeyboardInterrupt):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path) == set()
+
+
+def test_create_genere_cle_32_octets_0600_base_ouvrable(tmp_path: Path) -> None:
+    config = dataclasses.replace(
+        _config(tmp_path, mot_de_passe=False), key_file=tmp_path / "gen.key"
+    )
+
+    KeePassXC.create(config, generate_key_file=True)
+
+    assert len((tmp_path / "gen.key").read_bytes()) == 32
+    assert stat.S_IMODE((tmp_path / "gen.key").stat().st_mode) == 0o600
+    KeePassXC(config)._open()
+
+
+def test_create_deux_generations_donnent_deux_cles(tmp_path: Path) -> None:
+    cles = []
+    for nom in ("a", "b"):
+        (tmp_path / nom).mkdir()
+        config = _config_generation(tmp_path / nom)
+        KeePassXC.create(config, generate_key_file=True, password="pw")
+        assert config.key_file is not None
+        cles.append(config.key_file.read_bytes())
+
+    assert cles[0] != cles[1]
+
+
+def test_create_genere_mot_de_passe_une_ligne_0600(tmp_path: Path) -> None:
+    config = _config_generation(tmp_path)
+
+    KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    contenu = (tmp_path / "mdp.txt").read_text(encoding="utf-8")
+    assert len(contenu) == 33
+    assert contenu.endswith("\n")
+    assert set(contenu[:-1]) <= set(_ALPHABET)
+    assert stat.S_IMODE((tmp_path / "mdp.txt").stat().st_mode) == 0o600
+    KeePassXC(config)._open()
+
+
+def _cle_lien_casse(dossier: Path) -> None:
+    (dossier / "cle.key").symlink_to(dossier / "cible-absente")
+
+
+def _cle_lien_vers_fichier(dossier: Path) -> None:
+    (dossier / "cible").write_bytes(b"intact")
+    (dossier / "cle.key").symlink_to(dossier / "cible")
+
+
+def _cle_fichier(dossier: Path) -> None:
+    (dossier / "cle.key").write_bytes(b"intact")
+
+
+@pytest.mark.parametrize(
+    "preparer", [_cle_fichier, _cle_lien_casse, _cle_lien_vers_fichier]
+)
+def test_create_generation_refuse_cle_existante(
+    tmp_path: Path, preparer: Callable[[Path], None]
+) -> None:
+    config = _config_generation(tmp_path)
+    preparer(tmp_path)
+    avant = fichiers(tmp_path)
+
+    with pytest.raises(KeePassXCError, match=r"cle\.key"):
+        KeePassXC.create(config, generate_key_file=True, password="pw")
+
+    assert fichiers(tmp_path) == avant
+    assert not config.database.exists()
+    for nom in ("cle.key", "cible"):
+        if (tmp_path / nom).exists():
+            assert (tmp_path / nom).read_bytes() == b"intact"
+
+
+def test_create_generation_cle_refuse_parent_absent(tmp_path: Path) -> None:
+    config = dataclasses.replace(
+        _config_generation(tmp_path), key_file=tmp_path / "absent" / "cle.key"
+    )
+
+    with pytest.raises(KeePassXCError, match="absent"):
+        KeePassXC.create(config, generate_key_file=True, password="pw")
+
+    assert fichiers(tmp_path) == set()
+
+
+def test_create_generation_exige_key_file_configure(tmp_path: Path) -> None:
+    config = dataclasses.replace(_config_generation(tmp_path), key_file=None)
+
+    with pytest.raises(KeePassXCError, match="key_file non configuré"):
+        KeePassXC.create(config, generate_key_file=True, password="pw")
+
+    assert fichiers(tmp_path) == set()
+
+
+@pytest.mark.parametrize("sans_fichier", [True, False])
+def test_create_generation_mot_de_passe_refuse_sans_password_file_ou_avec_password(
+    tmp_path: Path, *, sans_fichier: bool
+) -> None:
+    config = _config_generation(tmp_path)
+    if sans_fichier:
+        config = dataclasses.replace(config, password_file=None)
+
+    with pytest.raises(KeePassXCError, match="génération impossible"):
+        KeePassXC.create(
+            config,
+            generate_password=True,
+            password=None if sans_fichier else "pw",
+        )
+
+    assert fichiers(tmp_path) == set()
+
+
+def test_create_generation_ne_fuit_pas(tmp_path: Path) -> None:
+    config = _config_generation(tmp_path)
+    journal = JournalEspion()
+    KeePassXC.create(config, journal, generate_key_file=True, generate_password=True)
+    assert config.key_file is not None
+    assert config.password_file is not None
+    cle = config.key_file.read_bytes()
+    mdp = config.password_file.read_text(encoding="utf-8").strip()
+    # Un second appel échoue (base présente) : son message est aussi inspecté
+    with pytest.raises(KeePassXCError) as info:
+        KeePassXC.create(config, journal)
+    sortie = " ".join(
+        [*journal.messages, repr(config), str(info.value), repr(info.value)]
+    )
+
+    for secret in (cle.hex(), base64.b64encode(cle).decode(), mdp):
+        assert secret not in sortie

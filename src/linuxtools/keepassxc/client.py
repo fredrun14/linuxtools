@@ -272,31 +272,67 @@ class KeePassXC:
         logger: Logger | None = None,
         *,
         password: str | None = None,
+        generate_key_file: bool = False,
+        generate_password: bool = False,
     ) -> None:
-        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenant 7).
+        """Crée la base dédiée vide, avec son marqueur, en `0600` (avenants 7 et 11).
 
-        Les identifiants sont ceux de la configuration, lus comme à l'ouverture ;
-        aucun secret n'est généré. Le dossier parent n'est jamais créé et un
-        chemin existant (fichier, lien, lien cassé) n'est jamais écrasé.
+        Sans option, aucun secret n'est généré (avenant 7). Avec
+        `generate_key_file` (resp. `generate_password`), le fichier
+        `config.key_file` (resp. `config.password_file`) est d'abord **créé** :
+        32 octets aléatoires (resp. un mot de passe de 32 caractères et un saut
+        de ligne), en `0600`, sans jamais écraser. Si la création de la base
+        échoue ensuite, les fichiers générés par cet appel sont retirés ; un
+        fichier préexistant ne l'est jamais. Le dossier parent n'est jamais créé.
 
         Args:
             config: réglages ; `config.database` est le chemin à créer.
-            logger: journal (le chemin seul, jamais un mot de passe).
+            logger: journal (les chemins seuls, jamais un secret).
             password: mot de passe de la base ; à défaut, `config.password_file`.
+            generate_key_file: générer `config.key_file`.
+            generate_password: générer `config.password_file`.
 
         Raises:
-            KeePassXCError: chemin existant, dossier parent absent ou sans liens
-                physiques (vfat, FUSE…), identifiants absents ou non conformes.
+            KeePassXCError: chemin existant (base, fichier-clé ou mot de passe),
+                dossier parent absent, liens physiques non pris en charge,
+                identifiants absents ou non conformes, génération demandée sans
+                `key_file` (resp. `password_file`) configuré, ou avec `password=`.
         """
-        path = config.database
-        secret, keyfile = _credentials(config, password)
+        key_file, password_file = config.key_file, config.password_file
+        if generate_key_file and key_file is None:
+            msg = "key_file non configuré : génération impossible"
+            raise KeePassXCError(msg)
+        if generate_password and (password_file is None or password is not None):
+            msg = (
+                "password_file non configuré ou mot de passe fourni : "
+                "génération impossible"
+            )
+            raise KeePassXCError(msg)
         logger = logger or ConsoleLogger()
-        database = Database.create(
-            password=secret, keyfile=keyfile, name="Scripts", logger=logger
-        )
-        database.description = SCRIPTS_DB_MARKER
-        _create_exclusive(path, database.to_bytes())
-        logger.log_info(f"Base créée : {path}")
+        created: list[Path] = []
+        try:
+            # Un fichier n'entre dans `created` qu'une fois écrit : un préexistant
+            # (refusé par l'écriture exclusive) n'est jamais retiré.
+            if generate_key_file and key_file is not None:
+                _create_exclusive(key_file, secrets.token_bytes(_KEY_FILE_BYTES))
+                created.append(key_file)
+                logger.log_info(f"Fichier-clé créé : {key_file}")
+            if generate_password and password_file is not None:
+                mot_de_passe = _generate_password(_PASSWORD_LENGTH)
+                _create_exclusive(password_file, f"{mot_de_passe}\n".encode())
+                created.append(password_file)
+                logger.log_info(f"Mot de passe créé : {password_file}")
+            secret, keyfile = _credentials(config, password)
+            database = Database.create(
+                password=secret, keyfile=keyfile, name="Scripts", logger=logger
+            )
+            database.description = SCRIPTS_DB_MARKER
+            _create_exclusive(config.database, database.to_bytes())
+        except BaseException:
+            for fichier in created:
+                fichier.unlink(missing_ok=True)
+            raise
+        logger.log_info(f"Base créée : {config.database}")
 
     def _open(self) -> tuple[Database, bytes, Path]:
         """Ouvre la base et vérifie le marqueur avant toute recherche ou écriture.
