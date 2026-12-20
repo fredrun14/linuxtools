@@ -3,6 +3,8 @@
 Équivalent : ``python -m linuxtools.keepassxc``.
 
 Aucune sous-commande n'écrit un secret sur stdout ; le journal va sur stderr.
+``askpass`` (entry point ``linuxtools-keepassxc-askpass``) est l'aide de
+``ssh-add`` : elle seule écrit une phrase secrète sur stdout, lu par ``ssh-add``.
 
 Codes de retour : 0 succès ; 1 erreur (``ApplicationError``, ``OSError``) ;
 2 usage (argparse, ``ValueError``) ; code de la commande lancée pour ``pipe`` et
@@ -13,13 +15,21 @@ SIGTERM (presse-papiers effacé ; le premier signal reçu fixe le code).
 import argparse
 import contextlib
 import getpass
+import os
 import signal
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from types import FrameType
 
 from linuxtools.errors.exceptions import ApplicationError
-from linuxtools.keepassxc.client import KeePassXC
+from linuxtools.keepassxc.client import (
+    ASKPASS_MAX_BYTES,
+    SSH_KEY_ATTRIBUTE,
+    SSH_KEY_KIND,
+    KeePassXC,
+    ssh_key_attachments,
+)
 from linuxtools.keepassxc.config import KeePassXCConfig, load_config
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
 from linuxtools.logging.base import Logger
@@ -125,6 +135,12 @@ def _base_password(config: KeePassXCConfig, *, confirm: bool = False) -> str | N
 
 def _add(args: argparse.Namespace, client: KeePassXC) -> int:
     *folder, label = args.entry.split("/")
+    attributes = dict(args.attr)
+    attachments: dict[str, bytes] = {}
+    if args.attach_key is not None:
+        # Clé lue et contrôlée avant toute saisie ; le secret est sa phrase
+        attachments = ssh_key_attachments(args.attach_key)
+        attributes[SSH_KEY_ATTRIBUTE] = SSH_KEY_KIND
     secret = None if args.generate else _read_secret()
     # Défaut de longueur porté par NewEntry : transmise seulement si donnée
     options = {} if args.length is None else {"length": args.length}
@@ -133,8 +149,9 @@ def _add(args: argparse.Namespace, client: KeePassXC) -> int:
             folder=tuple(folder),
             label=label,
             username=args.user,
-            attributes=dict(args.attr),
+            attributes=attributes,
             secret=secret,
+            attachments=attachments,
             **options,
         )
     )
@@ -199,6 +216,12 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--attr", type=_attribute, action="append", default=[])
     add.add_argument("--generate", action="store_true", help="générer le secret")
     add.add_argument("--length", type=int, help="longueur générée (avec --generate)")
+    add.add_argument(
+        "--attach-key",
+        type=Path,
+        metavar="CHEMIN",
+        help="joindre cette clé SSH privée (secret = sa phrase, ou --generate)",
+    )
     verbs.add_parser("update", help="remplacer le secret (stdin)").add_argument(
         "query", nargs="+", metavar="REQUÊTE"
     )
@@ -240,6 +263,24 @@ def _init(logger: Logger) -> int:
     config = load_config(database_must_exist=False)
     KeePassXC.create(config, logger, password=_base_password(config, confirm=True))
     sys.stdout.write(f"{config.database}\n")
+    return 0
+
+
+def askpass() -> int:
+    """Aide ``linuxtools-keepassxc-askpass`` : rend à ``ssh-add`` sa phrase secrète.
+
+    Lancée par ``ssh-add`` (``SSH_ASKPASS``), elle copie au plus 1023 octets du
+    tube hérité ``$LINUXTOOLS_ASKPASS_FD`` sur stdout, lu par ``ssh-add``.
+
+    Returns:
+        0 ; 1 si la variable est absente, invalide, ou le tube illisible.
+    """
+    try:
+        phrase = os.read(int(os.environ["LINUXTOOLS_ASKPASS_FD"]), ASKPASS_MAX_BYTES)
+    except (KeyError, ValueError, OSError):
+        sys.stderr.write("askpass : LINUXTOOLS_ASKPASS_FD absent ou invalide\n")
+        return 1
+    sys.stdout.buffer.write(phrase)
     return 0
 
 

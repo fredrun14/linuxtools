@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from linuxtools.keepassxc.cli import _Interruption, _Terminated, main
+from linuxtools.keepassxc.cli import _Interruption, _Terminated, askpass, main
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery
@@ -896,3 +896,58 @@ def test_cli_ssh_add_refus_message_constant(
     assert spawn.appels == []
     assert "ssh-add refusé" in sortie.err
     assert "sentinelle" not in sortie.out + sortie.err
+
+
+def _askpass(
+    contenu: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+) -> bytes:
+    """Lance `askpass` sur un tube hérité contenant `contenu` ; rend son stdout."""
+    lecture, ecriture = os.pipe()
+    with os.fdopen(ecriture, "wb") as tube:
+        tube.write(contenu)
+    monkeypatch.setenv("LINUXTOOLS_ASKPASS_FD", str(lecture))
+    try:
+        assert askpass() == 0
+    finally:
+        os.close(lecture)
+    return capsysbinary.readouterr().out
+
+
+def test_askpass_copie_le_fd_sur_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    assert _askpass(b"phrase \xc3\xa9", monkeypatch, capsysbinary) == b"phrase \xc3\xa9"
+
+
+def test_askpass_tronque_a_1023(
+    monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    assert _askpass(b"a" * 2000, monkeypatch, capsysbinary) == b"a" * 1023
+
+
+def _fd_ferme() -> str:
+    lecture, ecriture = os.pipe()
+    os.close(lecture)
+    os.close(ecriture)
+    return str(lecture)
+
+
+@pytest.mark.parametrize("valeur", [None, "abc", "fermé"])
+def test_askpass_fd_absent_ou_invalide_code_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    valeur: str | None,
+) -> None:
+    monkeypatch.delenv("LINUXTOOLS_ASKPASS_FD", raising=False)
+    if valeur is not None:
+        # Descripteur fermé juste avant l'appel : numéro non réattribué entre-temps
+        fd = _fd_ferme() if valeur == "fermé" else valeur
+        monkeypatch.setenv("LINUXTOOLS_ASKPASS_FD", fd)
+
+    assert askpass() == 1
+
+    sortie = capsysbinary.readouterr()
+    assert sortie.out == b""
+    assert b"LINUXTOOLS_ASKPASS_FD" in sortie.err

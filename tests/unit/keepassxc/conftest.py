@@ -2,7 +2,8 @@
 
 import io
 import subprocess
-from collections.abc import Callable
+import sysconfig
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -131,13 +132,26 @@ def ajouter_cle_ssh(
     config: KeePassXCConfig,
     secret: str = CLE_OPENSSH,
     attributs: dict[str, str] = MARQUEUR_SSH,
+    pieces: Mapping[str, bytes] | None = None,
 ) -> None:
-    """Ajoute à la base l'entrée « deploy » portant `secret` et `attributs`."""
+    """Ajoute à la base l'entrée « deploy » portant `secret`, `attributs`, `pieces`."""
 
     def ajouter(base: Database) -> None:
-        base.root.add_entry("deploy", password=secret, custom=attributs)
+        base.root.add_entry(
+            "deploy", password=secret, custom=attributs, attachments=pieces or {}
+        )
 
     modifier_base(config, ajouter)
+
+
+def faux_askpass(dossier: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Pose une aide askpass exécutable dans `dossier/bin`, vu comme `scripts`."""
+    scripts = dossier / "bin"
+    scripts.mkdir()
+    aide = scripts / "linuxtools-keepassxc-askpass"
+    aide.touch(mode=0o700)
+    monkeypatch.setattr(sysconfig, "get_path", lambda _nom: str(scripts))
+    return aide
 
 
 def fichiers(dossier: Path) -> set[str]:

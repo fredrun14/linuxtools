@@ -37,6 +37,7 @@ class NewEntry:
         attributes: Attributs personnalisés (dont le tag).
         secret: Secret fourni ; ``None`` pour en générer un.
         length: Longueur du secret généré, dans [16, 256].
+        attachments: Pièces jointes (nom → octets), hors ``repr``.
     """
 
     folder: tuple[str, ...]
@@ -45,6 +46,7 @@ class NewEntry:
     attributes: Mapping[str, str] = field(default_factory=dict)
     secret: str | None = field(default=None, repr=False)
     length: int = 32
+    attachments: Mapping[str, bytes] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         """Valide les champs.

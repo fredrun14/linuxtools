@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [6.3.0] - 2026-12-20
+
 ### Ajouté
 
 - feat(keepassxc): clé privée SSH (OpenSSH ou PEM, multiligne) dans le mot de passe
@@ -13,6 +15,9 @@
   127 s'il est introuvable (T2).
 - feat(keepassxc): sous-commande `linuxtools-keepassxc ssh-add [--lifetime N]
   REQUÊTE…`, code de sortie de `ssh-add` (T3).
+- test(keepassxc): clé `ssh-keygen` restituée à un `ssh-agent` jetable puis listée
+  par `ssh-add -l` (A-25) ; `openssh-client` installé au job d'intégration de la
+  CI (T4).
 - feat(keepass): pièces jointes KDBX 4 — `Entry.attachments` (nom → octets), clé
   `attachments` de `add_entry` (aucune version) et `update` (une version, l'historique
   garde l'ancien contenu), `Entry.delete_attachment(name)` (`KeyError` si absente) ;
@@ -25,6 +30,24 @@
   écrites par `keepass` et exportées par `attachment-export`, importées par
   `attachment-import` et relues par `keepass`, réécriture sans perte (T7) ; contenu
   remplacé exporté, pièce supprimée absente pour `keepassxc-cli` (F02).
+- feat(keepassxc): clé SSH en pièce jointe, au format de l'agent SSH de KeePassXC —
+  `ssh_key_attachments(path)` rend `{nom du fichier: clé, "KeeAgent.settings": XML}`
+  (fichier 0600 sans lien, en-tête de clé privée exigé, fichier nommé
+  `KeeAgent.settings` refusé) ; `NewEntry.attachments` (hors `repr`) ;
+  `linuxtools-keepassxc add … --attach-key CHEMIN` contrôle la clé avant de lire
+  stdin et pose le marqueur `linuxtools:kind=ssh-key`, le secret lu sur stdin étant
+  la phrase de la clé (T8, F06, F08).
+- feat(keepassxc): `ssh_add` en mode pièce jointe — la clé est l'unique pièce jointe
+  hors `KeeAgent.settings` (plus d'une : refus sans rien lancer, message constant qui
+  le dit), le mot de passe sa phrase, fournie par `SSH_ASKPASS_REQUIRE=force` et la
+  nouvelle commande `linuxtools-keepassxc-askpass`, qui la lit dans un tube hérité
+  (`pass_fds`) fermé en écriture avant le lancement : l'environnement ne porte que le
+  chemin de l'aide et le numéro du descripteur ; phrase de plus de 1023 octets
+  (`ASKPASS_MAX_BYTES`, limite de lecture d'OpenSSH) ou aide absente → refus sans
+  rien lancer ; l'aide sans descripteur valide écrit une ligne sur stderr et rend 1
+  (T9, F01, F02, F03, F04, F05, F07).
+- docs: README, § keepassxc — stocker une clé SSH (mode champ, mode pièce jointe),
+  `ssh-add`, aide askpass et limites ; trois commandes installées (T3, T10).
 
 ### Modifié
 

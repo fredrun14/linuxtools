@@ -63,3 +63,12 @@ def test_exceptions_ambigu_porte_les_chemins() -> None:
     assert isinstance(erreur, ApplicationError)
     for sous_classe in (EntryNotFoundError, EntryExistsError, DatabaseChangedError):
         assert issubclass(sous_classe, KeePassXCError)
+
+
+def test_newentry_repr_sans_pieces_jointes() -> None:
+    entree = NewEntry(
+        folder=(), label="l", username="u", attachments={"id": _SENTINELLE.encode()}
+    )
+
+    assert entree.attachments == {"id": _SENTINELLE.encode()}
+    assert _SENTINELLE not in repr(entree)

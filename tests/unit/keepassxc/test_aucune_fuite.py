@@ -36,6 +36,7 @@ from .conftest import (
     ajouter_cle_ssh,
     creer_base,
     ecrire_toml,
+    faux_askpass,
 )
 
 SECRET_NOUVEAU = "nouveau-secret-sentinelle"
@@ -210,6 +211,14 @@ def _ssh_add_ok(env: Env) -> None:
     env.client().ssh_add(_DEPLOY, lifetime=60)
 
 
+def _ssh_add_piece_jointe(env: Env) -> None:
+    # Clé jointe et phrase (mot de passe) : env = chemin de l'aide et n° de fd
+    faux_askpass(env.dossier, env.monkeypatch)
+    pieces = {"id_ed25519": CLE_OPENSSH.encode()}
+    ajouter_cle_ssh(env.config, SECRET_NOUVEAU, pieces=pieces)
+    env.client().ssh_add(_DEPLOY)
+
+
 def _ssh_add_refus(env: Env) -> None:
     ajouter_cle_ssh(env.config, attributs={})
     env.client().ssh_add(_DEPLOY)
@@ -267,6 +276,13 @@ def _cli_update_cle(env: Env) -> None:
     _cli(env, ["update", "deploy"], CLE_PEM.encode() + b"\n")
 
 
+def _cli_add_attach_key(env: Env) -> None:
+    # Clé jointe (ancienne clé) et sa phrase lue sur stdin
+    cle = _prive(env.dossier / "id_ed25519", CLE_OPENSSH.encode() + b"\n")
+    argv = ["add", "Scripts/cle", "--user", "fred", "--attach-key", str(cle)]
+    _cli(env, argv, SECRET_NOUVEAU.encode())
+
+
 def _cli_init(env: Env) -> None:
     config = _create_config(env)
     ecrire_toml(env.dossier, env.monkeypatch, config)
@@ -300,6 +316,7 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "pipe_secret_permission_refusee": (_pipe_permission_refusee, True),
     "pipe_secret_ambigu": (_pipe_ambigu, True),
     "ssh_add": (_ssh_add_ok, False),
+    "ssh_add_piece_jointe": (_ssh_add_piece_jointe, False),
     "ssh_add_refus": (_ssh_add_refus, True),
     "cli_add": (_cli_add, False),
     "cli_update": (_cli_update, False),
@@ -311,6 +328,7 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "cli_ssh_add": (_cli_ssh_add, False),
     "cli_ssh_add_refus": (_cli_ssh_add_refus, False),
     "cli_update_cle": (_cli_update_cle, False),
+    "cli_add_attach_key": (_cli_add_attach_key, False),
     "cli_init": (_cli_init, False),
 }
 
@@ -327,6 +345,7 @@ CODES: dict[str, tuple[int, ...]] = {
     "cli_ssh_add": (0,),
     "cli_ssh_add_refus": (1,),
     "cli_update_cle": (0,),
+    "cli_add_attach_key": (0,),
     "cli_init": (0, 1),
 }
 
