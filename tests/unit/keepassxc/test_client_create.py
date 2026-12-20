@@ -383,11 +383,17 @@ def test_create_echec_du_menage_ne_masque_rien_et_continue(
 
     monkeypatch.setattr(Database, "create", echoue)
     monkeypatch.setattr(Path, "unlink", unlink_piege)
+    journal = JournalEspion()
 
     with pytest.raises(RuntimeError, match="origine"):
-        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+        KeePassXC.create(
+            config, journal, generate_key_file=True, generate_password=True
+        )
 
     assert fichiers(tmp_path) == {"cle.key"}
+    # Le retrait raté est journalisé (chemin seul) ; le suivant est journalisé aussi
+    assert f"Retrait impossible : {tmp_path / 'cle.key'}" in journal.messages
+    assert f"Fichier retiré après échec : {tmp_path / 'mdp.txt'}" in journal.messages
 
 
 def test_create_echec_liens_physiques_apres_generation_retire_tout(

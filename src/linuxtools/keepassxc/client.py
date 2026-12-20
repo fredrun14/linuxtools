@@ -336,8 +336,11 @@ class KeePassXC:
             # fichiers générés ; une erreur de retrait ne masque pas l'origine.
             if config.database not in created:
                 for fichier in created:
-                    with contextlib.suppress(OSError):
+                    try:
                         fichier.unlink(missing_ok=True)
+                    except OSError:
+                        logger.log_error(f"Retrait impossible : {fichier}")
+                    else:
                         logger.log_warning(f"Fichier retiré après échec : {fichier}")
             raise
         logger.log_info(f"Base créée : {config.database}")
