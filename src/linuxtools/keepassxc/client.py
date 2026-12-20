@@ -394,7 +394,7 @@ class KeePassXC:
         """
         bin_ = database.recycle_bin
         if bin_ is not None and list(folder[: len(bin_.path)]) == bin_.path:
-            msg = "dossier dans la corbeille : inscription refusée"
+            msg = "dossier dans la corbeille : refusé"
             raise KeePassXCError(msg)
         group = database.root
         for index, name in enumerate(folder):
@@ -461,7 +461,9 @@ class KeePassXC:
                 corbeille.
             DatabaseChangedError: le fichier a changé pendant l'opération.
         """
-        # Vu comme `object` : un appelant non typé peut passer une chaîne
+        # Vu comme `object` : pour mypy (`warn_unreachable`), un `tuple[str, ...]`
+        # ne peut pas être une `str`, donc l'`isinstance` direct serait inatteignable
+        # alors qu'un appelant non typé peut passer une chaîne.
         received: object = folder
         if isinstance(received, str):
             msg = "folder : tuple de noms attendu, pas une chaîne"

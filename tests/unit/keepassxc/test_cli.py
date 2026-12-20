@@ -175,8 +175,15 @@ def test_cli_add_generate_longueur_nulle_est_un_usage_invalide(
 
 
 @pytest.mark.parametrize("dossier", ["", "A//B", "A/", "/A", 'a"b'])
-def test_cli_mkdir_code_2_pour_noms_invalides(client: KeePassXC, dossier: str) -> None:
+def test_cli_mkdir_code_2_pour_noms_invalides(
+    client: KeePassXC, capsys: pytest.CaptureFixture[str], dossier: str
+) -> None:
     assert main(["mkdir", dossier], client) == 2
+
+    # Message de `_check_names`, pas celui d'argparse (verbe inconnu)
+    erreur = capsys.readouterr().err
+    assert "dossier" in erreur
+    assert "invalid choice" not in erreur
 
 
 def test_cli_mkdir_code_0_cree_ou_present_stdout_vide(

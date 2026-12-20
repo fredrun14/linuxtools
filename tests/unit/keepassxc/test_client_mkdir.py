@@ -90,12 +90,6 @@ def _deux_dossiers_homonymes(base: Database) -> None:
     base.root.add_group("Dup")
 
 
-def _sous_groupe_de_corbeille(base: Database) -> None:
-    corbeille = base.recycle_bin
-    assert corbeille is not None
-    corbeille.add_group("Sous")
-
-
 @pytest.mark.parametrize(
     "dossier", [("Dup",), ("Dup", "X"), ("Corbeille",), ("Corbeille", "Neuf")]
 )
@@ -103,7 +97,6 @@ def test_mkdir_refus_laisse_octets_inchanges(
     config: KeePassXCConfig, tmp_path: Path, dossier: tuple[str, ...]
 ) -> None:
     modifier_base(config, _deux_dossiers_homonymes)
-    modifier_base(config, _sous_groupe_de_corbeille)
     avant, noms = config.database.read_bytes(), fichiers(tmp_path)
 
     with pytest.raises(KeePassXCError):
@@ -159,13 +152,19 @@ def test_mkdir_une_seule_ecriture(
     assert ecritures == [config.database]
 
 
-def test_mkdir_journal_une_ligne_chemin_seul(config: KeePassXCConfig) -> None:
+def test_mkdir_journal_un_message_par_appel_chemin_seul(
+    config: KeePassXCConfig,
+) -> None:
     journal = JournalEspion()
     client = KeePassXC(config, journal)
 
     client.mkdir(("A", "B"))
     client.mkdir(("A", "B"))
 
-    # Le module `keepass` journalise aussi ses ouvertures : seuls nos messages
-    messages = [m for m in journal.messages if m.startswith("Dossier")]
-    assert messages == ["Dossier créé : A/B", "Dossier déjà présent : A/B"]
+    # Le module `keepass` journalise ses ouvertures : tout le reste en est issu
+    messages = journal.messages
+    assert [m for m in messages if m.startswith("Dossier")] == [
+        "Dossier créé : A/B",
+        "Dossier déjà présent : A/B",
+    ]
+    assert all(m.startswith(("Dossier", "Base ouverte : ")) for m in messages)

@@ -144,6 +144,20 @@ def test_add_sous_corbeille_dossier_absent_dit_corbeille(
         KeePassXC(config).add(_nouvelle(folder=("Corbeille", "Neuf")))
 
 
+def test_add_sous_corbeille_dossier_ambigu_dit_corbeille(
+    config: KeePassXCConfig,
+) -> None:
+    def doubler(base: Database) -> None:
+        assert base.recycle_bin is not None
+        base.recycle_bin.add_group("Dup")
+        base.recycle_bin.add_group("Dup")
+
+    modifier_base(config, doubler)
+
+    with pytest.raises(KeePassXCError, match="corbeille"):
+        KeePassXC(config).add(_nouvelle(folder=("Corbeille", "Dup")))
+
+
 def test_resolve_folder_rend_le_plus_profond_et_le_reste(
     config: KeePassXCConfig,
 ) -> None:
