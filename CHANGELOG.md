@@ -12,9 +12,14 @@
 
 ### Modifié
 
-- feat(keepassxc): `load_config(absent_ok=…)` : `key_file` et `password_file` que
-  `init` va générer n'ont pas à exister (défaut inchangé) ; `add --generate` et `create`
-  partagent `_generate_password` et `_create_exclusive` (T1, T2).
+- fix(keepassxc): `load_config(absent_ok=…)` : `key_file` et `password_file` que
+  `init` va générer n'ont pas à exister (défaut inchangé) (T2).
+
+### Corrigé
+
+- fix(keepassxc): `create` ne laisse ni fichier orphelin ni base indéchiffrable après
+  une erreur d'E/S survenue après le lien : base liée, rien n'est retiré ; sinon seuls
+  les fichiers générés par l'appel le sont, sans masquer l'erreur d'origine (T6).
 
 ## [6.4.0] - 2026-12-20
 

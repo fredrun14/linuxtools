@@ -1,6 +1,5 @@
 """CLI `python -m linuxtools.keepassxc` : sous-commandes, codes, flux (T11)."""
 
-import base64
 import contextlib
 import dataclasses
 import getpass
@@ -34,6 +33,7 @@ from .conftest import (
     creer_base,
     ecrire_toml,
     fichiers,
+    ouvrir_par_api_publique,
 )
 
 
@@ -1050,14 +1050,19 @@ def test_cli_init_les_deux_options(
 
     assert main(["init", "--generate-key-file", "--generate-password"]) == 0
 
-    KeePassXC(config)._open()
-    # Ni la clé seule ni le mot de passe seul n'ouvrent la base
-    for seul in (
+    assert ouvrir_par_api_publique(config) == "secret-de-sonde"
+    # Ni la clé seule, ni le mot de passe seul, ni une autre clé n'ouvrent la base
+    assert config.key_file is not None
+    autre = config.key_file.with_name("autre.key")
+    autre.write_bytes(b"x" * 32)
+    autre.chmod(0o600)
+    for faux in (
         dataclasses.replace(config, password_file=None),
         dataclasses.replace(config, key_file=None),
+        dataclasses.replace(config, key_file=autre),
     ):
         with pytest.raises(ApplicationError):
-            KeePassXC(seul)._open()
+            KeePassXC(faux).get_secret(EntryQuery(word="sonde"))
 
 
 def test_cli_init_generate_key_file_sans_key_file_configure(
@@ -1099,6 +1104,8 @@ def test_cli_init_sans_option_cle_absente_refusee(
     assert main(["init"]) == 1
 
     assert not config.database.exists()
+    assert config.key_file is not None
+    assert not config.key_file.exists()
 
 
 def test_cli_init_rappel_de_sauvegarde_sur_stderr(
@@ -1134,20 +1141,18 @@ def test_cli_init_generation_ne_fuit_pas(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    secrets_generes: list[str],
 ) -> None:
     config = _toml_generation(tmp_path, monkeypatch, mot_de_passe=True)
+    config.database.write_bytes(b"intact")  # init génère puis échoue
 
-    assert main(["init", "--generate-key-file", "--generate-password"]) == 0
+    assert main(["init", "--generate-key-file", "--generate-password"]) == 1
 
     sortie = capsys.readouterr()
-    assert config.key_file is not None
-    assert config.password_file is not None
-    cle = config.key_file.read_bytes()
-    mot_de_passe = config.password_file.read_text(encoding="utf-8").strip()
+    assert len(secrets_generes) >= 4  # clé (3 formes) et mot de passe tirés
     for flux in (sortie.out, sortie.err):
-        assert cle.hex() not in flux
-        assert base64.b64encode(cle).decode() not in flux
-        assert mot_de_passe not in flux
+        for secret in secrets_generes:
+            assert secret not in flux
 
 
 def test_cli_init_aide_decrit_les_options(

@@ -1,6 +1,5 @@
 """Création de la base dédiée : marqueur, 0600, refus d'écraser (T11bis, avenant 7)."""
 
-import base64
 import dataclasses
 import errno
 import os
@@ -10,13 +9,20 @@ from pathlib import Path
 
 import pytest
 
-from linuxtools.keepass import Database
+from linuxtools.keepass import Database, KeePassError
 from linuxtools.keepassxc.client import _ALPHABET, SCRIPTS_DB_MARKER, KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.exceptions import KeePassXCError
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
 
-from .conftest import CLE, MOT_DE_PASSE, JournalEspion, _prive, fichiers
+from .conftest import (
+    CLE,
+    MOT_DE_PASSE,
+    JournalEspion,
+    _prive,
+    fichiers,
+    ouvrir_par_api_publique,
+)
 
 _SENTINELLE = "SENTINELLE-PW"
 
@@ -384,6 +390,31 @@ def test_create_echec_du_menage_ne_masque_rien_et_continue(
     assert fichiers(tmp_path) == {"cle.key"}
 
 
+def test_create_echec_liens_physiques_apres_generation_retire_tout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "cles").mkdir()
+    config = dataclasses.replace(
+        _config_generation(tmp_path),
+        key_file=tmp_path / "cles" / "cle.key",
+        password_file=tmp_path / "cles" / "mdp.txt",
+    )
+    link_reel = os.link
+
+    def link_base_refuse(src: Path, dst: Path) -> None:
+        if Path(dst).name == "neuve.kdbx":
+            raise OSError(errno.EPERM, "liens")
+        link_reel(src, dst)
+
+    monkeypatch.setattr(os, "link", link_base_refuse)
+
+    with pytest.raises(KeePassXCError, match="liens physiques non pris en charge"):
+        KeePassXC.create(config, generate_key_file=True, generate_password=True)
+
+    assert fichiers(tmp_path / "cles") == set()
+    assert fichiers(tmp_path) == {"cles"}
+
+
 def test_create_echec_journalise_le_retrait_sans_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -431,7 +462,16 @@ def test_create_genere_mot_de_passe_une_ligne_0600(tmp_path: Path) -> None:
     assert contenu.endswith("\n")
     assert set(contenu[:-1]) <= set(_ALPHABET)
     assert stat.S_IMODE((tmp_path / "mdp.txt").stat().st_mode) == 0o600
-    KeePassXC(config)._open()
+    assert ouvrir_par_api_publique(config) == "secret-de-sonde"
+    # Ni la clé seule, ni le mot de passe seul, ni une autre clé n'ouvrent la base
+    _prive(tmp_path / "autre.key", b"x" * 32)
+    for faux in (
+        dataclasses.replace(config, password_file=None),
+        dataclasses.replace(config, key_file=None),
+        dataclasses.replace(config, key_file=tmp_path / "autre.key"),
+    ):
+        with pytest.raises(KeePassError):
+            KeePassXC(faux).get_secret(EntryQuery(word="sonde"))
 
 
 def _cle_lien_casse(dossier: Path) -> None:
@@ -505,20 +545,19 @@ def test_create_generation_mot_de_passe_refuse_sans_password_file_ou_avec_passwo
     assert fichiers(tmp_path) == set()
 
 
-def test_create_generation_ne_fuit_pas(tmp_path: Path) -> None:
+def test_create_generation_ne_fuit_pas(
+    tmp_path: Path, secrets_generes: list[str]
+) -> None:
     config = _config_generation(tmp_path)
+    config.database.write_bytes(b"intact")  # l'appel génère puis échoue
     journal = JournalEspion()
-    KeePassXC.create(config, journal, generate_key_file=True, generate_password=True)
-    assert config.key_file is not None
-    assert config.password_file is not None
-    cle = config.key_file.read_bytes()
-    mdp = config.password_file.read_text(encoding="utf-8").strip()
-    # Un second appel échoue (base présente) : son message est aussi inspecté
-    with pytest.raises(KeePassXCError) as info:
-        KeePassXC.create(config, journal)
-    sortie = " ".join(
-        [*journal.messages, repr(config), str(info.value), repr(info.value)]
-    )
 
-    for secret in (cle.hex(), base64.b64encode(cle).decode(), mdp):
+    with pytest.raises(KeePassXCError) as info:
+        KeePassXC.create(
+            config, journal, generate_key_file=True, generate_password=True
+        )
+
+    assert len(secrets_generes) >= 4  # clé (3 formes) et mot de passe tirés
+    sortie = " ".join([*journal.messages, str(info.value), repr(info.value)])
+    for secret in secrets_generes:
         assert secret not in sortie
