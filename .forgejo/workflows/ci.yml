@@ -103,7 +103,7 @@ jobs:
           $SUDO env DEBIAN_FRONTEND=noninteractive \
             apt-get install -y --no-install-recommends keepassxc
           keepassxc-cli --version
-          keepassxc-cli attachment-export --help > /dev/null
+          keepassxc-cli --help | grep -q attachment-export
 
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov
