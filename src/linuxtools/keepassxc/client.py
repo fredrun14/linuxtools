@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from linuxtools.filesystem import write_bytes_atomic
-from linuxtools.keepass import Database, Entry, EntryCriteria
+from linuxtools.keepass import Database, Entry, EntryCriteria, Group
 from linuxtools.keepassxc.config import DELAY_RANGE, KeePassXCConfig
 from linuxtools.keepassxc.exceptions import (
     AmbiguousEntryError,
@@ -27,7 +27,7 @@ from linuxtools.keepassxc.exceptions import (
     EntryNotFoundError,
     KeePassXCError,
 )
-from linuxtools.keepassxc.models import EntryQuery, NewEntry
+from linuxtools.keepassxc.models import EntryQuery, NewEntry, _check_names
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -376,8 +376,42 @@ class KeePassXC:
             raise DatabaseChangedError(msg)
         write_bytes_atomic(path, data)
 
+    @staticmethod
+    def _resolve_folder(
+        database: Database, folder: tuple[str, ...]
+    ) -> tuple[Group, tuple[str, ...]]:
+        """Situe un chemin de dossier dans la base.
+
+        Args:
+            database: base ouverte.
+            folder: noms des niveaux, depuis la racine.
+
+        Returns:
+            Le groupe existant le plus profond du chemin et les noms restant à créer.
+
+        Raises:
+            KeePassXCError: chemin dans la corbeille, ou niveau ambigu.
+        """
+        bin_ = database.recycle_bin
+        if bin_ is not None and list(folder[: len(bin_.path)]) == bin_.path:
+            msg = "dossier dans la corbeille : refusé"
+            raise KeePassXCError(msg)
+        group = database.root
+        for index, name in enumerate(folder):
+            try:
+                child = group.group_at([name])
+            except ValueError as exc:
+                msg = "dossier ambigu : plusieurs sous-groupes portent le même nom"
+                raise KeePassXCError(msg) from exc
+            if child is None:
+                return group, folder[index:]
+            group = child
+        return group, ()
+
     def add(self, entry: NewEntry) -> None:
         """Inscrit une nouvelle entrée (n'écrase jamais une entrée existante).
+
+        Le dossier doit exister : le créer par `mkdir`.
 
         Args:
             entry: entrée à inscrire ; secret généré s'il n'est pas fourni.
@@ -389,17 +423,9 @@ class KeePassXC:
             DatabaseChangedError: le fichier a changé pendant l'opération.
         """
         database, original, path = self._open()
-        try:
-            group = database.root.group_at(entry.folder)
-        except ValueError as exc:
-            msg = "dossier ambigu : plusieurs sous-groupes portent le même nom"
-            raise KeePassXCError(msg) from exc
-        if group is None:
+        group, missing = self._resolve_folder(database, entry.folder)
+        if missing:
             msg = f"dossier absent : {'/'.join(entry.folder)}"
-            raise KeePassXCError(msg)
-        bin_ = database.recycle_bin
-        if bin_ is not None and list(entry.folder[: len(bin_.path)]) == bin_.path:
-            msg = "dossier dans la corbeille : inscription refusée"
             raise KeePassXCError(msg)
         if group.find_entries(recursive=False, title=entry.label):
             msg = f"entrée déjà présente : {'/'.join([*entry.folder, entry.label])}"
@@ -418,6 +444,44 @@ class KeePassXC:
         self._logger.log_info(
             f"Entrée inscrite : {'/'.join([*entry.folder, entry.label])}"
         )
+
+    def mkdir(self, folder: tuple[str, ...]) -> bool:
+        """Crée un dossier (et ses niveaux intermédiaires) dans la base dédiée.
+
+        Args:
+            folder: noms des niveaux, depuis la racine.
+
+        Returns:
+            True si au moins un niveau a été créé ; False si tout existait.
+
+        Raises:
+            TypeError: `folder` est une chaîne.
+            ValueError: `folder` vide ou nom refusé.
+            KeePassXCError: base non conforme, niveau ambigu, dossier dans la
+                corbeille.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        # Vu comme `object` : pour mypy (`warn_unreachable`), un `tuple[str, ...]`
+        # ne peut pas être une `str`, donc l'`isinstance` direct serait inatteignable
+        # alors qu'un appelant non typé peut passer une chaîne.
+        received: object = folder
+        if isinstance(received, str):
+            msg = "folder : tuple de noms attendu, pas une chaîne"
+            raise TypeError(msg)
+        if not folder:
+            msg = "dossier : chemin vide refusé"
+            raise ValueError(msg)
+        _check_names("dossier", folder)
+        database, original, path = self._open()
+        group, missing = self._resolve_folder(database, folder)
+        if not missing:
+            self._logger.log_info(f"Dossier déjà présent : {'/'.join(folder)}")
+            return False
+        for name in missing:
+            group = group.add_group(name)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Dossier créé : {'/'.join(folder)}")
+        return True
 
     def update_secret(self, query: EntryQuery, secret: str) -> None:
         """Remplace le mot de passe de l'entrée désignée (une version d'historique).

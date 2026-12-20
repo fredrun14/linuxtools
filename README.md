@@ -3804,8 +3804,10 @@ existant (fichier, lien, lien cassé : jamais écrasé), dossier parent absent (
 créé), système de fichiers sans liens physiques (vfat, certains FUSE). Pour une base
 existante, poser le marqueur dans sa description depuis KeePassXC.
 
-Les dossiers ne sont pas créés par le module : les ajouter dans KeePassXC ou par
-`keepassxc-cli mkdir`.
+`add` ne crée jamais de dossier : le créer d'abord par `mkdir` (niveaux intermédiaires
+compris, une seule écriture, sans effet si tout existe). Les noms sont sensibles à la
+casse (`Infra` et `infra` sont deux dossiers) et le module ne sait pas supprimer ni
+renommer un dossier (pas de `rmdir`) : vérifier le nom avant de créer.
 
 ### API
 
@@ -3819,6 +3821,9 @@ from linuxtools.logging import StderrLogger
 
 # Logger par défaut : ConsoleLogger, sur stdout ; StderrLogger garde stdout libre.
 client = KeePassXC(load_config(), StderrLogger())   # password=… si pas de password_file
+
+# Dossier (et niveaux intermédiaires) : True si créé, False si tout existait.
+client.mkdir(("Infra",))
 
 # Inscription : dossier existant, libellé neuf (EntryExistsError sinon).
 # secret=None : 32 caractères générés (length dans [16, 256]).
@@ -3837,7 +3842,8 @@ secret = client.get_secret(requete)          # str en mémoire : voir plus bas
 
 | Méthode | Effet |
 |---|---|
-| `add(entry)` | Inscrit une entrée ; n'écrase jamais (`EntryExistsError`), refuse un dossier absent ou dans la corbeille |
+| `add(entry)` | Inscrit une entrée ; n'écrase jamais (`EntryExistsError`), refuse un dossier absent, ambigu ou dans la corbeille |
+| `mkdir(folder)` | Crée un dossier (`tuple` de noms, jamais `str`) et ses niveaux absents en une écriture ; idempotent (`True` si créé, `False` si présent) ; refuse chemin vide, nom invalide, niveau ambigu, corbeille |
 | `update_secret(query, secret)` | Remplace le mot de passe seul (titre, utilisateur, attributs inchangés) ; secret vide : `ValueError` |
 | `get_secret(query)` | Rend le mot de passe ; secret vide : `KeePassXCError` |
 | `copy_to_clipboard(query, delay=None, *, waiting=None)` | Copie, attend `delay` s (défaut `clipboard_delay`), efface |
@@ -3859,6 +3865,7 @@ lèvent `CredentialsError` du module `keepass`.
 
 ```bash
 linuxtools-keepassxc init
+linuxtools-keepassxc mkdir Infra/CI                              # crée aussi Infra ; code 0 si présent
 linuxtools-keepassxc add Infra/forgejo --user ci --attr tag=ci   # secret : stdin ou getpass
 linuxtools-keepassxc add Infra/sauvegarde --user borg --generate --length 40
 linuxtools-keepassxc update forgejo                             # nouveau secret : stdin ou getpass
@@ -3876,8 +3883,8 @@ sur stderr.
 | Code | Signification |
 |---|---|
 | 0 | Succès |
-| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec, fichier `--attach-key` refusé, entrée refusée par la sous-commande `ssh-add` (marqueur, en-tête, plus d'une pièce jointe), aide askpass absente, phrase de plus de 1023 octets |
-| 2 | Usage : arguments, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne, `--lifetime` < 1 |
+| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, dossier absent, ambigu ou dans la corbeille, `wl-copy` en échec, fichier `--attach-key` refusé, entrée refusée par la sous-commande `ssh-add` (marqueur, en-tête, plus d'une pièce jointe), aide askpass absente, phrase de plus de 1023 octets |
+| 2 | Usage : arguments, dossier de `mkdir` vide ou à nom vide (`A//B`, `A/`) ou contenant `"`, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne, `--lifetime` < 1 |
 | code de la commande | `pipe`, `ssh-add` (127 : commande introuvable) |
 | 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |
 

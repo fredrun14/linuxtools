@@ -174,6 +174,43 @@ def test_cli_add_generate_longueur_nulle_est_un_usage_invalide(
     )
 
 
+@pytest.mark.parametrize("dossier", ["", "A//B", "A/", "/A", 'a"b'])
+def test_cli_mkdir_code_2_pour_noms_invalides(
+    client: KeePassXC, capsys: pytest.CaptureFixture[str], dossier: str
+) -> None:
+    assert main(["mkdir", dossier], client) == 2
+
+    # Message de `_check_names`, pas celui d'argparse (verbe inconnu)
+    erreur = capsys.readouterr().err
+    assert "dossier invalide" in erreur
+    assert "invalid choice" not in erreur
+
+
+def test_cli_mkdir_code_0_cree_ou_present_stdout_vide(
+    client: KeePassXC, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["mkdir", "A/B"], client) == 0
+    assert main(["mkdir", "A/B"], client) == 0
+
+    assert client._open()[0].root.group_at(["A", "B"]) is not None
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_mkdir_erreur_client_code_1_message_constant(
+    client: KeePassXC, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["mkdir", "Corbeille/Neuf"], client) == 1
+
+    erreur = capsys.readouterr().err
+    assert "corbeille" in erreur
+    assert "Traceback" not in erreur
+
+
+def test_cli_aide_liste_mkdir(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--help"]) == 0
+    assert "mkdir" in capsys.readouterr().out
+
+
 def test_cli_un_seul_mode(client: KeePassXC) -> None:
     assert main([], client) == 2
     assert main(["add", "clip"], client) == 2

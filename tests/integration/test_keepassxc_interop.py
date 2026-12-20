@@ -1,6 +1,7 @@
-"""Interopérabilité de `linuxtools.keepassxc` avec `keepassxc-cli` (A-09, A-15).
+"""Interopérabilité de `linuxtools.keepassxc` avec `keepassxc-cli` (A-09, A-15, A-30).
 
-Bases jetables créées par `KeePassXC.create` dans `tmp_path` (aucune base réelle) ;
+Bases jetables créées par `KeePassXC.create` dans `tmp_path` (aucune base réelle), ou
+copie de la fixture écrite par KeePassXC (`mkdir`, A-30) ;
 le mot de passe factice passe par un fichier `0600` et par le stdin de
 `keepassxc-cli`, jamais par argv ni par le journal.
 """
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from linuxtools.keepass import Database
 from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
@@ -121,3 +123,56 @@ def test_interop_pipe_secret_vers_cat(
     captured = capfd.readouterr()
     assert captured.out == _SECRET
     assert _SECRET not in captured.err
+
+
+def test_mkdir_relu_par_ls_recursif(base: tuple[KeePassXC, list[str]]) -> None:
+    """`mkdir A/B/C` : KeePassXC liste les trois niveaux (A-30)."""
+    client, options = base
+
+    assert client.mkdir(("A", "B", "C")) is True
+
+    assert _cli("ls", "-q", "-R", *options) == (
+        "Infra/\n  Serveur\nA/\n  B/\n    C/\n      [empty]\n"
+    )
+
+
+def test_add_dans_dossier_cree_puis_show(base: tuple[KeePassXC, list[str]]) -> None:
+    """Une entrée inscrite dans un dossier créé est relue par `show` (A-30)."""
+    client, options = base
+    client.mkdir(("A", "B", "C"))
+
+    client.add(NewEntry(("A", "B", "C"), "jeton", "alice", secret=_SECRET))
+
+    shown = _cli("show", "-q", "-s", "-a", "Password", *options, "A/B/C/jeton")
+    assert shown == f"{_SECRET}\n"
+
+
+def test_mkdir_base_ecrite_par_keepassxc_preservee(tmp_path: Path) -> None:
+    """Une base écrite par KeePassXC garde entrées et pièce jointe après `mkdir`."""
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "keepass"
+    key_file = tmp_path / "cle.key"
+    key_file.write_bytes((fixtures / "fichier_cle_binaire.key").read_bytes())
+    key_file.chmod(0o600)
+    database = tmp_path / "riche.kdbx"
+    shutil.copy(fixtures / "kdbx4_riche_chacha20_argon2d_cle.kdbx", database)
+    options = ["-q", "--no-password", "-k", str(key_file)]
+    # « Avant » relevé sur la copie d'origine écrite par KeePassXC, marqueur non posé
+    avant = _cli("ls", "-R", *options, database).splitlines()
+    exporte_avant = tmp_path / "pj-avant.txt"
+    _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_avant)
+    entrees = ("Web/site", "Web/autre")
+    avant_entrees = [_cli("show", *options, "-s", database, e) for e in entrees]
+    # Marqueur posé par `keepass`, comme pour une base dédiée
+    posee = Database.open(database, keyfile=key_file.read_bytes())
+    posee.description = f"{posee.description} {SCRIPTS_DB_MARKER}"
+    posee.save()
+
+    KeePassXC(KeePassXCConfig(database, key_file=key_file)).mkdir(("Neuf", "Sous"))
+
+    apres = _cli("ls", "-R", *options, database).splitlines()
+    assert apres == [*avant, "Neuf/", "  Sous/", "    [empty]"]
+    apres_entrees = [_cli("show", *options, "-s", database, e) for e in entrees]
+    assert apres_entrees == avant_entrees
+    exporte_apres = tmp_path / "pj-apres.txt"
+    _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_apres)
+    assert exporte_apres.read_bytes() == exporte_avant.read_bytes()
