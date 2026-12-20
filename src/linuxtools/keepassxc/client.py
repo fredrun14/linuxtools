@@ -103,9 +103,13 @@ def ssh_key_attachments(path: Path) -> dict[str, bytes]:
         l'agent sur demande, retirée à la fermeture de la base.
 
     Raises:
-        KeePassXCError: fichier refusé, ou sans en-tête de clé privée PEM ou
-            OpenSSH (le message cite le chemin, jamais le contenu).
+        KeePassXCError: fichier nommé ``KeeAgent.settings``, refusé, ou sans
+            en-tête de clé privée PEM ou OpenSSH (le message cite le chemin,
+            jamais le contenu).
     """
+    if path.name == _KEEAGENT_SETTINGS:
+        msg = f"{_KEEAGENT_SETTINGS} : nom réservé aux réglages, clé refusée"
+        raise KeePassXCError(msg)
     key = _read_file(path, private=True)
     if not _SSH_PRIVATE_KEY.match(key):
         msg = f"{path} : clé privée PEM ou OpenSSH attendue"

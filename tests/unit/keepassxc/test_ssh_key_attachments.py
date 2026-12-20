@@ -10,6 +10,7 @@ import pytest
 
 from linuxtools.keepassxc.cli import main
 from linuxtools.keepassxc.client import KeePassXC, ssh_key_attachments
+from linuxtools.keepassxc.exceptions import KeePassXCError
 from linuxtools.logging.stderr_logger import StderrLogger
 
 from .conftest import CLE_OPENSSH, MARQUEUR_SSH, FauxStdin, _prive, creer_base
@@ -64,6 +65,12 @@ def test_ssh_key_attachments_nom_avec_caracteres_xml(tmp_path: Path) -> None:
 
     racine = ET.fromstring(xml)  # noqa: S314 - XML produit par le code testé
     assert racine.findtext("Location/AttachmentName") == nom
+
+
+def test_ssh_key_attachments_refuse_nom_des_reglages(tmp_path: Path) -> None:
+    # La clé écraserait les réglages de l'agent dans le dictionnaire rendu
+    with pytest.raises(KeePassXCError, match=r"nom réservé"):
+        ssh_key_attachments(_cle(tmp_path, _REGLAGES))
 
 
 def test_add_attach_key_pose_marqueur_et_pieces_jointes(
