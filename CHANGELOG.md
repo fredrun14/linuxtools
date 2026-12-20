@@ -2,6 +2,18 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(keepassxc): `KeePassXC.mkdir(folder)` et sous-commande `mkdir` créent un
+  dossier et ses niveaux intermédiaires en une écriture atomique ; idempotent (`True`
+  si créé, `False` si présent) ; mêmes garde-fous que `add` (marqueur, noms, niveau
+  ambigu, corbeille, `DatabaseChangedError`) (T1-T4).
+
+### Modifié
+
+- refactor(keepassxc): `add` dans un dossier absent sous la corbeille signale la
+  corbeille (et non plus un dossier absent) ; `_resolve_folder` partagé avec `mkdir`.
+
 ## [6.3.0] - 2026-12-20
 
 ### Ajouté
