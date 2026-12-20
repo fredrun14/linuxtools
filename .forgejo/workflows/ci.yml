@@ -92,8 +92,18 @@ jobs:
           set -euo pipefail
           SUDO=$(command -v sudo || true)
           $SUDO apt-get update
+          # attachment-export/-import exigent keepassxc-cli >= 2.7 (test_pieces_
+          # jointes_keepassxc_cli.py) ; ubuntu 22.04 n'a que la 2.6.6 : PPA
+          # officiel du projet (apt-get install -y garde le résultat vérifiable).
           $SUDO env DEBIAN_FRONTEND=noninteractive \
-            apt-get install -y --no-install-recommends keepassxc openssh-client
+            apt-get install -y --no-install-recommends \
+            software-properties-common openssh-client
+          $SUDO add-apt-repository -y ppa:phoerious/keepassxc
+          $SUDO apt-get update
+          $SUDO env DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y --no-install-recommends keepassxc
+          keepassxc-cli --version
+          keepassxc-cli attachment-export --help > /dev/null
 
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov
