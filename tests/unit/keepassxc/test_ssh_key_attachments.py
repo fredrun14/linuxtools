@@ -130,10 +130,12 @@ def test_add_attach_key_refuse_sans_rien_inscrire(
 ) -> None:
     config = creer_base(tmp_path)
     avant = config.database.read_bytes()
-    monkeypatch.setattr(sys, "stdin", FauxStdin(b"phrase-sentinelle\n"))
+    stdin = FauxStdin(b"phrase-sentinelle\n")
+    monkeypatch.setattr(sys, "stdin", stdin)
     argv = ["add", "deploy", "--user", "fred", "--attach-key", str(fichier(tmp_path))]
 
     assert main(argv, KeePassXC(config, StderrLogger())) == 1
 
     assert config.database.read_bytes() == avant
+    assert stdin.buffer.tell() == 0  # clé contrôlée avant de lire la phrase
     assert "sentinelle" not in capsys.readouterr().err
