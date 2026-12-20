@@ -3883,7 +3883,7 @@ sur stderr.
 | Code | Signification |
 |---|---|
 | 0 | Succès |
-| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, `wl-copy` en échec, fichier `--attach-key` refusé, entrée refusée par la sous-commande `ssh-add` (marqueur, en-tête, plus d'une pièce jointe), aide askpass absente, phrase de plus de 1023 octets |
+| 1 | Erreur : configuration, base, identifiants, entrée absente ou ambiguë, dossier absent, ambigu ou dans la corbeille, `wl-copy` en échec, fichier `--attach-key` refusé, entrée refusée par la sous-commande `ssh-add` (marqueur, en-tête, plus d'une pièce jointe), aide askpass absente, phrase de plus de 1023 octets |
 | 2 | Usage : arguments, dossier de `mkdir` vide ou à nom vide (`A//B`, `A/`) ou contenant `"`, requête de plus d'un mot, secret vide ou non UTF-8, délai ou longueur hors borne, `--lifetime` < 1 |
 | code de la commande | `pipe`, `ssh-add` (127 : commande introuvable) |
 | 130 / 129 / 143 | `clip` interrompu par SIGINT / SIGHUP / SIGTERM (128 + numéro ; le premier signal reçu fixe le code), presse-papiers effacé |

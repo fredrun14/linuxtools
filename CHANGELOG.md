@@ -11,8 +11,9 @@
 
 ### Modifié
 
-- refactor(keepassxc): `add` dans un dossier absent sous la corbeille signale la
-  corbeille (et non plus un dossier absent) ; `_resolve_folder` partagé avec `mkdir`.
+- feat(keepassxc): `add` sous la corbeille, dossier absent ou ambigu, signale la
+  corbeille (et non plus un dossier absent ou ambigu) : la corbeille est vérifiée
+  avant toute descente ; message commun « dossier dans la corbeille : refusé ».
 
 ## [6.3.0] - 2026-12-20
 
