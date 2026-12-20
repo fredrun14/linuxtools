@@ -233,7 +233,7 @@ def test_ssh_add_mode_piece_jointe_plus_d_une_piece_jointe_refus(
     spawn = LecteurTube()
     pieces = {**_PIECES, "id_rsa": CLE_OPENSSH.encode()}
 
-    with pytest.raises(KeePassXCError, match="ssh-add refusé") as info:
+    with pytest.raises(KeePassXCError, match=r"hors KeeAgent\.settings") as info:
         KeePassXC(_jointe(tmp_path, pieces=pieces), spawn=spawn).ssh_add(_DEPLOY)
 
     assert spawn.appels == []
@@ -256,3 +256,33 @@ def test_ssh_add_tube_ferme_apres_exception_de_spawn(
     with pytest.raises(OSError, match="Bad file descriptor") as info:
         os.fstat(descripteurs[0])
     assert info.value.errno == errno.EBADF
+
+
+@pytest.mark.parametrize(
+    ("piece", "attributs"),
+    [
+        (CLE_OPENSSH.encode(), {}),
+        (b"ssh-ed25519 AAAAC3Nza-sentinelle fred@poste", MARQUEUR_SSH),
+        (b"-----BEGIN CERTIFICATE-----\nMIIB-sentinelle\n", MARQUEUR_SSH),
+        (b"PuTTY-User-Key-File-3: ssh-ed25519\nsentinelle\n", MARQUEUR_SSH),
+        (b"", MARQUEUR_SSH),
+    ],
+    ids=["sans_marqueur", "cle_publique", "certificat", "ppk", "vide"],
+)
+def test_ssh_add_mode_piece_jointe_refuse_sans_rien_lancer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    piece: bytes,
+    attributs: dict[str, str],
+) -> None:
+    faux_askpass(tmp_path, monkeypatch)
+    spawn = LecteurTube()
+    config = _base(
+        tmp_path, secret=_PHRASE, attributs=attributs, pieces={"id_ed25519": piece}
+    )
+
+    with pytest.raises(KeePassXCError, match=r"hors KeeAgent\.settings") as info:
+        KeePassXC(config, spawn=spawn).ssh_add(_DEPLOY)
+
+    assert spawn.appels == []
+    assert "sentinelle" not in str(info.value)

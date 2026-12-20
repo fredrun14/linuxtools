@@ -611,7 +611,8 @@ class KeePassXC:
         if len(keys) > 1 or not marked or not _SSH_PRIVATE_KEY.match(key):
             msg = (
                 f"ssh-add refusé : marqueur {SSH_KEY_ATTRIBUTE}={SSH_KEY_KIND} "
-                "et clé privée PEM exigés, au plus une pièce jointe"
+                "et clé privée PEM exigés, au plus une pièce jointe hors "
+                f"{_KEEAGENT_SETTINGS}"
             )
             raise KeePassXCError(msg)
         option = ["-t", str(lifetime)] if lifetime else []
