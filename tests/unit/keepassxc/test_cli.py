@@ -1,5 +1,6 @@
 """CLI `python -m linuxtools.keepassxc` : sous-commandes, codes, flux (T11)."""
 
+import base64
 import contextlib
 import dataclasses
 import getpass
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from linuxtools.errors.exceptions import ApplicationError
 from linuxtools.keepassxc.cli import _Interruption, _Terminated, askpass, main
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
@@ -988,3 +990,171 @@ def test_askpass_fd_absent_ou_invalide_code_1(
     sortie = capsysbinary.readouterr()
     assert sortie.out == b""
     assert b"LINUXTOOLS_ASKPASS_FD" in sortie.err
+
+
+def _toml_generation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cle: bool = True,
+    mot_de_passe: bool = False,
+) -> KeePassXCConfig:
+    """Pose un TOML dont les fichiers d'identifiants (voulus) sont absents."""
+    config = KeePassXCConfig(
+        database=tmp_path / "neuve.kdbx",
+        key_file=tmp_path / "cle.key" if cle else None,
+        password_file=tmp_path / "mdp.txt" if mot_de_passe else None,
+    )
+    ecrire_toml(tmp_path, monkeypatch, config)
+    return config
+
+
+def test_cli_init_generate_key_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch)
+
+    assert main(["init", "--generate-key-file"]) == 0
+
+    assert capsys.readouterr().out == f"{config.database}\n"
+    assert config.key_file is not None
+    assert len(config.key_file.read_bytes()) == 32
+    assert config.key_file.stat().st_mode & 0o777 == 0o600
+    KeePassXC(config)._open()
+
+
+def test_cli_init_generate_password_sans_saisie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch, cle=False, mot_de_passe=True)
+    _stdin(monkeypatch, terminal=True)
+
+    def interdit(_: str = "") -> str:
+        raise AssertionError
+
+    monkeypatch.setattr(getpass, "getpass", interdit)
+
+    assert main(["init", "--generate-password"]) == 0
+
+    assert config.password_file is not None
+    assert config.password_file.stat().st_mode & 0o777 == 0o600
+    KeePassXC(config)._open()
+
+
+def test_cli_init_les_deux_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch, mot_de_passe=True)
+
+    assert main(["init", "--generate-key-file", "--generate-password"]) == 0
+
+    KeePassXC(config)._open()
+    # Ni la clé seule ni le mot de passe seul n'ouvrent la base
+    for seul in (
+        dataclasses.replace(config, password_file=None),
+        dataclasses.replace(config, key_file=None),
+    ):
+        with pytest.raises(ApplicationError):
+            KeePassXC(seul)._open()
+
+
+def test_cli_init_generate_key_file_sans_key_file_configure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Seul un mot de passe existant est configuré : pas de key_file à générer
+    mdp = tmp_path / "mdp.txt"
+    mdp.write_text("existant\n", encoding="utf-8")
+    mdp.chmod(0o600)
+    ecrire_toml(
+        tmp_path,
+        monkeypatch,
+        KeePassXCConfig(database=tmp_path / "neuve.kdbx", password_file=mdp),
+    )
+
+    assert main(["init", "--generate-key-file"]) == 1
+
+    assert fichiers(tmp_path) == {"cfg", "mdp.txt"}
+
+
+def test_cli_init_generate_key_file_refuse_cle_existante(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch)
+    assert config.key_file is not None
+    config.key_file.write_bytes(b"intact")
+
+    assert main(["init", "--generate-key-file"]) == 1
+
+    assert config.key_file.read_bytes() == b"intact"
+    assert not config.database.exists()
+
+
+def test_cli_init_sans_option_cle_absente_refusee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch)
+
+    assert main(["init"]) == 1
+
+    assert not config.database.exists()
+
+
+def test_cli_init_rappel_de_sauvegarde_sur_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch, mot_de_passe=True)
+
+    assert main(["init", "--generate-key-file", "--generate-password"]) == 0
+
+    erreur = capsys.readouterr().err
+    assert f"{config.key_file} : fichier-clé irremplaçable" in erreur
+    assert f"{config.password_file} : mot de passe généré" in erreur
+
+
+def test_cli_init_sans_generation_aucun_rappel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    modele = creer_base(tmp_path)
+    ecrire_toml(
+        tmp_path, monkeypatch, dataclasses.replace(modele, database=tmp_path / "n.kdbx")
+    )
+
+    assert main(["init"]) == 0
+
+    assert "sauvegardez" not in capsys.readouterr().err
+
+
+def test_cli_init_generation_ne_fuit_pas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _toml_generation(tmp_path, monkeypatch, mot_de_passe=True)
+
+    assert main(["init", "--generate-key-file", "--generate-password"]) == 0
+
+    sortie = capsys.readouterr()
+    assert config.key_file is not None
+    assert config.password_file is not None
+    cle = config.key_file.read_bytes()
+    mot_de_passe = config.password_file.read_text(encoding="utf-8").strip()
+    for flux in (sortie.out, sortie.err):
+        assert cle.hex() not in flux
+        assert base64.b64encode(cle).decode() not in flux
+        assert mot_de_passe not in flux
+
+
+def test_cli_init_aide_decrit_les_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["init", "--help"]) == 0
+
+    aide = capsys.readouterr().out
+    assert "--generate-key-file" in aide
+    assert "--generate-password" in aide

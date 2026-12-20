@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from linuxtools.keepass import Database
+from linuxtools.keepassxc.cli import main
 from linuxtools.keepassxc.client import SCRIPTS_DB_MARKER, KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
 from linuxtools.keepassxc.models import EntryQuery, NewEntry
@@ -176,3 +177,23 @@ def test_mkdir_base_ecrite_par_keepassxc_preservee(tmp_path: Path) -> None:
     exporte_apres = tmp_path / "pj-apres.txt"
     _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_apres)
     assert exporte_apres.read_bytes() == exporte_avant.read_bytes()
+
+
+def test_init_cle_generee_relue_par_keepassxc_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La clé générée par `init` ouvre la base pour `keepassxc-cli` (A-37)."""
+    cle = tmp_path / "scripts.key"
+    database = tmp_path / "scripts.kdbx"
+    config = tmp_path / "cfg" / "keepassxc-tools" / "keepassxc.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        f'database = "{database}"\nkey_file = "{cle}"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+
+    assert main(["init", "--generate-key-file"]) == 0
+
+    assert _cli("ls", "-q", "--no-password", "-k", cle, database, stdin="") == (
+        "[empty]\n"
+    )
