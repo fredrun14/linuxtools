@@ -52,6 +52,60 @@ ASKPASS_MAX_BYTES = 1023
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
+_KEY_FILE_BYTES = 32
+_PASSWORD_LENGTH = 32
+
+
+def _create_exclusive(path: Path, data: bytes) -> None:
+    """Écrit un fichier neuf en `0600`, sans jamais écraser ni suivre de lien.
+
+    Args:
+        path: fichier à créer ; son dossier parent doit exister.
+        data: contenu complet.
+
+    Raises:
+        KeePassXCError: chemin existant (fichier, lien, lien cassé), dossier
+            parent absent, ou système de fichiers sans liens physiques.
+    """
+    # Création exclusive (ADR création exclusive) : temporaire 0600 du
+    # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
+    # cassé compris, sans le suivre, même posée pendant la dérivation.
+    try:
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        msg = f"{path.parent} : dossier parent absent"
+        raise KeePassXCError(msg) from exc
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temp, path)
+    except FileExistsError as exc:
+        msg = f"{path} : existe déjà, création refusée"
+        raise KeePassXCError(msg) from exc
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
+            raise
+        msg = (
+            f"{path.parent} : liens physiques non pris en charge, "
+            "création exclusive impossible"
+        )
+        raise KeePassXCError(msg) from None
+    finally:
+        temp.unlink(missing_ok=True)
+    # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _generate_password(length: int) -> str:
+    """Tire un mot de passe aléatoire de `length` caractères de `_ALPHABET`."""
+    return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
 def _read_file(path: Path, *, private: bool) -> bytes:
@@ -241,41 +295,7 @@ class KeePassXC:
             password=secret, keyfile=keyfile, name="Scripts", logger=logger
         )
         database.description = SCRIPTS_DB_MARKER
-        data = database.to_bytes()
-        # Création exclusive (ADR création exclusive) : temporaire 0600 du
-        # dossier, puis `os.link`, qui échoue (EEXIST) sur toute entrée, lien
-        # cassé compris, sans le suivre, même posée pendant la dérivation.
-        try:
-            fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            msg = f"{path.parent} : dossier parent absent"
-            raise KeePassXCError(msg) from exc
-        temp = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.link(temp, path)
-        except FileExistsError as exc:
-            msg = f"{path} : existe déjà, création refusée"
-            raise KeePassXCError(msg) from exc
-        except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP):
-                raise
-            msg = (
-                f"{path.parent} : liens physiques non pris en charge, "
-                "création exclusive impossible"
-            )
-            raise KeePassXCError(msg) from None
-        finally:
-            temp.unlink(missing_ok=True)
-        # Durabilité de l'entrée de dossier (comme `write_bytes_atomic`)
-        dir_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        _create_exclusive(path, database.to_bytes())
         logger.log_info(f"Base créée : {path}")
 
     def _open(self) -> tuple[Database, bytes, Path]:
@@ -430,9 +450,7 @@ class KeePassXC:
         if group.find_entries(recursive=False, title=entry.label):
             msg = f"entrée déjà présente : {'/'.join([*entry.folder, entry.label])}"
             raise EntryExistsError(msg)
-        secret = entry.secret or "".join(
-            secrets.choice(_ALPHABET) for _ in range(entry.length)
-        )
+        secret = entry.secret or _generate_password(entry.length)
         group.add_entry(
             entry.label,
             username=entry.username,
