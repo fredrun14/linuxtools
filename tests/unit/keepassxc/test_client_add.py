@@ -137,6 +137,24 @@ def test_add_dossier_dans_la_corbeille_refuse(
         KeePassXC(config).add(_nouvelle(folder=dossier))
 
 
+def test_add_sous_corbeille_dossier_absent_dit_corbeille(
+    config: KeePassXCConfig,
+) -> None:
+    with pytest.raises(KeePassXCError, match="corbeille"):
+        KeePassXC(config).add(_nouvelle(folder=("Corbeille", "Neuf")))
+
+
+def test_resolve_folder_rend_le_plus_profond_et_le_reste(
+    config: KeePassXCConfig,
+) -> None:
+    groupe, reste = KeePassXC._resolve_folder(
+        _relire(config), ("Scripts", "CI", "B", "C")
+    )
+
+    assert groupe.path == ["Scripts", "CI"]
+    assert reste == ("B", "C")
+
+
 def test_add_refuse_meme_titre_autre_utilisateur(config: KeePassXCConfig) -> None:
     with pytest.raises(EntryExistsError):
         KeePassXC(config).add(
