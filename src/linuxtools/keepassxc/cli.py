@@ -273,10 +273,14 @@ def askpass() -> int:
     tube hérité ``$LINUXTOOLS_ASKPASS_FD`` sur stdout, lu par ``ssh-add``.
 
     Returns:
-        0.
+        0 ; 1 si la variable est absente, invalide, ou le tube illisible.
     """
-    fd = int(os.environ["LINUXTOOLS_ASKPASS_FD"])
-    sys.stdout.buffer.write(os.read(fd, ASKPASS_MAX_BYTES))
+    try:
+        phrase = os.read(int(os.environ["LINUXTOOLS_ASKPASS_FD"]), ASKPASS_MAX_BYTES)
+    except (KeyError, ValueError, OSError):
+        sys.stderr.write("askpass : LINUXTOOLS_ASKPASS_FD absent ou invalide\n")
+        return 1
+    sys.stdout.buffer.write(phrase)
     return 0
 
 

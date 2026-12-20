@@ -925,3 +925,29 @@ def test_askpass_tronque_a_1023(
     monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
     assert _askpass(b"a" * 2000, monkeypatch, capsysbinary) == b"a" * 1023
+
+
+def _fd_ferme() -> str:
+    lecture, ecriture = os.pipe()
+    os.close(lecture)
+    os.close(ecriture)
+    return str(lecture)
+
+
+@pytest.mark.parametrize("valeur", [None, "abc", "fermé"])
+def test_askpass_fd_absent_ou_invalide_code_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    valeur: str | None,
+) -> None:
+    monkeypatch.delenv("LINUXTOOLS_ASKPASS_FD", raising=False)
+    if valeur is not None:
+        # Descripteur fermé juste avant l'appel : numéro non réattribué entre-temps
+        fd = _fd_ferme() if valeur == "fermé" else valeur
+        monkeypatch.setenv("LINUXTOOLS_ASKPASS_FD", fd)
+
+    assert askpass() == 1
+
+    sortie = capsysbinary.readouterr()
+    assert sortie.out == b""
+    assert b"LINUXTOOLS_ASKPASS_FD" in sortie.err
