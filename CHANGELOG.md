@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [6.4.0] - 2026-12-20
+
 ### Ajouté
 
 - feat(keepassxc): `KeePassXC.mkdir(folder)` et sous-commande `mkdir` créent un
