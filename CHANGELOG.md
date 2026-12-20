@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [6.5.0] - 2026-12-20
+
 ### Ajouté
 
 - feat(keepassxc): `init --generate-key-file` et `--generate-password` (et
