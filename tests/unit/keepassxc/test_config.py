@@ -200,3 +200,53 @@ def test_load_config_base_a_creer_refuse_un_dossier_parent_absent(
 
     with pytest.raises(KeePassXCError, match="database"):
         load_config(database_must_exist=False)
+
+
+def test_load_config_absent_ok_accepte_fichier_absent(
+    ecrire_config: EcrireConfig, fichiers: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/base.kdbx"\n'
+        f'key_file = "{fichiers}/neuve.keyx"\n'
+        f'password_file = "{fichiers}/neuf.txt"\n'
+    )
+
+    config = load_config(absent_ok=frozenset({"key_file", "password_file"}))
+
+    assert config.key_file == fichiers / "neuve.keyx"
+    assert config.password_file == fichiers / "neuf.txt"
+
+
+def test_load_config_absent_ok_exige_le_dossier_parent(
+    ecrire_config: EcrireConfig, fichiers: Path, tmp_path: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/base.kdbx"\nkey_file = "{tmp_path}/absent/cle.keyx"\n'
+    )
+
+    with pytest.raises(KeePassXCError, match="key_file"):
+        load_config(absent_ok=frozenset({"key_file"}))
+
+
+def test_load_config_sans_absent_ok_refuse_fichier_absent(
+    ecrire_config: EcrireConfig, fichiers: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/base.kdbx"\nkey_file = "{fichiers}/neuve.keyx"\n'
+    )
+
+    with pytest.raises(KeePassXCError, match="key_file"):
+        load_config()
+
+
+def test_load_config_absent_ok_ne_touche_que_les_cles_nommees(
+    ecrire_config: EcrireConfig, fichiers: Path
+) -> None:
+    ecrire_config(
+        f'database = "{fichiers}/base.kdbx"\n'
+        f'key_file = "{fichiers}/neuve.keyx"\n'
+        f'password_file = "{fichiers}/neuf.txt"\n'
+    )
+
+    with pytest.raises(KeePassXCError, match="password_file"):
+        load_config(absent_ok=frozenset({"key_file"}))
