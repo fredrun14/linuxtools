@@ -25,6 +25,11 @@
   écrites par `keepass` et exportées par `attachment-export`, importées par
   `attachment-import` et relues par `keepass`, réécriture sans perte (T7) ; contenu
   remplacé exporté, pièce supprimée absente pour `keepassxc-cli` (F02).
+- feat(keepassxc): clé SSH en pièce jointe, au format de l'agent SSH de KeePassXC —
+  `ssh_key_attachments(path)` rend `{nom du fichier: clé, "KeeAgent.settings": XML}`
+  (fichier 0600 sans lien, en-tête de clé privée exigé) ; `NewEntry.attachments`
+  (hors `repr`) ; `linuxtools-keepassxc add … --attach-key CHEMIN` pose le marqueur
+  `linuxtools:kind=ssh-key`, le secret lu sur stdin étant la phrase de la clé (T8).
 
 ### Modifié
 

@@ -10,6 +10,7 @@ import string
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -40,6 +41,8 @@ Spawn = Callable[..., subprocess.CompletedProcess[Any]]
 _COMMAND_NOT_FOUND = 127  # convention shell
 # En-tête d'une clé privée PEM ou OpenSSH (exclut clé publique et certificat)
 _SSH_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\n")
+# Pièce jointe des réglages de l'agent SSH de KeePassXC (KeeAgentSettings.cpp)
+_KEEAGENT_SETTINGS = "KeeAgent.settings"
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _GROUP_OTHER_BITS = 0o077
 _ALPHABET = string.ascii_letters + string.digits
@@ -80,6 +83,54 @@ def _read_file(path: Path, *, private: bool) -> bytes:
         )
         msg = f"{path} : {reason}"
         raise KeePassXCError(msg) from exc
+
+
+def ssh_key_attachments(path: Path) -> dict[str, bytes]:
+    """Pièces jointes d'une clé SSH, au format de l'agent SSH de KeePassXC.
+
+    Args:
+        path: fichier de la clé privée (propriétaire = euid, droits 0600, sans
+            lien symbolique).
+
+    Returns:
+        ``{path.name: clé, "KeeAgent.settings": réglages XML}`` : clé proposée à
+        l'agent sur demande, retirée à la fermeture de la base.
+
+    Raises:
+        KeePassXCError: fichier refusé, ou sans en-tête de clé privée PEM ou
+            OpenSSH (le message cite le chemin, jamais le contenu).
+    """
+    key = _read_file(path, private=True)
+    if not _SSH_PRIVATE_KEY.match(key):
+        msg = f"{path} : clé privée PEM ou OpenSSH attendue"
+        raise KeePassXCError(msg)
+    settings = ET.Element(
+        "EntrySettings",
+        {
+            "xmlns:xsd": "http://www.w3.org/2001/XMLSchema",
+            "xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
+        },
+    )
+    # Éléments et ordre de KeeAgentSettings::toXml (KeePassXC 2.8.0)
+    for tag, text in (
+        ("AllowUseOfSshKey", "true"),
+        ("AddAtDatabaseOpen", "false"),
+        ("RemoveAtDatabaseClose", "true"),
+        ("UseConfirmConstraintWhenAdding", "false"),
+        ("UseLifetimeConstraintWhenAdding", "false"),
+        ("LifetimeConstraintDuration", "600"),
+    ):
+        ET.SubElement(settings, tag).text = text
+    location = ET.SubElement(settings, "Location")
+    for tag, text in (
+        ("SelectedType", "attachment"),
+        ("AttachmentName", path.name),  # échappé par ET
+        ("SaveAttachmentToTempFile", "false"),
+        ("FileName", ""),
+    ):
+        ET.SubElement(location, tag).text = text
+    xml = ET.tostring(settings, encoding="utf-8", xml_declaration=True)
+    return {path.name: key, _KEEAGENT_SETTINGS: xml}
 
 
 def _credentials(
@@ -351,6 +402,7 @@ class KeePassXC:
             username=entry.username,
             password=secret,
             custom=entry.attributes,
+            attachments=entry.attachments,
         )
         self._commit(database, original, path)
         self._logger.log_info(

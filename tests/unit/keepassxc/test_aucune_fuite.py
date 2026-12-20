@@ -267,6 +267,13 @@ def _cli_update_cle(env: Env) -> None:
     _cli(env, ["update", "deploy"], CLE_PEM.encode() + b"\n")
 
 
+def _cli_add_attach_key(env: Env) -> None:
+    # Clé jointe (ancienne clé) et sa phrase lue sur stdin
+    cle = _prive(env.dossier / "id_ed25519", CLE_OPENSSH.encode() + b"\n")
+    argv = ["add", "Scripts/cle", "--user", "fred", "--attach-key", str(cle)]
+    _cli(env, argv, SECRET_NOUVEAU.encode())
+
+
 def _cli_init(env: Env) -> None:
     config = _create_config(env)
     ecrire_toml(env.dossier, env.monkeypatch, config)
@@ -311,6 +318,7 @@ SCENARIOS: dict[str, tuple[Callable[[Env], None], bool]] = {
     "cli_ssh_add": (_cli_ssh_add, False),
     "cli_ssh_add_refus": (_cli_ssh_add_refus, False),
     "cli_update_cle": (_cli_update_cle, False),
+    "cli_add_attach_key": (_cli_add_attach_key, False),
     "cli_init": (_cli_init, False),
 }
 
@@ -327,6 +335,7 @@ CODES: dict[str, tuple[int, ...]] = {
     "cli_ssh_add": (0,),
     "cli_ssh_add_refus": (1,),
     "cli_update_cle": (0,),
+    "cli_add_attach_key": (0,),
     "cli_init": (0, 1),
 }
 
