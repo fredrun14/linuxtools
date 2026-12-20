@@ -1,4 +1,4 @@
-"""CLI ``linuxtools-keepassxc`` : add, update, clip, pipe, ssh-add, init.
+"""CLI ``linuxtools-keepassxc`` : add, mkdir, update, clip, pipe, ssh-add, init.
 
 Équivalent : ``python -m linuxtools.keepassxc``.
 
@@ -158,6 +158,11 @@ def _add(args: argparse.Namespace, client: KeePassXC) -> int:
     return 0
 
 
+def _mkdir(args: argparse.Namespace, client: KeePassXC) -> int:
+    client.mkdir(tuple(args.folder.split("/")))
+    return 0
+
+
 def _update(args: argparse.Namespace, client: KeePassXC) -> int:
     query = _query(args.query)
     client.update_secret(query, _read_secret())
@@ -195,6 +200,7 @@ def _ssh_add(args: argparse.Namespace, client: KeePassXC) -> int:
 
 _VERBS: dict[str, Callable[[argparse.Namespace, KeePassXC], int]] = {
     "add": _add,
+    "mkdir": _mkdir,
     "update": _update,
     "clip": _clip,
     "pipe": _pipe,
@@ -221,6 +227,9 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="CHEMIN",
         help="joindre cette clé SSH privée (secret = sa phrase, ou --generate)",
+    )
+    verbs.add_parser("mkdir", help="créer un dossier (et ses niveaux)").add_argument(
+        "folder", metavar="DOSSIER[/…]"
     )
     verbs.add_parser("update", help="remplacer le secret (stdin)").add_argument(
         "query", nargs="+", metavar="REQUÊTE"
