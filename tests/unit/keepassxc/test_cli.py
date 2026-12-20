@@ -182,7 +182,7 @@ def test_cli_mkdir_code_2_pour_noms_invalides(
 
     # Message de `_check_names`, pas celui d'argparse (verbe inconnu)
     erreur = capsys.readouterr().err
-    assert "dossier" in erreur
+    assert "dossier invalide" in erreur
     assert "invalid choice" not in erreur
 
 

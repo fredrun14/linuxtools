@@ -160,8 +160,8 @@ def test_mkdir_base_ecrite_par_keepassxc_preservee(tmp_path: Path) -> None:
     avant = _cli("ls", "-R", *options, database).splitlines()
     exporte_avant = tmp_path / "pj-avant.txt"
     _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_avant)
-    flags = ["-s", "-a", "UserName", "-a", "Password"]
-    entree_avant = _cli("show", *options, *flags, database, "Web/site")
+    entrees = ("Web/site", "Web/autre")
+    avant_entrees = [_cli("show", *options, "-s", database, e) for e in entrees]
     # Marqueur posé par `keepass`, comme pour une base dédiée
     posee = Database.open(database, keyfile=key_file.read_bytes())
     posee.description = f"{posee.description} {SCRIPTS_DB_MARKER}"
@@ -171,7 +171,8 @@ def test_mkdir_base_ecrite_par_keepassxc_preservee(tmp_path: Path) -> None:
 
     apres = _cli("ls", "-R", *options, database).splitlines()
     assert apres == [*avant, "Neuf/", "  Sous/", "    [empty]"]
-    assert _cli("show", *options, *flags, database, "Web/site") == entree_avant
+    apres_entrees = [_cli("show", *options, "-s", database, e) for e in entrees]
+    assert apres_entrees == avant_entrees
     exporte_apres = tmp_path / "pj-apres.txt"
     _cli("attachment-export", *options, database, "Web/site", "pj.txt", exporte_apres)
     assert exporte_apres.read_bytes() == exporte_avant.read_bytes()

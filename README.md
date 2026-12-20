@@ -3842,7 +3842,7 @@ secret = client.get_secret(requete)          # str en mémoire : voir plus bas
 
 | Méthode | Effet |
 |---|---|
-| `add(entry)` | Inscrit une entrée ; n'écrase jamais (`EntryExistsError`), refuse un dossier absent ou dans la corbeille |
+| `add(entry)` | Inscrit une entrée ; n'écrase jamais (`EntryExistsError`), refuse un dossier absent, ambigu ou dans la corbeille |
 | `mkdir(folder)` | Crée un dossier (`tuple` de noms, jamais `str`) et ses niveaux absents en une écriture ; idempotent (`True` si créé, `False` si présent) ; refuse chemin vide, nom invalide, niveau ambigu, corbeille |
 | `update_secret(query, secret)` | Remplace le mot de passe seul (titre, utilisateur, attributs inchangés) ; secret vide : `ValueError` |
 | `get_secret(query)` | Rend le mot de passe ; secret vide : `KeePassXCError` |
