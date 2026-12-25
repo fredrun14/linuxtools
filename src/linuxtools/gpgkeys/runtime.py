@@ -8,6 +8,7 @@ binaires en chemins absolus. Aucun journal.
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -562,3 +563,62 @@ def check_support(path: Path, ctx: Ctx) -> int:
         msg = f"support refusé, {path} : pas assez de place libre"
         raise GpgKeysError(msg)
     return device
+
+
+def publish(source: Path, destination: Path) -> None:
+    """Copie un coffre terminé : fichier complet et relu, ou rien.
+
+    Args:
+        source: Coffre construit en mémoire.
+        destination: Nom final sur le support, jamais remplacé.
+
+    Raises:
+        GpgKeysError: Si le nom existe déjà, si la relecture diffère, si
+            l'écriture échoue ou si le temporaire reste sur le support.
+    """
+    temporary = destination.with_name(f".{destination.name}.tmp-{secrets.token_hex(4)}")
+    problems: list[str] = []
+    cause: OSError | None = None
+    try:
+        content = source.read_bytes()
+        _write_private(temporary, content)
+        if temporary.read_bytes() != content:
+            problems.append("la relecture diffère de l'original")
+        else:
+            os.link(temporary, destination)
+            _sync_directory(destination.parent)
+    except FileExistsError as error:
+        problems.append("le fichier existe déjà, rien n'est remplacé")
+        cause = error
+    except OSError as error:
+        problems.append(str(error.strerror))
+        cause = error
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            problems.append(f"temporaire à retirer à la main : {temporary}")
+    if problems:
+        msg = f"publication de {destination} : {' ; '.join(problems)}"
+        raise GpgKeysError(msg) from cause
+
+
+def _write_private(path: Path, content: bytes) -> None:
+    """Crée ``path`` en 0600, en exclusif, et le pousse sur le support."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)  # quel que soit l'umask
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+        # Sans cache, la relecture interroge le support lui-même.
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def _sync_directory(path: Path) -> None:
+    """Pousse les entrées du dossier sur le support."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
