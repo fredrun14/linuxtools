@@ -7,6 +7,7 @@ binaires en chemins absolus. Aucun journal.
 
 from __future__ import annotations
 
+import enum
 import os
 import secrets
 import shutil
@@ -189,6 +190,11 @@ class Keyring:
     def __init__(self, home: Path, ctx: Ctx) -> None:
         self._home = home
         self._ctx = ctx
+
+    @property
+    def ctx(self) -> Ctx:
+        """Accès système du trousseau, pour ses trousseaux jetables."""
+        return self._ctx
 
     def setup(self) -> None:
         """Crée le dossier en 0700 avec ses ``gpg.conf`` et ``gpg-agent.conf``.
@@ -622,3 +628,155 @@ def _sync_directory(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+class VaultKind(enum.StrEnum):
+    """Les deux coffres : clé maître, ou sous-clés seules."""
+
+    MASTER = "maitre"
+    SUBKEYS = "sous-cles"
+
+
+ATTACHMENTS = {
+    VaultKind.MASTER: (
+        "secret_key.asc",
+        "secret_key.gpg",
+        "public_key.asc",
+        "revocation.rev",
+    ),
+    VaultKind.SUBKEYS: ("secret_subkeys.asc", "public_key.asc"),
+}
+
+
+def vault_name(fingerprint: str, kind: VaultKind) -> str:
+    """Nom du coffre d'une clé sur un support."""
+    return f"gpg-{fingerprint}-{kind}.kdbx"
+
+
+def collect(keyring: Keyring, fingerprint: str, kind: VaultKind) -> dict[str, bytes]:
+    """Sort du trousseau les pièces d'un coffre.
+
+    Args:
+        keyring: Trousseau qui porte la clé.
+        fingerprint: Empreinte de la maître.
+        kind: Coffre de la maître ou des sous-clés.
+
+    Returns:
+        Le contenu de chaque pièce de ``ATTACHMENTS[kind]``.
+
+    Raises:
+        GpgKeysError: Si un export échoue ou reste vide.
+    """
+    public = keyring.export_public(fingerprint)
+    if kind is VaultKind.SUBKEYS:
+        return {
+            "secret_subkeys.asc": keyring.export_secret_subkeys(fingerprint),
+            "public_key.asc": public,
+        }
+    # Un seul export secret (deux exports diffèrent) : le binaire en est tiré.
+    armored = keyring.export_secret(fingerprint)
+    return {
+        "secret_key.asc": armored,
+        "secret_key.gpg": keyring.dearmor(armored),
+        "public_key.asc": public,
+        "revocation.rev": keyring.revocation(fingerprint),
+    }
+
+
+# Signature fixée par le plan, chaque argument est une donnée distincte.
+def verify_vault(  # noqa: PLR0913, PLR0917
+    vault: Vault,
+    kind: VaultKind,
+    fingerprint: str,
+    keyring: Keyring,
+    base: Path,
+    originals: Mapping[str, bytes] | None = None,
+) -> None:
+    """Contrôle qu'un coffre porte exactement la sauvegarde attendue.
+
+    Args:
+        vault: Coffre à vérifier.
+        kind: Coffre de la maître ou des sous-clés.
+        fingerprint: Empreinte de la clé sauvegardée.
+        keyring: Trousseau qui a produit la sauvegarde.
+        base: Dossier en mémoire pour le trousseau jetable.
+        originals: Pièces d'un coffre neuf, comparées octet à octet.
+
+    Raises:
+        GpgKeysError: Au premier écart, avec le nom de la pièce.
+    """
+    pieces = _read_pieces(vault, fingerprint, ATTACHMENTS[kind])
+    for name, content in pieces.items():
+        if originals is not None and originals[name] != content:
+            msg = f"{name} : diffère de l'original"
+            raise GpgKeysError(msg)
+    # La première pièce de chaque table est la clé secrète en ASCII.
+    secret = ATTACHMENTS[kind][0]
+    key = _inspect_piece(secret, pieces[secret], base, keyring.ctx)
+    _check_identity(secret, key, fingerprint, keyring)
+    expected = {"public_key.asc": keyring.export_public(fingerprint)}
+    if kind is VaultKind.MASTER:
+        if not key.has_secret:
+            msg = f"{secret} : la clé maître secrète est absente"
+            raise GpgKeysError(msg)
+        expected["secret_key.gpg"] = keyring.dearmor(pieces[secret])
+        expected["revocation.rev"] = keyring.revocation(fingerprint)
+    elif key.has_secret:
+        msg = f"{secret} : porte la clé maître secrète"
+        raise GpgKeysError(msg)
+    for name, content in expected.items():
+        if pieces[name] != content:
+            msg = f"{name} : diffère de la clé du trousseau"
+            raise GpgKeysError(msg)
+    if kind is VaultKind.SUBKEYS:
+        _check_no_master_piece(vault, fingerprint)
+
+
+def _read_pieces(vault: Vault, entry: str, names: Sequence[str]) -> dict[str, bytes]:
+    """Sort les pièces du coffre ; l'échec nomme la pièce."""
+    pieces: dict[str, bytes] = {}
+    for name in names:
+        try:
+            pieces[name] = vault.read(entry, name)
+        except GpgKeysError as error:
+            msg = f"{name} : {error}"
+            raise GpgKeysError(msg) from error
+    return pieces
+
+
+def _inspect_piece(name: str, data: bytes, base: Path, ctx: Ctx) -> Key:
+    """``inspect_export`` dont l'échec nomme la pièce."""
+    try:
+        return inspect_export(data, base, ctx)
+    except GpgKeysError as error:
+        msg = f"{name} : {error}"
+        raise GpgKeysError(msg) from error
+
+
+def _check_identity(name: str, key: Key, fingerprint: str, keyring: Keyring) -> None:
+    """Même maître que prévu, et toutes les sous-clés secrètes du trousseau."""
+    if key.fingerprint != fingerprint:
+        msg = f"{name} : autre empreinte que {fingerprint}"
+        raise GpgKeysError(msg)
+    held = {sub.fingerprint for sub in key.subkeys if sub.has_secret}
+    expected = {
+        sub.fingerprint
+        for known in keyring.list_secret()
+        if known.fingerprint == fingerprint
+        for sub in known.subkeys
+    }
+    if not held or held != expected:
+        msg = f"{name} : sous-clés secrètes différentes de celles du trousseau"
+        raise GpgKeysError(msg)
+
+
+def _check_no_master_piece(vault: Vault, fingerprint: str) -> None:
+    """Aucune pièce propre au coffre maître dans celui des sous-clés.
+
+    À n'appeler qu'après une lecture réussie (voir ``Vault.contains``).
+    """
+    shared = ATTACHMENTS[VaultKind.SUBKEYS]
+    for name in ATTACHMENTS[VaultKind.MASTER]:
+        if name not in shared and vault.contains(fingerprint, name):
+            msg = f"{name} : n'a rien à faire dans le coffre des sous-clés"
+            raise GpgKeysError(msg)
