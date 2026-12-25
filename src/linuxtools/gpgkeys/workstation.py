@@ -3,15 +3,46 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import enum
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.gpgkeys import runtime
+
+
+class _Step(enum.StrEnum):
+    """Étapes qui écrivent sur le poste, dans leur ordre d'exécution."""
+
+    IMPORT = "import des sous-clés"
+    TRUST = "confiance ultime"
+    CHECK = "contrôle du trousseau"
+    PROOF = "essai de signature et de chiffrement"
+    CONF = "réglages gpg.conf"
+
+
+@contextlib.contextmanager
+def _step(step: _Step, ctx: runtime.Ctx) -> Iterator[None]:
+    """Annonce l'étape et son résultat ; en échec après l'import, dresse le bilan."""
+    ctx.say(f"Étape : {step}\n")
+    try:
+        yield
+    except BaseException:  # Ctrl-C compris ; l'exception est toujours relancée.
+        steps = list(_Step)
+        index = steps.index(step)
+        if index:
+            ctx.say(
+                f"Fait : {', '.join(steps[:index])}.\n"
+                f"Reste : {', '.join(steps[index:])}.\n"
+                "Relancer la même commande est sans danger.\n"
+            )
+        raise
+    ctx.say(f"  {step} : terminé\n")
 
 
 def read_subkeys(
@@ -87,10 +118,14 @@ def import_subkeys(
     if ctx.ask("Importer ces sous-clés ? (oui/non) ").strip() != "oui":
         msg = "import abandonné, rien n'est modifié"
         raise runtime.GpgKeysError(msg)
-    keyring.import_key(data)
-    keyring.trust_ultimate(key.fingerprint)
-    _check_imported(keyring, key.fingerprint)
-    keyring.prove(key.fingerprint)
+    with _step(_Step.IMPORT, ctx):
+        keyring.import_key(data)
+    with _step(_Step.TRUST, ctx):
+        keyring.trust_ultimate(key.fingerprint)
+    with _step(_Step.CHECK, ctx):
+        _check_imported(keyring, key.fingerprint)
+    with _step(_Step.PROOF, ctx):
+        keyring.prove(key.fingerprint)
 
 
 def _check_imported(keyring: runtime.Keyring, fingerprint: str) -> None:
@@ -204,6 +239,7 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
         base = Path(temporary)
         password = ctx.ask_secret(f"Mot de passe du coffre {vault_path.name} : ")
         data, key = read_subkeys(vault_path, password, base, ctx)
+        ctx.say("Coffre lu et contrôlé : sous-clés seules, sans la clé maître.\n")
         home = Path(ctx.environ.get("GNUPGHOME") or Path.home() / ".gnupg")
         if dry_run:
             ctx.say(
@@ -214,9 +250,12 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
             # gpg --homedir échoue sur un dossier absent (poste neuf).
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             import_subkeys(runtime.Keyring(home, ctx), data, key, ctx)
-        propose_gpg_conf(home, ctx, dry_run=dry_run)
-        if not dry_run:
-            _recap(key, ctx)
+        if dry_run:
+            propose_gpg_conf(home, ctx, dry_run=True)
+            return
+        with _step(_Step.CONF, ctx):
+            propose_gpg_conf(home, ctx, dry_run=False)
+        _recap(key, ctx)
 
 
 def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:

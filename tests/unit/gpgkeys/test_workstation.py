@@ -637,3 +637,90 @@ def test_default_ctx_pose_gpg_tty_sur_un_terminal(
     assert (ctx.run, ctx.ask_secret) == (runtime.default_run, runtime.ask_password)
     assert (ctx.root, ctx.ask) == (Path("/"), input)
     assert capsys.readouterr().out == "bonjour"
+
+
+def _failing(
+    home: Path, verb: str, error: type[BaseException] | None = None
+) -> FakeSystem:
+    """Poste dont la commande gpg ``verb`` échoue, ou lève ``error``."""
+    system = _machine(home)
+    served = system.reply
+
+    def reply(call: Call) -> Reply:
+        if call.argv[1:3] == ["--homedir", str(home)] and verb in call.argv:
+            if error is not None:
+                raise error
+            return 2, b"SORTIE-DE-GPG"
+        return served(call)
+
+    system.reply = reply
+    return system
+
+
+def _run_import(tmp_path: Path, system: FakeSystem) -> tuple[int, str]:
+    """Lance la commande sur un poste jetable : code retour et messages."""
+    code = workstation.main(["import", str(tmp_path / VAULT)], _poste(system, tmp_path))
+    return code, "".join(system.said)
+
+
+def test_main_annonce_chaque_etape_et_son_resultat(tmp_path: Path) -> None:
+    code, said = _run_import(tmp_path, _machine(tmp_path / "gnupg"))
+
+    assert code == 0
+    for step in (
+        "import des sous-clés",
+        "confiance ultime",
+        "contrôle du trousseau",
+        "essai de signature et de chiffrement",
+        "réglages gpg.conf",
+    ):
+        assert f"Étape : {step}\n" in said
+        assert f"  {step} : terminé\n" in said
+    assert "sans danger" not in said
+
+
+def test_main_echec_de_l_essai_dit_le_fait_et_le_restant(tmp_path: Path) -> None:
+    code, said = _run_import(tmp_path, _failing(tmp_path / "gnupg", "--clearsign"))
+
+    assert code == 1
+    assert (
+        "Fait : import des sous-clés, confiance ultime, contrôle du trousseau.\n"
+    ) in said
+    assert "Reste : essai de signature et de chiffrement, réglages gpg.conf.\n" in said
+    assert "Relancer la même commande est sans danger." in said
+    assert "signature d'essai (code 2)" in said
+    assert "SORTIE-DE-GPG" not in said
+    assert "DETAIL-STDERR" not in said
+
+
+def test_main_interruption_apres_import_dit_le_fait_et_le_restant(
+    tmp_path: Path,
+) -> None:
+    system = _failing(tmp_path / "gnupg", "--import-ownertrust", KeyboardInterrupt)
+
+    code, said = _run_import(tmp_path, system)
+
+    assert code == 1
+    assert "Fait : import des sous-clés.\n" in said
+    assert "Reste : confiance ultime, " in said
+    assert "Relancer la même commande est sans danger." in said
+    assert said.endswith("Interrompu.\n")
+
+
+def test_main_echec_de_gpg_conf_dit_le_fait_et_le_restant(tmp_path: Path) -> None:
+    (tmp_path / "gnupg" / "gpg.conf").mkdir(parents=True)
+
+    code, said = _run_import(tmp_path, _machine(tmp_path / "gnupg"))
+
+    assert code == 1
+    assert "essai de signature et de chiffrement.\n" in said
+    assert "Reste : réglages gpg.conf.\n" in said
+    assert "sans danger" in said
+
+
+def test_main_echec_de_l_import_n_annonce_rien_de_fait(tmp_path: Path) -> None:
+    code, said = _run_import(tmp_path, _failing(tmp_path / "gnupg", "--import"))
+
+    assert code == 1
+    assert "import de la clé (code 2)" in said
+    assert "Fait :" not in said

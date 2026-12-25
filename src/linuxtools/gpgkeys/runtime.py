@@ -56,6 +56,23 @@ _PROOF = b"linuxtools-gpgkeys : preuve\n"
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
 # Jusqu'au point de montage : id, parent, majeur:mineur, racine, point.
 _MOUNT_FIELDS = 5
+# Nom de l'opération d'une commande gpg, pour les messages d'erreur.
+_OPERATIONS = {
+    "--list-secret-keys": "lecture des clés secrètes",
+    "--list-keys": "lecture des clés publiques",
+    "--quick-generate-key": "génération de la clé maître",
+    "--quick-add-key": "ajout d'une sous-clé",
+    "--export": "export de la clé publique",
+    "--export-secret-keys": "export de la clé secrète",
+    "--export-secret-subkeys": "export des sous-clés",
+    "--dearmor": "conversion en binaire",
+    "--import": "import de la clé",
+    "--import-ownertrust": "accord de la confiance",
+    "--clearsign": "signature d'essai",
+    "--verify": "vérification de la signature d'essai",
+    "--encrypt": "chiffrement d'essai",
+    "--decrypt": "déchiffrement d'essai",
+}
 
 
 class GpgKeysError(Exception):
@@ -358,7 +375,7 @@ class Keyring:
         """Comme ``_gpg``, mais une sortie vide vaut échec."""
         output = self._gpg(args, data)
         if not output:
-            msg = "gpg n'a rien rendu : sortie vide"
+            msg = f"gpg n'a rien rendu : {_operation(args)}, sortie vide"
             raise GpgKeysError(msg)
         return output
 
@@ -384,9 +401,14 @@ class Keyring:
             raise GpgKeysError(msg) from error
         if result.returncode != 0:
             # La sortie peut porter du secret : seul le code est rapporté.
-            msg = f"gpg a échoué (code {result.returncode})"
+            msg = f"gpg a échoué : {_operation(args)} (code {result.returncode})"
             raise GpgKeysError(msg)
         return result.stdout
+
+
+def _operation(args: Sequence[str]) -> str:
+    """Nom de l'opération : la première option connue précède toute saisie."""
+    return next(_OPERATIONS[arg] for arg in args if arg in _OPERATIONS)
 
 
 def inspect_export(data: bytes, base: Path, ctx: Ctx) -> Key:

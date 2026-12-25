@@ -308,3 +308,31 @@ def test_aucun_argument_ne_porte_la_phrase(tmp_path: Path, system: FakeSystem) -
     home = ["--homedir", str(tmp_path / "gnupg")]
     assert [c.argv for c in system.calls if c.argv[1:3] != home] == []
     assert len(system.calls) == 14
+
+
+@pytest.mark.parametrize(
+    ("method", "args", "operation"),
+    [
+        ("import_key", (b"CLE",), "import de la clé"),
+        ("trust_ultimate", ("A" * 40,), "accord de la confiance"),
+        ("list_secret", (), "lecture des clés secrètes"),
+        ("list_public", (), "lecture des clés publiques"),
+        ("generate_primary", ("--decrypt",), "génération de la clé maître"),
+        ("add_subkey", ("A" * 40, "ed25519", "sign", "2y"), "ajout d'une sous-clé"),
+        ("export_public", ("A" * 40,), "export de la clé publique"),
+        ("export_secret", ("A" * 40,), "export de la clé secrète"),
+        ("export_secret_subkeys", ("A" * 40,), "export des sous-clés"),
+        ("dearmor", (b"CLE",), "conversion en binaire"),
+        ("prove", ("A" * 40,), "signature d'essai"),
+    ],
+)
+def test_erreur_gpg_nomme_l_operation(
+    tmp_path: Path, method: str, args: tuple[object, ...], operation: str
+) -> None:
+    system = FakeSystem(reply=lambda _call: (2, b"SORTIE-DE-GPG"))
+    keyring = runtime.Keyring(tmp_path, system.ctx(tmp_path))
+
+    with pytest.raises(runtime.GpgKeysError) as caught:
+        getattr(keyring, method)(*args)
+
+    assert str(caught.value) == f"gpg a échoué : {operation} (code 2)"
