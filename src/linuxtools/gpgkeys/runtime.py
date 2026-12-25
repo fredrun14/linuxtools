@@ -7,7 +7,9 @@ binaires en chemins absolus. Aucun journal.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +41,7 @@ weak-digest SHA1
 export-options export-minimal
 """
 AGENT_CONF = "no-allow-external-cache\n"
+MAX_EXPORT_BYTES = 1_000_000
 # Donnée fixe signée puis chiffrée pour prouver que les sous-clés servent.
 _PROOF = b"linuxtools-gpgkeys : preuve\n"
 
@@ -358,3 +361,41 @@ class Keyring:
             msg = f"gpg a échoué (code {result.returncode})"
             raise GpgKeysError(msg)
         return result.stdout
+
+
+def inspect_export(data: bytes, base: Path, ctx: Ctx) -> Key:
+    """Dit ce que contient un fichier de clé, par import dans un trousseau jetable.
+
+    ``--show-keys`` affiche de la même façon une maître secrète et une maître
+    absente : seul un import les distingue.
+
+    Args:
+        data: Contenu du fichier de clé.
+        base: Dossier en mémoire, à chemin court, où créer le trousseau jetable.
+        ctx: Accès système.
+
+    Returns:
+        L'unique clé secrète importée.
+
+    Raises:
+        GpgKeysError: Si gpg échoue ou si le fichier ne porte pas exactement une
+            clé secrète, ou dépasse ``MAX_EXPORT_BYTES``.
+    """
+    if len(data) > MAX_EXPORT_BYTES:
+        msg = f"fichier de clé trop gros (plus de {MAX_EXPORT_BYTES} octets)"
+        raise GpgKeysError(msg)
+    # Nom court : le chemin du socket de l'agent est limité en longueur.
+    home = Path(tempfile.mkdtemp(prefix="g-", dir=base))
+    keyring = Keyring(home, ctx)
+    try:
+        keyring.import_key(data)
+        keys = keyring.list_secret()
+    finally:
+        try:
+            keyring.kill_agent()
+        finally:
+            shutil.rmtree(home)
+    if len(keys) != 1:
+        msg = f"une seule clé secrète attendue, {len(keys)} trouvées"
+        raise GpgKeysError(msg)
+    return keys[0]
