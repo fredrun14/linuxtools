@@ -8,11 +8,14 @@ binaires en chemins absolus. Aucun journal.
 from __future__ import annotations
 
 import enum
+import getpass
 import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -784,3 +787,39 @@ def check_no_master_piece(vault: Vault, fingerprint: str) -> None:
         if name not in shared and vault.contains(fingerprint, name):
             msg = f"{name} : n'a rien à faire dans le coffre des sous-clés"
             raise GpgKeysError(msg)
+
+
+def ask_password(prompt: str) -> str:
+    """Saisit un mot de passe sans écho.
+
+    Raises:
+        GpgKeysError: Si la saisie ne peut pas être masquée.
+    """
+    try:
+        with warnings.catch_warnings():
+            # Sans terminal, getpass avertit puis lit en clair : on refuse avant.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass(prompt)
+    except getpass.GetPassWarning as error:
+        msg = "saisie masquée impossible : lancer la commande dans un terminal"
+        raise GpgKeysError(msg) from error
+
+
+def _say(text: str) -> None:
+    """Écrit sur la sortie standard."""
+    sys.stdout.write(text)
+
+
+def default_ctx() -> Ctx:
+    """Accès système réels, avec ``GPG_TTY`` si l'entrée est un terminal."""
+    environ = dict(os.environ)
+    if sys.stdin.isatty():
+        environ["GPG_TTY"] = os.ttyname(sys.stdin.fileno())
+    return Ctx(
+        run=default_run,
+        ask=input,
+        ask_secret=ask_password,
+        say=_say,
+        root=Path("/"),
+        environ=environ,
+    )

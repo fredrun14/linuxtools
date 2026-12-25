@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
+import getpass
 import os
+import subprocess
+import sys
+import warnings
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -366,3 +372,208 @@ def test_import_subkeys_sec_diese_reimporte_et_accorde_la_confiance(
         "--encrypt",
         "--decrypt",
     ]
+
+
+@pytest.mark.parametrize("argv", [[], ["import"], ["autre"]])
+def test_main_usage_rend_2(tmp_path: Path, system: FakeSystem, argv: list[str]) -> None:
+    assert workstation.main(argv, system.ctx(tmp_path)) == 2
+    assert system.calls == []
+
+
+def _poste(system: FakeSystem, tmp_path: Path, **environ: str) -> runtime.Ctx:
+    """``Ctx`` d'un poste jetable qui confirme et donne le mot de passe."""
+    (tmp_path / "run").mkdir(exist_ok=True)
+    env = {
+        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+        "GNUPGHOME": str(tmp_path / "gnupg"),
+        **environ,
+    }
+    return dataclasses.replace(
+        system.ctx(tmp_path),
+        ask=lambda _prompt: "oui",
+        ask_secret=lambda _prompt: PASSWORD,
+        environ={name: value for name, value in env.items() if value},
+    )
+
+
+def test_main_echec_rend_1(tmp_path: Path, system: FakeSystem) -> None:
+    ctx = _poste(system, tmp_path)
+
+    assert workstation.main(["import", str(tmp_path / "coffre.kdbx")], ctx) == 1
+    assert "nom attendu" in "".join(system.said)
+
+
+def test_main_gpgconf_introuvable_rend_1(tmp_path: Path) -> None:
+    """``kill_agent`` laisse remonter l'``OSError`` : message, jamais de trace."""
+    fake, _ = _system(_listing(FPR))
+
+    def run(
+        argv: Sequence[str],
+        data: bytes | None,
+        env: Mapping[str, str],
+        pass_fds: tuple[int, ...],
+    ) -> subprocess.CompletedProcess[bytes]:
+        if argv[0] == runtime.GPGCONF:
+            raise FileNotFoundError(errno.ENOENT, "introuvable", argv[0])
+        return fake.run(argv, data, env, pass_fds)
+
+    ctx = dataclasses.replace(_poste(fake, tmp_path), run=run)
+
+    assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 1
+    assert runtime.GPGCONF in "".join(fake.said)
+    assert list((tmp_path / "run").iterdir()) == []
+
+
+@pytest.mark.parametrize("runtime_dir", ["", None], ids=["vide", "absent"])
+def test_main_sans_xdg_runtime_dir_refuse(
+    tmp_path: Path, system: FakeSystem, runtime_dir: str | None
+) -> None:
+    ctx = _poste(system, tmp_path, XDG_RUNTIME_DIR="")
+    if runtime_dir == "":
+        ctx = dataclasses.replace(ctx, environ={**ctx.environ, "XDG_RUNTIME_DIR": ""})
+
+    assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 1
+    assert "XDG_RUNTIME_DIR" in "".join(system.said)
+    assert system.calls == []
+
+
+def _machine(home: Path) -> FakeSystem:
+    """Coffre des sous-clés, trousseau jetable et trousseau ``home`` du poste."""
+    coffre, _ = _system(_secret_listing(*SIGN_ENCR))
+    poste = _trousseau(_secret_listing(*SIGN_ENCR))
+
+    def reply(call: Call) -> Reply:
+        if call.argv[1:3] == ["--homedir", str(home)]:
+            return poste.reply(call)
+        return coffre.reply(call)
+
+    return FakeSystem(reply=reply)
+
+
+def _on_keyring(system: FakeSystem, home: Path) -> list[str]:
+    """Commandes lancées sur le trousseau ``home``."""
+    return [c.argv[6] for c in system.calls if c.argv[1:3] == ["--homedir", str(home)]]
+
+
+def test_main_dry_run_ne_touche_pas_le_trousseau(tmp_path: Path) -> None:
+    home = tmp_path / "gnupg"
+    system = _machine(home)
+
+    code = workstation.main(
+        ["import", str(tmp_path / VAULT), "--dry-run"], _poste(system, tmp_path)
+    )
+
+    said = "".join(system.said)
+    assert code == 0
+    assert _on_keyring(system, home) == []
+    assert not home.exists()
+    assert "Simulation" in said
+    assert FPR in said
+
+
+def test_main_importe_et_cree_le_trousseau_absent(tmp_path: Path) -> None:
+    """``gpg --homedir`` échoue sur un dossier absent : poste neuf."""
+    home = tmp_path / "gnupg"
+    system = _machine(home)
+
+    code = workstation.main(["import", str(tmp_path / VAULT)], _poste(system, tmp_path))
+
+    assert code == 0
+    assert home.stat().st_mode & 0o777 == 0o700
+    assert _on_keyring(system, home)[1:3] == ["--import", "--import-ownertrust"]
+    assert (home / "gpg.conf").read_text("utf-8") == runtime.GPG_CONF
+    assert list((tmp_path / "run").iterdir()) == []
+
+
+def test_main_sans_gnupghome_vise_dot_gnupg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = tmp_path / ".gnupg"
+    system = _machine(home)
+    ctx = _poste(system, tmp_path, GNUPGHOME="")
+
+    assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 0
+    assert "--import" in _on_keyring(system, home)
+
+
+def test_recap_sans_secret(tmp_path: Path) -> None:
+    home = tmp_path / "gnupg"
+    coffre, _ = _system(_secret_listing(("s", "1798761600", "+"), ("e", "", "+")))
+    poste = _trousseau(_secret_listing(*SIGN_ENCR))
+
+    def reply(call: Call) -> Reply:
+        if call.argv[1:3] == ["--homedir", str(home)]:
+            return poste.reply(call)
+        return coffre.reply(call)
+
+    system = FakeSystem(reply=reply)
+
+    workstation.main(["import", str(tmp_path / VAULT)], _poste(system, tmp_path))
+
+    recap = "".join(system.said).partition("Import terminé")[2]
+    assert FPR in recap
+    assert "signature : expire le 2027-01-01" in recap
+    assert "chiffrement : sans expiration" in recap
+    assert f"gpg --edit-key {FPR} passwd" in recap
+    said = "".join(system.said)
+    assert PASSWORD not in said
+    assert "SOUS-CLES" not in said
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, EOFError])
+def test_main_interruption_rend_1(
+    tmp_path: Path, system: FakeSystem, interruption: type[BaseException]
+) -> None:
+    def interrupt(_prompt: str) -> str:
+        raise interruption
+
+    ctx = dataclasses.replace(_poste(system, tmp_path), ask_secret=interrupt)
+
+    assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 1
+    assert "Interrompu" in "".join(system.said)
+    assert list((tmp_path / "run").iterdir()) == []
+
+
+def test_ask_password_refuse_sans_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fallback(_prompt: str) -> str:
+        warnings.warn("écho actif", getpass.GetPassWarning, stacklevel=1)
+        return "lu en clair"
+
+    monkeypatch.setattr(getpass, "getpass", fallback)
+
+    with pytest.raises(runtime.GpgKeysError, match="terminal"):
+        runtime.ask_password("Mot de passe : ")
+
+
+def test_ask_password_rend_la_saisie(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: f"saisi:{prompt}")
+
+    assert runtime.ask_password("p") == "saisi:p"
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_default_ctx_pose_gpg_tty_sur_un_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    terminal: bool,
+) -> None:
+    class Stdin:
+        def isatty(self) -> bool:
+            return terminal
+
+        def fileno(self) -> int:
+            return 0
+
+    monkeypatch.setattr(sys, "stdin", Stdin())
+    monkeypatch.setattr(os, "ttyname", lambda _fd: "/dev/pts/essai")
+    monkeypatch.delenv("GPG_TTY", raising=False)
+
+    ctx = runtime.default_ctx()
+    ctx.say("bonjour")
+
+    assert ctx.environ.get("GPG_TTY") == ("/dev/pts/essai" if terminal else None)
+    assert (ctx.run, ctx.ask_secret) == (runtime.default_run, runtime.ask_password)
+    assert (ctx.root, ctx.ask) == (Path("/"), input)
+    assert capsys.readouterr().out == "bonjour"

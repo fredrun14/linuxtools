@@ -15,6 +15,7 @@ PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 COMMANDES = {
     "linuxtools-keepassxc": "linuxtools.keepassxc.cli:main",
     "linuxtools-chain": "linuxtools.chain.__main__:main",
+    "linuxtools-gpgkeys": "linuxtools.gpgkeys.workstation:main",
 }
 # Aide de ssh-add (SSH_ASKPASS) : sans argument ni --help
 SCRIPTS_ATTENDUS = {

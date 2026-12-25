@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
+import sys
+import tempfile
 import time
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
+from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.gpgkeys import runtime
 
 _VAULT_NAME = re.compile(r"gpg-([0-9A-F]{40})-sous-cles\.kdbx")
@@ -155,3 +161,83 @@ def _show_missing(path: Path, ctx: runtime.Ctx) -> None:
         return
     ctx.say(f"{path} existe, rien n'y est modifié. Lignes absentes :\n")
     ctx.say("".join(f"{line}\n" for line in missing))
+
+
+def main(argv: Sequence[str] | None = None, ctx: runtime.Ctx | None = None) -> int:
+    """``linuxtools-gpgkeys import <coffre.kdbx> [--dry-run]``.
+
+    Args:
+        argv: Arguments (``sys.argv[1:]`` si None).
+        ctx: Accès système (ceux du processus si None).
+
+    Returns:
+        0 succès, 1 refus ou échec, 2 erreur d'usage.
+    """
+    parser = argparse.ArgumentParser(
+        prog="linuxtools-gpgkeys",
+        description="Importe sur ce poste les sous-clés GPG sauvegardées.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    importer = subparsers.add_parser("import", help="Importer un coffre de sous-clés.")
+    importer.add_argument("vault", type=Path, metavar="coffre.kdbx")
+    add_dry_run_argument(importer)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    ctx = ctx or runtime.default_ctx()
+    try:
+        _import_vault(args.vault, ctx, dry_run=args.dry_run)
+    except (runtime.GpgKeysError, OSError) as error:
+        # OSError : gpgconf introuvable à l'arrêt d'un agent, dossier inaccessible.
+        ctx.say(f"Erreur : {error}\n")
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        ctx.say("\nInterrompu.\n")
+        return 1
+    return 0
+
+
+def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
+    """Enchaîne la lecture du coffre, l'import et ``gpg.conf``."""
+    runtime_dir = ctx.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        msg = "XDG_RUNTIME_DIR n'est pas défini : pas de dossier en mémoire"
+        raise runtime.GpgKeysError(msg)
+    with tempfile.TemporaryDirectory(prefix="gk-", dir=runtime_dir) as temporary:
+        base = Path(temporary)
+        password = ctx.ask_secret(f"Mot de passe du coffre {vault_path.name} : ")
+        data, key = read_subkeys(vault_path, password, base, ctx)
+        home = Path(ctx.environ.get("GNUPGHOME") or Path.home() / ".gnupg")
+        if dry_run:
+            ctx.say(
+                f"Simulation : les sous-clés de {key.fingerprint} seraient importées "
+                f"dans {home}, avec la confiance ultime, puis contrôlées.\n"
+            )
+        else:
+            # gpg --homedir échoue sur un dossier absent (poste neuf).
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            import_subkeys(runtime.Keyring(home, ctx), data, key, ctx)
+        propose_gpg_conf(home, ctx, dry_run=dry_run)
+        if not dry_run:
+            _recap(key, ctx)
+
+
+def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:
+    """Résume l'import, sans aucun secret."""
+    ctx.say(f"Import terminé : {key.fingerprint}\n")
+    labels = {"s": "signature", "e": "chiffrement", "a": "authentification"}
+    for sub in key.subkeys:
+        end = "sans expiration"
+        if sub.expires is not None:
+            end = f"expire le {datetime.fromtimestamp(sub.expires, tz=UTC).date()}"
+        usage = ", ".join(labels[c] for c in sub.capabilities if c in labels)
+        ctx.say(f"  {usage} : {end}\n")
+    ctx.say(
+        "Option, pour une phrase propre à ce poste : "
+        f"gpg --edit-key {key.fingerprint} passwd\n"
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
