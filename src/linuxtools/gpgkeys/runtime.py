@@ -16,6 +16,32 @@ GPG = "/usr/bin/gpg"
 GPGCONF = "/usr/bin/gpgconf"
 KEEPASSXC_CLI = "/usr/bin/keepassxc-cli"
 
+# Bloc « ~/.gnupg/gpg.conf » du workflow 2026 (§ 2), à l'identique.
+GPG_CONF = """\
+# Affichage
+keyid-format 0xlong
+with-fingerprint
+list-options show-uid-validity
+verify-options show-uid-validity
+
+# Préférences, du plus fort au plus faible
+personal-cipher-preferences AES256 AES192 AES
+personal-digest-preferences SHA512 SHA384 SHA256
+personal-compress-preferences ZLIB BZIP2 ZIP Uncompressed
+default-preference-list SHA512 SHA384 SHA256 AES256 AES192 AES ZLIB BZIP2 ZIP \
+Uncompressed
+
+# Certifications
+cert-digest-algo SHA512
+weak-digest SHA1
+
+# Exports sans les signatures de tiers
+export-options export-minimal
+"""
+AGENT_CONF = "no-allow-external-cache\n"
+# Donnée fixe signée puis chiffrée pour prouver que les sous-clés servent.
+_PROOF = b"linuxtools-gpgkeys : preuve\n"
+
 
 class GpgKeysError(Exception):
     """Refus ou échec, avec un message destiné à l'utilisateur."""
@@ -149,3 +175,186 @@ def _key(primary: dict[str, str], subkeys: list[dict[str, str]]) -> Key:
             for sub in subkeys
         ),
     )
+
+
+class Keyring:
+    """Trousseau GnuPG d'un dossier donné, toujours passé par ``--homedir``."""
+
+    def __init__(self, home: Path, ctx: Ctx) -> None:
+        self._home = home
+        self._ctx = ctx
+
+    def setup(self) -> None:
+        """Crée le dossier en 0700 avec ses ``gpg.conf`` et ``gpg-agent.conf``.
+
+        Les deux fichiers sont réécrits : réservé à un trousseau dédié à l'outil,
+        jamais à celui de l'utilisateur.
+
+        Raises:
+            GpgKeysError: Si le dossier ou un fichier ne peut pas être écrit.
+        """
+        try:
+            self._home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._home.chmod(0o700)
+            (self._home / "gpg.conf").write_text(GPG_CONF, encoding="utf-8")
+            (self._home / "gpg-agent.conf").write_text(AGENT_CONF, encoding="utf-8")
+        except OSError as error:
+            msg = f"trousseau {self._home} impossible à préparer : {error.strerror}"
+            raise GpgKeysError(msg) from error
+
+    def list_secret(self) -> list[Key]:
+        """Liste les clés secrètes du trousseau (liste vide permise).
+
+        Raises:
+            GpgKeysError: Si gpg échoue.
+        """
+        output = self._gpg(["--with-colons", "--list-secret-keys"])
+        return parse_keys(output.decode("utf-8", errors="replace"))
+
+    def generate_primary(self, uid: str) -> None:
+        """Génère la clé maître : ed25519, certification seule, sans expiration.
+
+        Args:
+            uid: Identité « Nom <adresse> ».
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou si la phrase est annulée.
+        """
+        self._gpg(["--quick-generate-key", "--", uid, "ed25519", "cert", "never"])
+
+    def add_subkey(
+        self, fingerprint: str, algorithm: str, usage: str, expire: str
+    ) -> None:
+        """Ajoute une sous-clé à la clé maître.
+
+        Args:
+            fingerprint: Empreinte de la maître.
+            algorithm: ``ed25519`` ou ``cv25519``.
+            usage: ``sign``, ``encr`` ou ``auth``.
+            expire: Durée de validité, par exemple ``2y``.
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou si la phrase est annulée.
+        """
+        self._gpg(["--quick-add-key", "--", fingerprint, algorithm, usage, expire])
+
+    def export_public(self, fingerprint: str) -> bytes:
+        """Exporte la clé publique en ASCII.
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou n'exporte rien.
+        """
+        return self._output(["--armor", "--export", "--", fingerprint])
+
+    def export_secret(self, fingerprint: str) -> bytes:
+        """Exporte la clé secrète complète en ASCII.
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou n'exporte rien.
+        """
+        return self._output(["--armor", "--export-secret-keys", "--", fingerprint])
+
+    def export_secret_subkeys(self, fingerprint: str) -> bytes:
+        """Exporte les sous-clés secrètes, sans la maître, en ASCII.
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou n'exporte rien.
+        """
+        return self._output(["--armor", "--export-secret-subkeys", "--", fingerprint])
+
+    def dearmor(self, armored: bytes) -> bytes:
+        """Rend la forme binaire d'un bloc ASCII.
+
+        Raises:
+            GpgKeysError: Si gpg échoue ou ne rend rien.
+        """
+        return self._output(["--dearmor"], armored)
+
+    def revocation(self, fingerprint: str) -> bytes:
+        """Lit le certificat de révocation créé par GnuPG à la génération.
+
+        Raises:
+            GpgKeysError: Si le certificat est absent, illisible ou vide.
+        """
+        path = self._home / "openpgp-revocs.d" / f"{fingerprint}.rev"
+        try:
+            certificate = path.read_bytes()
+        except OSError as error:
+            msg = f"certificat de révocation illisible : {path} ({error.strerror})"
+            raise GpgKeysError(msg) from error
+        if not certificate:
+            msg = f"certificat de révocation vide : {path}"
+            raise GpgKeysError(msg)
+        return certificate
+
+    def import_key(self, data: bytes) -> None:
+        """Importe une clé dans le trousseau.
+
+        Raises:
+            GpgKeysError: Si gpg échoue.
+        """
+        self._gpg(["--import"], data)
+
+    def trust_ultimate(self, fingerprint: str) -> None:
+        """Accorde la confiance ultime à cette seule empreinte.
+
+        Raises:
+            GpgKeysError: Si gpg échoue.
+        """
+        self._gpg(["--import-ownertrust"], f"{fingerprint}:6:\n".encode("ascii"))
+
+    def prove(self, fingerprint: str) -> None:
+        """Prouve que les sous-clés signent, chiffrent et déchiffrent.
+
+        Raises:
+            GpgKeysError: Au premier échec, ou si le clair relu diffère.
+        """
+        signed = self._output(["--local-user", fingerprint, "--clearsign"], _PROOF)
+        self._gpg(["--verify"], signed)
+        cipher = self._output(["--encrypt", "--recipient", fingerprint], _PROOF)
+        if self._output(["--decrypt"], cipher) != _PROOF:
+            msg = "la donnée déchiffrée diffère de la donnée chiffrée"
+            raise GpgKeysError(msg)
+
+    def kill_agent(self) -> None:
+        """Arrête les démons de ce trousseau, sans échouer s'il n'y en a pas."""
+        self._ctx.run(
+            [GPGCONF, "--homedir", str(self._home), "--kill", "all"],
+            None,
+            self._ctx.environ,
+            (),
+        )
+
+    def _output(self, args: Sequence[str], data: bytes | None = None) -> bytes:
+        """Comme ``_gpg``, mais une sortie vide vaut échec."""
+        output = self._gpg(args, data)
+        if not output:
+            msg = "gpg n'a rien rendu : sortie vide"
+            raise GpgKeysError(msg)
+        return output
+
+    def _gpg(self, args: Sequence[str], data: bytes | None = None) -> bytes:
+        """Lance gpg sur ce trousseau et rend sa sortie standard."""
+        try:
+            result = self._ctx.run(
+                [
+                    GPG,
+                    "--homedir",
+                    str(self._home),
+                    "--charset",
+                    "utf-8",
+                    "--batch",
+                    *args,
+                ],
+                data,
+                self._ctx.environ,
+                (),
+            )
+        except OSError as error:
+            msg = f"{GPG} ne peut pas être lancé : {error.strerror}"
+            raise GpgKeysError(msg) from error
+        if result.returncode != 0:
+            # La sortie peut porter du secret : seul le code est rapporté.
+            msg = f"gpg a échoué (code {result.returncode})"
+            raise GpgKeysError(msg)
+        return result.stdout
