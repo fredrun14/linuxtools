@@ -22,10 +22,22 @@ def _listing(*fingerprints: str) -> bytes:
     ).encode()
 
 
-def _holding(*fingerprints: str) -> FakeSystem:
+def _public_listing(*fingerprints: str) -> bytes:
+    """Sortie ``--with-colons`` de ``--list-keys``."""
+    return "".join(
+        f"pub:-:255:22:0000:1::::::cESC::::::ed25519:::0:\nfpr:::::::::{fpr}:\n"
+        for fpr in fingerprints
+    ).encode()
+
+
+def _holding(*fingerprints: str, public: tuple[str, ...] = ()) -> FakeSystem:
+    """Trousseau portant ces clés secrètes, plus les clés publiques ``public``."""
+
     def reply(call: Call) -> Reply:
         if "--list-secret-keys" in call.argv:
             return 0, _listing(*fingerprints)
+        if "--list-keys" in call.argv:
+            return 0, _public_listing(*fingerprints, *public)
         return 0, b""
 
     return FakeSystem(reply=reply)
@@ -36,6 +48,13 @@ def test_inspect_export_refuse_deux_cles(tmp_path: Path) -> None:
 
     with pytest.raises(runtime.GpgKeysError, match="2"):
         runtime.inspect_export(b"DEUX", tmp_path, system.ctx(tmp_path))
+
+
+def test_inspect_export_refuse_cle_publique_d_un_tiers(tmp_path: Path) -> None:
+    system = _holding(FIRST, public=(SECOND,))
+
+    with pytest.raises(runtime.GpgKeysError, match="une seule clé"):
+        runtime.inspect_export(b"CLE+TIERS", tmp_path, system.ctx(tmp_path))
 
 
 def test_inspect_export_refuse_trop_gros(tmp_path: Path) -> None:

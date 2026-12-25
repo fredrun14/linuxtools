@@ -214,6 +214,15 @@ class Keyring:
         output = self._gpg(["--with-colons", "--list-secret-keys"])
         return parse_keys(output.decode("utf-8", errors="replace"))
 
+    def list_public(self) -> list[Key]:
+        """Liste toutes les clés du trousseau, avec ou sans partie secrète.
+
+        Raises:
+            GpgKeysError: Si gpg échoue.
+        """
+        output = self._gpg(["--with-colons", "--list-keys"])
+        return parse_keys(output.decode("utf-8", errors="replace"))
+
     def generate_primary(self, uid: str) -> None:
         """Génère la clé maître : ed25519, certification seule, sans expiration.
 
@@ -378,8 +387,8 @@ def inspect_export(data: bytes, base: Path, ctx: Ctx) -> Key:
         L'unique clé secrète importée.
 
     Raises:
-        GpgKeysError: Si gpg échoue ou si le fichier ne porte pas exactement une
-            clé secrète, ou dépasse ``MAX_EXPORT_BYTES``.
+        GpgKeysError: Si gpg échoue, si le fichier ne porte pas exactement une
+            clé, secrète, ou s'il dépasse ``MAX_EXPORT_BYTES``.
     """
     if len(data) > MAX_EXPORT_BYTES:
         msg = f"fichier de clé trop gros (plus de {MAX_EXPORT_BYTES} octets)"
@@ -390,12 +399,18 @@ def inspect_export(data: bytes, base: Path, ctx: Ctx) -> Key:
     try:
         keyring.import_key(data)
         keys = keyring.list_secret()
+        public = keyring.list_public()
     finally:
         try:
             keyring.kill_agent()
         finally:
             shutil.rmtree(home)
-    if len(keys) != 1:
-        msg = f"une seule clé secrète attendue, {len(keys)} trouvées"
+    # La liste publique compte aussi la clé d'un tiers, qui sinon entrerait
+    # dans le trousseau du poste à l'import.
+    if len(keys) != 1 or len(public) != 1:
+        msg = (
+            "une seule clé attendue, avec sa partie secrète : "
+            f"{len(public)} clés dont {len(keys)} secrètes"
+        )
         raise GpgKeysError(msg)
     return keys[0]
