@@ -478,6 +478,26 @@ class Vault:
             GpgKeysError: Si keepassxc-cli échoue ou si la pièce dépasse
                 ``MAX_EXPORT_BYTES``.
         """
+        content = self._export(entry, name)
+        if len(content) > MAX_EXPORT_BYTES:
+            msg = f"pièce jointe trop grosse : {name}"
+            raise GpgKeysError(msg)
+        return content
+
+    def contains(self, entry: str, name: str) -> bool:
+        """Dit si la pièce jointe est dans le coffre, quelle que soit sa taille.
+
+        Tout échec de keepassxc-cli rend ``False`` : à n'appeler qu'après une
+        lecture réussie avec le même mot de passe.
+        """
+        try:
+            self._export(entry, name)
+        except GpgKeysError:
+            return False
+        return True
+
+    def _export(self, entry: str, name: str) -> bytes:
+        """Exporte la pièce en mémoire ; la lit au plus à un octet de la borne."""
         descriptor = os.memfd_create(name)
         try:
             target = f"/proc/self/fd/{descriptor}"
@@ -486,25 +506,9 @@ class Vault:
                 pass_fds=(descriptor,),
             )
             # Un octet de plus que la borne : distingue « à la borne » de « trop ».
-            content = os.pread(descriptor, MAX_EXPORT_BYTES + 1, 0)
+            return os.pread(descriptor, MAX_EXPORT_BYTES + 1, 0)
         finally:
             os.close(descriptor)
-        if len(content) > MAX_EXPORT_BYTES:
-            msg = f"pièce jointe trop grosse : {name}"
-            raise GpgKeysError(msg)
-        return content
-
-    def contains(self, entry: str, name: str) -> bool:
-        """Dit si la pièce jointe peut être lue.
-
-        Tout échec rend ``False`` : à n'appeler qu'après une lecture réussie avec
-        le même mot de passe.
-        """
-        try:
-            self.read(entry, name)
-        except GpgKeysError:
-            return False
-        return True
 
     def _cli(
         self, args: Sequence[str], *, lines: int = 1, pass_fds: tuple[int, ...] = ()
@@ -729,7 +733,7 @@ def verify_vault(  # noqa: PLR0913, PLR0917
             msg = f"{name} : diffère de la clé du trousseau"
             raise GpgKeysError(msg)
     if kind is VaultKind.SUBKEYS:
-        _check_no_master_piece(vault, fingerprint)
+        check_no_master_piece(vault, fingerprint)
 
 
 def _read_pieces(vault: Vault, entry: str, names: Sequence[str]) -> dict[str, bytes]:
@@ -770,7 +774,7 @@ def _check_identity(name: str, key: Key, fingerprint: str, keyring: Keyring) -> 
         raise GpgKeysError(msg)
 
 
-def _check_no_master_piece(vault: Vault, fingerprint: str) -> None:
+def check_no_master_piece(vault: Vault, fingerprint: str) -> None:
     """Aucune pièce propre au coffre maître dans celui des sous-clés.
 
     À n'appeler qu'après une lecture réussie (voir ``Vault.contains``).
