@@ -43,6 +43,7 @@ export-options export-minimal
 """
 AGENT_CONF = "no-allow-external-cache\n"
 MAX_EXPORT_BYTES = 1_000_000
+MIN_FREE_BYTES = 1_048_576
 # Donnée fixe signée puis chiffrée pour prouver que les sous-clés servent.
 _PROOF = b"linuxtools-gpgkeys : preuve\n"
 
@@ -516,3 +517,48 @@ class Vault:
             # Ni sortie ni détail : ils pourraient porter un secret.
             msg = "mot de passe refusé ou coffre altéré"
             raise GpgKeysError(msg)
+
+
+def check_support(path: Path, ctx: Ctx) -> int:
+    """Vérifie LUKS + ext4 sans root et rend le numéro de périphérique.
+
+    Args:
+        path: Dossier du support, là où ira le coffre.
+        ctx: Accès système (``root`` porte ``/sys`` et ``/proc``).
+
+    Returns:
+        Le numéro de périphérique du support.
+
+    Raises:
+        GpgKeysError: Au moindre doute sur le support, avec la raison.
+    """
+    try:
+        if not path.is_dir():
+            msg = f"support refusé, {path} : ce n'est pas un dossier"
+            raise GpgKeysError(msg)
+        device = path.stat().st_dev
+        number = f"{os.major(device)}:{os.minor(device)}"
+        uuid = (ctx.root / "sys/dev/block" / number / "dm/uuid").read_text("ascii")
+        mountinfo = (ctx.root / "proc/self/mountinfo").read_text("utf-8")
+        space = os.statvfs(path)
+    except OSError as error:
+        msg = f"support refusé, {path} : {error.strerror} ({error.filename})"
+        raise GpgKeysError(msg) from error
+    if not uuid.startswith("CRYPT-LUKS"):
+        msg = f"support refusé, {path} : pas un volume LUKS"
+        raise GpgKeysError(msg)
+    types = {
+        line.partition(" - ")[2].split()[0]
+        for line in mountinfo.splitlines()
+        if line.split()[2] == number
+    }
+    if types != {"ext4"}:
+        msg = f"support refusé, {path} : ext4 attendu"
+        raise GpgKeysError(msg)
+    if not os.access(path, os.W_OK):
+        msg = f"support refusé, {path} : pas de droit d'écriture"
+        raise GpgKeysError(msg)
+    if space.f_bavail * space.f_frsize < MIN_FREE_BYTES:
+        msg = f"support refusé, {path} : pas assez de place libre"
+        raise GpgKeysError(msg)
+    return device
