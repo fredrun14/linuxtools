@@ -71,6 +71,28 @@ def test_check_support_refuse_mountinfo_illisible(tmp_path: Path) -> None:
         runtime.check_support(support, ctx)
 
 
+def test_check_support_accepte_un_autre_montage_au_nom_non_utf8(
+    tmp_path: Path,
+) -> None:
+    """F04 : un volume étranger monté sous un nom en latin-1."""
+    support, ctx, device = _support(tmp_path)
+    with (ctx.root / "proc/self/mountinfo").open("ab") as stream:
+        stream.write(b"40 21 0:9 / /media/cl\xe9 rw - vfat /dev/sdz rw\n")
+
+    assert runtime.check_support(support, ctx) == device
+
+
+def test_check_support_refuse_uuid_non_utf8(tmp_path: Path) -> None:
+    support, ctx, device = _support(tmp_path)
+    number = f"{os.major(device)}:{os.minor(device)}"
+    (ctx.root / "sys/dev/block" / number / "dm/uuid").write_bytes(
+        b"CRYPT-LUKS2-cl\xe9\n"
+    )
+
+    with pytest.raises(runtime.GpgKeysError, match=r"dm/uuid illisible"):
+        runtime.check_support(support, ctx)
+
+
 @pytest.mark.parametrize("name", ["absent", "fichier"])
 def test_check_support_refuse_autre_qu_un_dossier(tmp_path: Path, name: str) -> None:
     (tmp_path / "fichier").write_bytes(b"")

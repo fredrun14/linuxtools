@@ -553,10 +553,16 @@ def check_support(path: Path, ctx: Ctx) -> int:
         device = path.stat().st_dev
         number = f"{os.major(device)}:{os.minor(device)}"
         uuid = (ctx.root / "sys/dev/block" / number / "dm/uuid").read_text("ascii")
-        mountinfo = (ctx.root / "proc/self/mountinfo").read_text("utf-8")
+        # Un montage étranger au nom non UTF-8 ne doit pas empêcher la lecture.
+        mountinfo = (ctx.root / "proc/self/mountinfo").read_text(
+            "utf-8", errors="surrogateescape"
+        )
         space = os.statvfs(path)
     except OSError as error:
         msg = f"support refusé, {path} : {error.strerror} ({error.filename})"
+        raise GpgKeysError(msg) from error
+    except UnicodeDecodeError as error:
+        msg = f"support refusé, {path} : dm/uuid illisible"
         raise GpgKeysError(msg) from error
     if not uuid.startswith("CRYPT-LUKS"):
         msg = f"support refusé, {path} : pas un volume LUKS"
