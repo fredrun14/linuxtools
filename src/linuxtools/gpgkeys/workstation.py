@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 
 from linuxtools.gpgkeys import runtime
@@ -49,6 +50,64 @@ def read_subkeys(
         msg = f"{vault_path.name} : aucune sous-clé secrète"
         raise runtime.GpgKeysError(msg)
     return data, key
+
+
+def import_subkeys(
+    keyring: runtime.Keyring, data: bytes, key: runtime.Key, ctx: runtime.Ctx
+) -> None:
+    """Importe les sous-clés, accorde la confiance ultime et prouve l'état final.
+
+    Une clé déjà en ``sec#`` suit le même chemin qu'une clé absente : l'import
+    ajoute les sous-clés nouvelles sans en retirer, et répare une confiance
+    manquante.
+
+    Args:
+        keyring: Trousseau du poste.
+        data: Sous-clés inspectées par ``read_subkeys``.
+        key: Clé que portent ces octets.
+        ctx: Accès système.
+
+    Raises:
+        GpgKeysError: Si la maître secrète est présente, si la confirmation est
+            refusée, si gpg échoue ou si l'état final n'est pas celui attendu.
+    """
+    if any(
+        known.fingerprint == key.fingerprint and known.has_secret
+        for known in keyring.list_secret()
+    ):
+        msg = (
+            f"{key.fingerprint} : la clé maître secrète est présente dans ce "
+            "trousseau, rien n'est modifié"
+        )
+        raise runtime.GpgKeysError(msg)
+    ctx.say(f"Clé à importer : {key.fingerprint}\n")
+    if ctx.ask("Importer ces sous-clés ? (oui/non) ").strip() != "oui":
+        msg = "import abandonné, rien n'est modifié"
+        raise runtime.GpgKeysError(msg)
+    keyring.import_key(data)
+    keyring.trust_ultimate(key.fingerprint)
+    _check_imported(keyring, key.fingerprint)
+    keyring.prove(key.fingerprint)
+
+
+def _check_imported(keyring: runtime.Keyring, fingerprint: str) -> None:
+    """Contrôle l'état du trousseau après l'import."""
+    now = time.time()
+    # Une ancienne sous-clé expirée peut rester : il suffit d'une valide par usage.
+    found = [k for k in keyring.list_secret() if k.fingerprint == fingerprint]
+    if not found or found[0].has_secret:
+        msg = f"contrôle : {fingerprint} attendue sans sa maître secrète (sec#)"
+        raise runtime.GpgKeysError(msg)
+    usable = {
+        usage
+        for sub in found[0].subkeys
+        if sub.has_secret and (sub.expires is None or sub.expires > now)
+        for usage in sub.capabilities
+    }
+    for usage, label in (("s", "signature"), ("e", "chiffrement")):
+        if usage not in usable:
+            msg = f"contrôle : aucune sous-clé de {label} secrète et non expirée"
+            raise runtime.GpgKeysError(msg)
 
 
 def propose_gpg_conf(home: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
