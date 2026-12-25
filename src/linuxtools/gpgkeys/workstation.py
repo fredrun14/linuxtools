@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -48,3 +49,50 @@ def read_subkeys(
         msg = f"{vault_path.name} : aucune sous-clé secrète"
         raise runtime.GpgKeysError(msg)
     return data, key
+
+
+def propose_gpg_conf(home: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
+    """Crée ``gpg.conf`` s'il est absent ; sinon affiche les lignes manquantes.
+
+    Un fichier présent n'est jamais modifié ; la création demande ``oui``.
+
+    Args:
+        home: Dossier du trousseau.
+        ctx: Accès système.
+        dry_run: Annonce la création sans rien demander ni écrire.
+
+    Raises:
+        GpgKeysError: Si le fichier est illisible ou ne peut pas être créé
+            (lien symbolique pendant compris).
+    """
+    path = home / "gpg.conf"
+    try:
+        if path.exists():
+            _show_missing(path, ctx)
+        elif dry_run:
+            ctx.say(f"Simulation : {path} serait proposé à la création.\n")
+        elif ctx.ask(f"Créer {path} ? (oui/non) ").strip() == "oui":
+            # O_EXCL et O_NOFOLLOW : ni remplacement, ni écriture à travers un lien.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            descriptor = os.open(path, flags, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(runtime.GPG_CONF)
+    except OSError as error:
+        msg = f"{path} : {error.strerror}"
+        raise runtime.GpgKeysError(msg) from error
+
+
+def _show_missing(path: Path, ctx: runtime.Ctx) -> None:
+    """Affiche les réglages de ``GPG_CONF`` absents du fichier."""
+    lines = path.read_text("utf-8", errors="replace").splitlines()
+    present = {" ".join(line.split()) for line in lines}
+    missing = [
+        line
+        for line in runtime.GPG_CONF.splitlines()
+        if line and not line.startswith("#") and line not in present
+    ]
+    if not missing:
+        ctx.say(f"{path} porte déjà les réglages.\n")
+        return
+    ctx.say(f"{path} existe, rien n'y est modifié. Lignes absentes :\n")
+    ctx.say("".join(f"{line}\n" for line in missing))

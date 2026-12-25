@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 
@@ -130,3 +131,103 @@ def test_read_subkeys_rend_les_octets_inspectes(tmp_path: Path) -> None:
     assert imported == [b"SOUS-CLES"]
     exports = [c.argv[-2] for c in system.calls if "attachment-export" in c.argv]
     assert exports.count("secret_subkeys.asc") == 1
+
+
+def test_propose_gpg_conf_existant_inchange(tmp_path: Path, system: FakeSystem) -> None:
+    conf = tmp_path / "gpg.conf"
+    conf.write_text("keyid-format   0xlong\n# cert-digest-algo SHA512\n", "utf-8")
+
+    workstation.propose_gpg_conf(tmp_path, system.ctx(tmp_path), dry_run=False)
+
+    assert conf.read_text("utf-8") == (
+        "keyid-format   0xlong\n# cert-digest-algo SHA512\n"
+    )
+    said = "".join(system.said)
+    assert "cert-digest-algo SHA512\n" in said
+    assert "weak-digest SHA1\n" in said
+    assert "keyid-format 0xlong" not in said
+    assert "# Affichage" not in said
+
+
+def _answering(system: FakeSystem, root: Path, answer: str) -> runtime.Ctx:
+    """``Ctx`` dont toute question reçoit ``answer``."""
+    return dataclasses.replace(system.ctx(root), ask=lambda _prompt: answer)
+
+
+def test_propose_gpg_conf_absent_cree_apres_oui(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    workstation.propose_gpg_conf(
+        tmp_path, _answering(system, tmp_path, "oui"), dry_run=False
+    )
+
+    conf = tmp_path / "gpg.conf"
+    assert conf.read_text("utf-8") == runtime.GPG_CONF
+    assert conf.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("answer", ["", "non", "o"])
+def test_propose_gpg_conf_absent_refuse(
+    tmp_path: Path, system: FakeSystem, answer: str
+) -> None:
+    workstation.propose_gpg_conf(
+        tmp_path, _answering(system, tmp_path, answer), dry_run=False
+    )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_propose_gpg_conf_dry_run_n_ecrit_rien(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    workstation.propose_gpg_conf(
+        tmp_path, _answering(system, tmp_path, "oui"), dry_run=True
+    )
+
+    assert list(tmp_path.iterdir()) == []
+    assert str(tmp_path / "gpg.conf") in "".join(system.said)
+
+
+def test_propose_gpg_conf_lien_symbolique_refuse(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    """Un lien pendant passe pour absent : la création ne le suit pas."""
+    target = tmp_path / "ailleurs"
+    (tmp_path / "gpg.conf").symlink_to(target)
+
+    with pytest.raises(runtime.GpgKeysError, match=r"gpg\.conf"):
+        workstation.propose_gpg_conf(
+            tmp_path, _answering(system, tmp_path, "oui"), dry_run=False
+        )
+
+    assert not target.exists()
+
+
+def test_propose_gpg_conf_illisible_leve(tmp_path: Path, system: FakeSystem) -> None:
+    (tmp_path / "gpg.conf").mkdir()
+
+    with pytest.raises(runtime.GpgKeysError, match=r"gpg\.conf"):
+        workstation.propose_gpg_conf(tmp_path, system.ctx(tmp_path), dry_run=False)
+
+
+def test_propose_gpg_conf_complet_le_dit(tmp_path: Path, system: FakeSystem) -> None:
+    (tmp_path / "gpg.conf").write_text(runtime.GPG_CONF, "utf-8")
+
+    workstation.propose_gpg_conf(tmp_path, system.ctx(tmp_path), dry_run=False)
+
+    assert system.said == [f"{tmp_path / 'gpg.conf'} porte déjà les réglages.\n"]
+
+
+def test_propose_gpg_conf_lien_vers_un_fichier_reste_en_lecture(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    target = tmp_path / "dotfiles"
+    target.write_text("armor\n", "utf-8")
+    (tmp_path / "gpg.conf").symlink_to(target)
+
+    workstation.propose_gpg_conf(
+        tmp_path, _answering(system, tmp_path, "oui"), dry_run=False
+    )
+
+    assert target.read_text("utf-8") == "armor\n"
+    assert "weak-digest SHA1\n" in "".join(system.said)
