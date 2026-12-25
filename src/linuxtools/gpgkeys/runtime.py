@@ -781,12 +781,23 @@ def check_no_master_piece(vault: Vault, fingerprint: str) -> None:
     """Aucune pièce propre au coffre maître dans celui des sous-clés.
 
     À n'appeler qu'après une lecture réussie (voir ``Vault.contains``).
+
+    Raises:
+        GpgKeysError: Si une pièce de la maître est présente, ou si la pièce
+            témoin ne sort plus : les recherches négatives ne prouvent alors rien.
     """
     shared = ATTACHMENTS[VaultKind.SUBKEYS]
     for name in ATTACHMENTS[VaultKind.MASTER]:
         if name not in shared and vault.contains(fingerprint, name):
             msg = f"{name} : n'a rien à faire dans le coffre des sous-clés"
             raise GpgKeysError(msg)
+    # ``contains`` rend False pour tout échec de keepassxc-cli (support retiré) :
+    # la pièce témoin doit encore sortir après les recherches.
+    try:
+        vault.read(fingerprint, "public_key.asc")
+    except GpgKeysError as error:
+        msg = f"public_key.asc : {error} ; contrôle des pièces non concluant"
+        raise GpgKeysError(msg) from error
 
 
 def ask_password(prompt: str) -> str:

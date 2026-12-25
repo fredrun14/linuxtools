@@ -42,7 +42,8 @@ def _system(
 
     Rend aussi les octets reçus par ``gpg --import``.
     """
-    held = {"secret_subkeys.asc": ARMORED} if pieces is None else pieces
+    # public_key.asc : pièce témoin de tout coffre construit par l'outil.
+    held = {"secret_subkeys.asc": ARMORED, "public_key.asc": b"PUB", **(pieces or {})}
     imported: list[bytes] = []
 
     def reply(call: Call) -> Reply:
@@ -93,6 +94,27 @@ def test_read_subkeys_refuse_piece_maitre_trop_grosse(
 
     with pytest.raises(runtime.GpgKeysError, match=piece):
         _read(tmp_path, system)
+
+
+def test_read_subkeys_refuse_un_coffre_devenu_illisible(tmp_path: Path) -> None:
+    """F01 : la CLI ne répond plus après la première lecture."""
+    system, imported = _system(_listing(FPR), {"secret_key.asc": b"MAITRE"})
+    served = system.reply
+    reads: list[str] = []
+
+    def unplugged(call: Call) -> Reply:
+        if "attachment-export" in call.argv:
+            reads.append(call.argv[-2])
+            if len(reads) >= 2:
+                return 1, b""
+        return served(call)
+
+    system.reply = unplugged
+
+    with pytest.raises(runtime.GpgKeysError, match=r"public_key\.asc.*non concluant"):
+        _read(tmp_path, system)
+
+    assert imported == []
 
 
 def test_read_subkeys_refuse_empreinte_differente(tmp_path: Path) -> None:

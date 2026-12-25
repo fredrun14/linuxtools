@@ -248,6 +248,27 @@ def test_verify_vault_sous_cles_refuse_une_piece_de_la_maitre(
         bench.verify(runtime.VaultKind.SUBKEYS)
 
 
+def test_verify_vault_sous_cles_refuse_un_coffre_devenu_illisible(
+    tmp_path: Path,
+) -> None:
+    """F01 : support retiré après les deux lectures, la maître passe pour absente."""
+    bench = _Bench(tmp_path, _subkeys() | {"secret_key.asc": b"ASC-MAITRE"})
+    served = bench.system.reply
+    reads: list[str] = []
+
+    def unplugged(call: Call) -> Reply:
+        if "attachment-export" in call.argv:
+            reads.append(call.argv[-2])
+            if len(reads) >= 3:
+                return 1, b""
+        return served(call)
+
+    bench.system.reply = unplugged
+
+    with pytest.raises(runtime.GpgKeysError, match=r"public_key\.asc.*non concluant"):
+        bench.verify(runtime.VaultKind.SUBKEYS)
+
+
 @pytest.mark.parametrize("name", list(_master()))
 def test_verify_vault_refuse_piece_manquante(tmp_path: Path, name: str) -> None:
     attachments = _master()
