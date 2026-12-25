@@ -10,6 +10,7 @@ from __future__ import annotations
 import enum
 import getpass
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -51,6 +52,10 @@ MAX_EXPORT_BYTES = 1_000_000
 MIN_FREE_BYTES = 1_048_576
 # Donnée fixe signée puis chiffrée pour prouver que les sous-clés servent.
 _PROOF = b"linuxtools-gpgkeys : preuve\n"
+# mountinfo écrit espace, tabulation, saut de ligne et « \ » en octal (\040).
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+# Jusqu'au point de montage : id, parent, majeur:mineur, racine, point.
+_MOUNT_FIELDS = 5
 
 
 class GpgKeysError(Exception):
@@ -533,6 +538,57 @@ class Vault:
             raise GpgKeysError(msg)
 
 
+def _mounts(ctx: Ctx) -> list[tuple[str, Path, str]]:
+    """Lit ``mountinfo`` : (majeur:mineur, point de montage, type) par montage.
+
+    Raises:
+        OSError: Si le fichier est illisible.
+        GpgKeysError: Si une ligne n'a pas la forme attendue.
+    """
+    # Octets puis « \n » seul : ni un nom non UTF-8 ni un « \r » dans le nom d'un
+    # montage ne doivent casser la lecture.
+    content = (ctx.root / "proc/self/mountinfo").read_bytes()
+    mounts: list[tuple[str, Path, str]] = []
+    for line in content.decode("utf-8", errors="surrogateescape").split("\n"):
+        if not line:
+            continue
+        head, _, tail = line.partition(" - ")
+        fields = head.split(" ")
+        if len(fields) < _MOUNT_FIELDS or not tail:
+            msg = "proc/self/mountinfo : ligne inattendue"
+            raise GpgKeysError(msg)
+        point = _OCTAL_ESCAPE.sub(lambda found: chr(int(found[1], 8)), fields[4])
+        mounts.append((fields[2], Path(point), tail.split(" ")[0]))
+    return mounts
+
+
+def require_tmpfs(path: Path, ctx: Ctx) -> None:
+    """Prouve qu'un dossier est en mémoire (tmpfs), avant d'y écrire un secret.
+
+    Args:
+        path: Dossier existant.
+        ctx: Accès système (``root`` porte ``/proc``).
+
+    Raises:
+        GpgKeysError: Si le tmpfs n'est pas prouvé, quelle qu'en soit la raison.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+        mounts = _mounts(ctx)
+    except (OSError, RuntimeError) as error:  # RuntimeError : boucle de liens
+        msg = f"{path} : tmpfs non prouvé ({error})"
+        raise GpgKeysError(msg) from error
+    fstype = None
+    depth = 0
+    for _, point, kind in mounts:
+        # Le plus profond l'emporte ; à égalité, le dernier monté recouvre.
+        if resolved.is_relative_to(point) and len(point.parts) >= depth:
+            fstype, depth = kind, len(point.parts)
+    if fstype != "tmpfs":
+        msg = f"{path} : n'est pas sur un tmpfs, aucun secret n'y sera écrit"
+        raise GpgKeysError(msg)
+
+
 def check_support(path: Path, ctx: Ctx) -> int:
     """Vérifie LUKS + ext4 sans root et rend le numéro de périphérique.
 
@@ -553,10 +609,7 @@ def check_support(path: Path, ctx: Ctx) -> int:
         device = path.stat().st_dev
         number = f"{os.major(device)}:{os.minor(device)}"
         uuid = (ctx.root / "sys/dev/block" / number / "dm/uuid").read_text("ascii")
-        # Un montage étranger au nom non UTF-8 ne doit pas empêcher la lecture.
-        mountinfo = (ctx.root / "proc/self/mountinfo").read_text(
-            "utf-8", errors="surrogateescape"
-        )
+        mounts = _mounts(ctx)
         space = os.statvfs(path)
     except OSError as error:
         msg = f"support refusé, {path} : {error.strerror} ({error.filename})"
@@ -567,11 +620,7 @@ def check_support(path: Path, ctx: Ctx) -> int:
     if not uuid.startswith("CRYPT-LUKS"):
         msg = f"support refusé, {path} : pas un volume LUKS"
         raise GpgKeysError(msg)
-    types = {
-        line.partition(" - ")[2].split()[0]
-        for line in mountinfo.splitlines()
-        if line.split()[2] == number
-    }
+    types = {fstype for device_number, _, fstype in mounts if device_number == number}
     if types != {"ext4"}:
         msg = f"support refusé, {path} : ext4 attendu"
         raise GpgKeysError(msg)

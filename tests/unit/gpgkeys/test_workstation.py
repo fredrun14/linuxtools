@@ -402,9 +402,18 @@ def test_main_usage_rend_2(tmp_path: Path, system: FakeSystem, argv: list[str]) 
     assert system.calls == []
 
 
+def _mountinfo(root: Path, fstype: str) -> None:
+    """Faux ``/proc`` : un seul montage, la racine, du type donné."""
+    (root / "proc/self").mkdir(parents=True, exist_ok=True)
+    (root / "proc/self/mountinfo").write_text(
+        f"21 1 0:1 / / rw - {fstype} source rw\n", encoding="utf-8"
+    )
+
+
 def _poste(system: FakeSystem, tmp_path: Path, **environ: str) -> runtime.Ctx:
     """``Ctx`` d'un poste jetable qui confirme et donne le mot de passe."""
     (tmp_path / "run").mkdir(exist_ok=True)
+    _mountinfo(tmp_path, "tmpfs")
     env = {
         "XDG_RUNTIME_DIR": str(tmp_path / "run"),
         "GNUPGHOME": str(tmp_path / "gnupg"),
@@ -457,6 +466,21 @@ def test_main_sans_xdg_runtime_dir_refuse(
     assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 1
     assert "XDG_RUNTIME_DIR" in "".join(system.said)
     assert system.calls == []
+
+
+@pytest.mark.parametrize("options", [[], ["--dry-run"]], ids=["reel", "simulation"])
+def test_main_xdg_runtime_dir_sur_disque_refuse(
+    tmp_path: Path, system: FakeSystem, options: list[str]
+) -> None:
+    ctx = _poste(system, tmp_path)
+    _mountinfo(tmp_path, "ext4")
+
+    code = workstation.main(["import", str(tmp_path / VAULT), *options], ctx)
+
+    assert code == 1
+    assert "tmpfs" in "".join(system.said)
+    assert system.calls == []
+    assert list((tmp_path / "run").iterdir()) == []
 
 
 def _machine(home: Path) -> FakeSystem:

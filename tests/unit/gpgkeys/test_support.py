@@ -130,3 +130,94 @@ def test_check_support_accepte_luks_ext4(
     monkeypatch.setattr(os, "statvfs", lambda _path: _statvfs(256))
 
     assert runtime.check_support(support, ctx) == device
+
+
+def _mounted(tmp_path: Path, *lines: tuple[str, str]) -> runtime.Ctx:
+    """``Ctx`` dont ``mountinfo`` porte les montages (point, type) donnés."""
+    proc = tmp_path / "racine/proc/self"
+    proc.mkdir(parents=True)
+    (proc / "mountinfo").write_text(
+        "".join(
+            f"{index} 1 0:{index} / {point} rw shared:1 - {fstype} source rw\n"
+            for index, (point, fstype) in enumerate(lines, start=20)
+        ),
+        encoding="utf-8",
+    )
+    return FakeSystem().ctx(tmp_path / "racine")
+
+
+def test_require_tmpfs_refuse_autre_que_tmpfs(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_retient_le_montage_le_plus_profond(tmp_path: Path) -> None:
+    inner = tmp_path / "avec espace"
+    inner.mkdir()
+    point = str(inner).replace(" ", "\\040")
+    ctx = _mounted(tmp_path, (point, "tmpfs"), ("/", "ext4"))
+
+    runtime.require_tmpfs(inner, ctx)
+
+
+def test_require_tmpfs_refuse_un_disque_monte_sous_un_tmpfs(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "tmpfs"), (str(tmp_path), "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+@pytest.mark.parametrize(
+    ("stack", "accepted"), [(("ext4", "tmpfs"), True), (("tmpfs", "ext4"), False)]
+)
+def test_require_tmpfs_retient_le_dernier_montage_empile(
+    tmp_path: Path, stack: tuple[str, str], accepted: bool
+) -> None:
+    ctx = _mounted(tmp_path, *((str(tmp_path), fstype) for fstype in stack))
+
+    if accepted:
+        runtime.require_tmpfs(tmp_path, ctx)
+    else:
+        with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+            runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_ignore_un_prefixe_de_nom(tmp_path: Path) -> None:
+    (tmp_path / "runX").mkdir()
+    ctx = _mounted(tmp_path, ("/", "ext4"), (str(tmp_path / "run"), "tmpfs"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "runX", ctx)
+
+
+def test_require_tmpfs_suit_les_liens_symboliques(tmp_path: Path) -> None:
+    (tmp_path / "disque").mkdir()
+    (tmp_path / "run").symlink_to(tmp_path / "disque")
+    ctx = _mounted(tmp_path, ("/", "tmpfs"), (str(tmp_path / "disque"), "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "run", ctx)
+
+
+@pytest.mark.parametrize("content", [None, b"", b"36 21 0:1 / /\n", b"x - tmpfs\n"])
+def test_require_tmpfs_refuse_un_mountinfo_inexploitable(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    ctx = _mounted(tmp_path)
+    mountinfo = ctx.root / "proc/self/mountinfo"
+    if content is None:
+        mountinfo.unlink()
+    else:
+        mountinfo.write_bytes(content)
+
+    with pytest.raises(runtime.GpgKeysError, match=r"mountinfo|tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_refuse_un_dossier_absent(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "tmpfs"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "absent", ctx)

@@ -204,6 +204,8 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
     if not runtime_dir:
         msg = "XDG_RUNTIME_DIR n'est pas défini : pas de dossier en mémoire"
         raise runtime.GpgKeysError(msg)
+    # Simulation comprise : le coffre y est déjà lu et inspecté.
+    runtime.require_tmpfs(Path(runtime_dir), ctx)
     with tempfile.TemporaryDirectory(prefix="gk-", dir=runtime_dir) as temporary:
         base = Path(temporary)
         password = ctx.ask_secret(f"Mot de passe du coffre {vault_path.name} : ")
