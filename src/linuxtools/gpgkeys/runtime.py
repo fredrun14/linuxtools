@@ -7,6 +7,7 @@ binaires en chemins absolus. Aucun journal.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -414,3 +415,104 @@ def inspect_export(data: bytes, base: Path, ctx: Ctx) -> Key:
         )
         raise GpgKeysError(msg)
     return keys[0]
+
+
+class Vault:
+    """Coffre KeePass dédié ; le mot de passe ne sort que par l'entrée standard."""
+
+    def __init__(self, path: Path, password: str, config_home: Path, ctx: Ctx) -> None:
+        self._path = path
+        self._password = password
+        self._config_home = config_home
+        self._ctx = ctx
+
+    def __repr__(self) -> str:
+        """Montre le chemin seul, jamais le mot de passe."""
+        return f"Vault({str(self._path)!r})"
+
+    def create(self, entry: str, attachments: Mapping[str, bytes]) -> None:
+        """Crée le coffre, son entrée et ses pièces jointes, sans rien remplacer.
+
+        Args:
+            entry: Nom de l'unique entrée.
+            attachments: Contenu de chaque pièce jointe, par nom.
+
+        Raises:
+            GpgKeysError: Si keepassxc-cli échoue.
+        """
+        path = str(self._path)
+        # -t 1000 : sans lui, l'ouverture du coffre ne coûte que 0,04 s.
+        self._cli(["db-create", "-q", "-p", "-t", "1000", path], lines=2)
+        self._cli(["add", "-q", path, entry])
+        for name, content in attachments.items():
+            descriptor = os.memfd_create(name)
+            try:
+                os.write(descriptor, content)
+                source = f"/proc/self/fd/{descriptor}"
+                self._cli(
+                    ["attachment-import", "-q", path, entry, name, source],
+                    pass_fds=(descriptor,),
+                )
+            finally:
+                os.close(descriptor)
+
+    def read(self, entry: str, name: str) -> bytes:
+        """Sort une pièce jointe du coffre, en mémoire.
+
+        Args:
+            entry: Nom de l'entrée.
+            name: Nom de la pièce jointe.
+
+        Returns:
+            Le contenu de la pièce.
+
+        Raises:
+            GpgKeysError: Si keepassxc-cli échoue ou si la pièce dépasse
+                ``MAX_EXPORT_BYTES``.
+        """
+        descriptor = os.memfd_create(name)
+        try:
+            target = f"/proc/self/fd/{descriptor}"
+            self._cli(
+                ["attachment-export", "-q", str(self._path), entry, name, target],
+                pass_fds=(descriptor,),
+            )
+            # Un octet de plus que la borne : distingue « à la borne » de « trop ».
+            content = os.pread(descriptor, MAX_EXPORT_BYTES + 1, 0)
+        finally:
+            os.close(descriptor)
+        if len(content) > MAX_EXPORT_BYTES:
+            msg = f"pièce jointe trop grosse : {name}"
+            raise GpgKeysError(msg)
+        return content
+
+    def contains(self, entry: str, name: str) -> bool:
+        """Dit si la pièce jointe peut être lue.
+
+        Tout échec rend ``False`` : à n'appeler qu'après une lecture réussie avec
+        le même mot de passe.
+        """
+        try:
+            self.read(entry, name)
+        except GpgKeysError:
+            return False
+        return True
+
+    def _cli(
+        self, args: Sequence[str], *, lines: int = 1, pass_fds: tuple[int, ...] = ()
+    ) -> None:
+        """Lance keepassxc-cli, le mot de passe répété ``lines`` fois en entrée."""
+        try:
+            result = self._ctx.run(
+                [KEEPASSXC_CLI, *args],
+                f"{self._password}\n".encode() * lines,
+                {**self._ctx.environ, "XDG_CONFIG_HOME": str(self._config_home)},
+                pass_fds,
+            )
+        except OSError as error:
+            msg = f"{KEEPASSXC_CLI} ne peut pas être lancé : {error.strerror}"
+            raise GpgKeysError(msg) from error
+        if result.returncode != 0:
+            # Ni sortie ni détail : ils pourraient porter un secret.
+            msg = "mot de passe refusé ou coffre altéré"
+            raise GpgKeysError(msg)
