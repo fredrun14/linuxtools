@@ -194,6 +194,20 @@ def test_propose_gpg_conf_absent_cree_apres_oui(
     assert conf.stat().st_mode & 0o777 == 0o600
 
 
+def test_propose_gpg_conf_cree_en_0600_quel_que_soit_l_umask(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    previous = os.umask(0o277)
+    try:
+        workstation.propose_gpg_conf(
+            tmp_path, _answering(system, tmp_path, "oui"), dry_run=False
+        )
+    finally:
+        os.umask(previous)
+
+    assert (tmp_path / "gpg.conf").stat().st_mode & 0o777 == 0o600
+
+
 @pytest.mark.parametrize("answer", ["", "non", "o"])
 def test_propose_gpg_conf_absent_refuse(
     tmp_path: Path, system: FakeSystem, answer: str

@@ -649,7 +649,7 @@ def publish(source: Path, destination: Path) -> None:
     cause: OSError | None = None
     try:
         content = source.read_bytes()
-        _write_private(temporary, content)
+        write_private(temporary, content)
         if temporary.read_bytes() != content:
             problems.append("la relecture diffère de l'original")
         else:
@@ -671,8 +671,16 @@ def publish(source: Path, destination: Path) -> None:
         raise GpgKeysError(msg) from cause
 
 
-def _write_private(path: Path, content: bytes) -> None:
-    """Crée ``path`` en 0600, en exclusif, et le pousse sur le support."""
+def write_private(path: Path, content: bytes) -> None:
+    """Crée ``path`` en 0600, sans rien remplacer, et le pousse sur le support.
+
+    Args:
+        path: Fichier à créer ; un lien symbolique n'est pas suivi.
+        content: Contenu complet du fichier.
+
+    Raises:
+        OSError: Si le nom existe déjà ou si l'écriture échoue.
+    """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
         os.fchmod(stream.fileno(), 0o600)  # quel que soit l'umask
@@ -713,6 +721,17 @@ ATTACHMENTS = {
 def vault_name(fingerprint: str, kind: VaultKind) -> str:
     """Nom du coffre d'une clé sur un support."""
     return f"gpg-{fingerprint}-{kind}.kdbx"
+
+
+def parse_vault_name(name: str) -> tuple[str, VaultKind] | None:
+    """Relit un nom écrit par ``vault_name`` : (empreinte, type), sinon None."""
+    found = re.search(r"[0-9A-F]{40}", name)
+    if found is not None:
+        for kind in VaultKind:
+            # Comparaison au nom reconstruit : le format reste dans vault_name.
+            if name == vault_name(found[0], kind):
+                return found[0], kind
+    return None
 
 
 def collect(keyring: Keyring, fingerprint: str, kind: VaultKind) -> dict[str, bytes]:

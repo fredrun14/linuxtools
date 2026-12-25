@@ -379,6 +379,31 @@ def test_vault_name() -> None:
     )
 
 
+@pytest.mark.parametrize("kind", list(runtime.VaultKind))
+def test_parse_vault_name_relit_vault_name(kind: runtime.VaultKind) -> None:
+    fingerprint = "0123456789ABCDEF" * 2 + "01234567"
+    name = runtime.vault_name(fingerprint, kind)
+
+    assert runtime.parse_vault_name(name) == (fingerprint, kind)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "coffre.kdbx",
+        f"gpg-{FPR[:-1]}-maitre.kdbx",
+        f"gpg-{FPR}A-maitre.kdbx",
+        f"gpg-{FPR.lower()}-maitre.kdbx",
+        f"gpg-{FPR}-autre.kdbx",
+        f"copie-gpg-{FPR}-maitre.kdbx",
+        f"gpg-{FPR}-maitre.kdbx.bak",
+        f"{'B' * 40}-gpg-{FPR}-maitre.kdbx",
+    ],
+)
+def test_parse_vault_name_refuse_un_autre_nom(name: str) -> None:
+    assert runtime.parse_vault_name(name) is None
+
+
 def test_collect_gpg_vient_du_asc(tmp_path: Path) -> None:
     bench = _Bench(tmp_path, {})
 

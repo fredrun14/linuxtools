@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
-import re
 import sys
 import tempfile
 import time
@@ -14,8 +12,6 @@ from pathlib import Path
 
 from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.gpgkeys import runtime
-
-_VAULT_NAME = re.compile(r"gpg-([0-9A-F]{40})-sous-cles\.kdbx")
 
 
 def read_subkeys(
@@ -37,11 +33,12 @@ def read_subkeys(
             coffre de sous-clés, ou si un outil échoue.
     """
     # Le nom donne celui de l'entrée : l'empreinte de la clé sauvegardée.
-    named = _VAULT_NAME.fullmatch(vault_path.name)
-    if named is None:
-        msg = f"{vault_path.name} : nom attendu gpg-<empreinte>-sous-cles.kdbx"
+    named = runtime.parse_vault_name(vault_path.name)
+    if named is None or named[1] is not runtime.VaultKind.SUBKEYS:
+        expected = runtime.vault_name("<empreinte>", runtime.VaultKind.SUBKEYS)
+        msg = f"{vault_path.name} : nom attendu {expected}"
         raise runtime.GpgKeysError(msg)
-    entry = named[1]
+    entry = named[0]
     vault = runtime.Vault(vault_path, password, base, ctx)
     data = vault.read(entry, "secret_subkeys.asc")
     runtime.check_no_master_piece(vault, entry)
@@ -137,11 +134,8 @@ def propose_gpg_conf(home: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
         elif dry_run:
             ctx.say(f"Simulation : {path} serait proposé à la création.\n")
         elif ctx.ask(f"Créer {path} ? (oui/non) ").strip() == "oui":
-            # O_EXCL et O_NOFOLLOW : ni remplacement, ni écriture à travers un lien.
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            descriptor = os.open(path, flags, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(runtime.GPG_CONF)
+            # Ni remplacement, ni écriture à travers un lien.
+            runtime.write_private(path, runtime.GPG_CONF.encode("utf-8"))
     except OSError as error:
         msg = f"{path} : {error.strerror}"
         raise runtime.GpgKeysError(msg) from error
