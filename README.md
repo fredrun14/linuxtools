@@ -40,6 +40,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module chain](#️-module-chain)
 - [Module keepass](#-module-keepass)
 - [Module keepassxc](#-module-keepassxc)
+- [Module gpgkeys](#️-module-gpgkeys)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -122,10 +123,10 @@ pip install "git+https://github.com/user/linuxtools.git[validation,credentials]"
 
 ### Commandes en ligne (`uv tool`)
 
-Trois commandes s'installent dans `~/.local/bin/`, sans `python -m` ni venv à
+Quatre commandes s'installent dans `~/.local/bin/`, sans `python -m` ni venv à
 activer : `linuxtools-keepassxc` (exige l'extra `keepass`), son aide
 `linuxtools-keepassxc-askpass` (lancée par `ssh-add`, jamais à la main : voir *Clé
-SSH*) et `linuxtools-chain`.
+SSH*), `linuxtools-chain` et `linuxtools-gpgkeys` (voir *Module gpgkeys*).
 
 ```bash
 # Installer un tag
@@ -139,7 +140,7 @@ uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxt
 uv tool uninstall linuxtools
 ```
 
-Sans l'extra `keepass`, seule `linuxtools-chain` fonctionne. `linuxtools-keepassxc` et
+Sans l'extra `keepass`, `linuxtools-chain` et `linuxtools-gpgkeys` fonctionnent. `linuxtools-keepassxc` et
 `linuxtools-chain` restent équivalentes à `python -m linuxtools.keepassxc` et
 `python -m linuxtools.chain` ; l'aide askpass n'a pas d'équivalent `python -m`.
 
@@ -4098,6 +4099,71 @@ Côté module `keepass`, les pièces jointes se lisent et s'écrivent par
 - La CLI retire la fin de ligne finale de stdin.
 - Interopérabilité : bases créées par `KeePassXC.create` relues et réécrites par
   `keepassxc-cli` (`tests/integration/`).
+
+---
+
+## 🗝️ Module `gpgkeys`
+
+Clés GPG avec une clé maître gardée hors ligne. **État actuel : seul l'import des
+sous-clés sur le poste est livré.** La création de la clé et des coffres depuis une
+session live n'a pas encore de commande.
+
+### Prérequis
+
+`/usr/bin/gpg`, `/usr/bin/gpgconf`, `/usr/bin/keepassxc-cli` (2.7 ou plus) et un
+`XDG_RUNTIME_DIR` en tmpfs. La phrase de passe est saisie dans la fenêtre de GnuPG :
+l'outil ne la reçoit jamais.
+
+### Coffres attendus
+
+Un coffre KeePass dédié par type, sur une clé USB chiffrée, avec une seule entrée nommée
+d'après l'empreinte complète.
+
+| Fichier | Pièces jointes |
+|---|---|
+| `gpg-<empreinte>-sous-cles.kdbx` | `secret_subkeys.asc`, `public_key.asc` |
+| `gpg-<empreinte>-maitre.kdbx` | `secret_key.asc`, `secret_key.gpg`, `public_key.asc`, `revocation.rev` |
+
+Le mot de passe du coffre est différent de la phrase de passe de la clé. Le noter hors
+des clés USB qui portent les coffres : sans lui, la sauvegarde est perdue.
+
+### Importer les sous-clés
+
+```bash
+linuxtools-gpgkeys import /run/media/$USER/<clé>/gpg-<empreinte>-sous-cles.kdbx --dry-run
+linuxtools-gpgkeys import /run/media/$USER/<clé>/gpg-<empreinte>-sous-cles.kdbx
+```
+
+Le coffre est contrôlé avant tout import : un coffre qui porte la clé maître est refusé,
+comme un trousseau qui l'a déjà. Après confirmation : import, confiance ultime, contrôle
+(`sec#`), preuve de signature et de chiffrement, puis proposition de `gpg.conf` (un
+fichier présent n'est jamais modifié). Le trousseau est `$GNUPGHOME`, sinon `~/.gnupg`.
+Codes de retour : 0 succès, 1 refus ou échec, 2 usage.
+
+La simulation lit et inspecte le coffre (le mot de passe est demandé) sans rien écrire
+dans le trousseau. Relancer un import interrompu est sans danger.
+
+### Restaurer la clé maître
+
+À faire hors ligne, dans une session live, dans un dossier en mémoire. Ne jamais sortir
+ces pièces sur un disque.
+
+```bash
+umask 077
+export GNUPGHOME="$(mktemp -d -p "$XDG_RUNTIME_DIR")"
+COFFRE=/run/media/$USER/<clé>/gpg-<empreinte>-maitre.kdbx
+keepassxc-cli attachment-export "$COFFRE" <empreinte> secret_key.asc "$GNUPGHOME/secret_key.asc"
+gpg --import "$GNUPGHOME/secret_key.asc"
+```
+
+Pour révoquer la clé, sortir `revocation.rev` de la même façon. GnuPG le protège par un
+`:` devant `-----BEGIN`, à retirer à l'import :
+
+```bash
+sed 's/^:-----BEGIN/-----BEGIN/' "$GNUPGHOME/revocation.rev" | gpg --import
+```
+
+La révocation est définitive une fois la clé publique diffusée.
 
 ---
 
