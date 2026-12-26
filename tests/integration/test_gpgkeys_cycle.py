@@ -66,8 +66,10 @@ class Sandbox:
         for name in ("home", "run", "config", "work", "support", "root/proc/self"):
             (self.root / name).mkdir(mode=0o700, parents=True)
         # Contrôle tmpfs simulé : la racine factice déclare tout en mémoire.
+        device = (self.root / "run").stat().st_dev
+        number = f"{os.major(device)}:{os.minor(device)}"
         (self.root / "root/proc/self/mountinfo").write_text(
-            "21 1 0:1 / / rw - tmpfs source rw\n", encoding="utf-8"
+            f"21 1 {number} / / rw - tmpfs source rw\n", encoding="utf-8"
         )
         self.pinentry_log = self.root / "pinentry.log"
         self.pinentry = self.root / "pinentry"

@@ -596,6 +596,11 @@ def _mounts(ctx: Ctx) -> list[tuple[str, Path, str]]:
     return mounts
 
 
+def _device_number(device: int) -> str:
+    """« majeur:mineur » d'un ``st_dev``, comme dans ``mountinfo`` et ``/sys``."""
+    return f"{os.major(device)}:{os.minor(device)}"
+
+
 def require_tmpfs(path: Path, ctx: Ctx) -> None:
     """Prouve qu'un dossier est en mémoire (tmpfs), avant d'y écrire un secret.
 
@@ -608,17 +613,19 @@ def require_tmpfs(path: Path, ctx: Ctx) -> None:
     """
     try:
         resolved = path.resolve(strict=True)
+        number = _device_number(resolved.stat().st_dev)
         mounts = _mounts(ctx)
     except (OSError, RuntimeError) as error:  # RuntimeError : boucle de liens
         msg = f"{path} : tmpfs non prouvé ({error})"
         raise GpgKeysError(msg) from error
-    fstype = None
+    retained = None
     depth = 0
-    for _, point, kind in mounts:
+    for device_number, point, kind in mounts:
         # Le plus profond l'emporte ; à égalité, le dernier monté recouvre.
         if resolved.is_relative_to(point) and len(point.parts) >= depth:
-            fstype, depth = kind, len(point.parts)
-    if fstype != "tmpfs":
+            retained, depth = (device_number, kind), len(point.parts)
+    # Le périphérique écarte un montage profond masqué par un montage parent.
+    if retained != (number, "tmpfs"):
         msg = f"{path} : n'est pas sur un tmpfs, aucun secret n'y sera écrit"
         raise GpgKeysError(msg)
 
@@ -641,7 +648,7 @@ def check_support(path: Path, ctx: Ctx) -> int:
             msg = f"support refusé, {path} : ce n'est pas un dossier"
             raise GpgKeysError(msg)
         device = path.stat().st_dev
-        number = f"{os.major(device)}:{os.minor(device)}"
+        number = _device_number(device)
         uuid = (ctx.root / "sys/dev/block" / number / "dm/uuid").read_text("ascii")
         mounts = _mounts(ctx)
         space = os.statvfs(path)

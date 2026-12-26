@@ -420,8 +420,10 @@ def test_main_usage_rend_2(tmp_path: Path, system: FakeSystem, argv: list[str]) 
 def _mountinfo(root: Path, fstype: str) -> None:
     """Faux ``/proc`` : un seul montage, la racine, du type donné."""
     (root / "proc/self").mkdir(parents=True, exist_ok=True)
+    device = root.stat().st_dev
     (root / "proc/self/mountinfo").write_text(
-        f"21 1 0:1 / / rw - {fstype} source rw\n", encoding="utf-8"
+        f"21 1 {os.major(device)}:{os.minor(device)} / / rw - {fstype} source rw\n",
+        encoding="utf-8",
     )
 
 

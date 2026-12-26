@@ -132,13 +132,23 @@ def test_check_support_accepte_luks_ext4(
     assert runtime.check_support(support, ctx) == device
 
 
+def _number(path: Path) -> str:
+    """« majeur:mineur » du périphérique d'un chemin, comme dans ``mountinfo``."""
+    device = path.stat().st_dev
+    return f"{os.major(device)}:{os.minor(device)}"
+
+
 def _mounted(tmp_path: Path, *lines: tuple[str, str]) -> runtime.Ctx:
-    """``Ctx`` dont ``mountinfo`` porte les montages (point, type) donnés."""
+    """``Ctx`` dont ``mountinfo`` porte les montages (point, type) donnés.
+
+    Chaque montage déclare le périphérique de ``tmp_path``.
+    """
+    number = _number(tmp_path)
     proc = tmp_path / "racine/proc/self"
     proc.mkdir(parents=True)
     (proc / "mountinfo").write_text(
         "".join(
-            f"{index} 1 0:{index} / {point} rw shared:1 - {fstype} source rw\n"
+            f"{index} 1 {number} / {point} rw shared:1 - {fstype} source rw\n"
             for index, (point, fstype) in enumerate(lines, start=20)
         ),
         encoding="utf-8",
@@ -221,3 +231,20 @@ def test_require_tmpfs_refuse_un_dossier_absent(tmp_path: Path) -> None:
 
     with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
         runtime.require_tmpfs(tmp_path / "absent", ctx)
+
+
+def test_require_tmpfs_refuse_un_tmpfs_masque_par_un_montage_parent(
+    tmp_path: Path,
+) -> None:
+    """F12 : le montage le plus profond n'est pas celui qui porte le dossier."""
+    (tmp_path / "run").mkdir()
+    ctx = _mounted(tmp_path)
+    # Le tmpfs de « run » (0:999) est recouvert : le dossier est sur le parent.
+    (ctx.root / "proc/self/mountinfo").write_text(
+        f"21 1 0:999 / {tmp_path / 'run'} rw - tmpfs tmpfs rw\n"
+        f"22 1 {_number(tmp_path)} / {tmp_path} rw - ext4 /dev/sda1 rw\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "run", ctx)
