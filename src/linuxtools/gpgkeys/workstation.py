@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import enum
+import stat
 import sys
 import tempfile
 import time
@@ -63,13 +64,7 @@ def read_subkeys(
         GpgKeysError: Si le nom ou le contenu du coffre n'est pas celui d'un
             coffre de sous-clés, ou si un outil échoue.
     """
-    # Le nom donne celui de l'entrée : l'empreinte de la clé sauvegardée.
-    named = runtime.parse_vault_name(vault_path.name)
-    if named is None or named[1] is not runtime.VaultKind.SUBKEYS:
-        expected = runtime.vault_name("<empreinte>", runtime.VaultKind.SUBKEYS)
-        msg = f"{vault_path.name} : nom attendu {expected}"
-        raise runtime.GpgKeysError(msg)
-    entry = named[0]
+    entry = _entry_name(vault_path)
     vault = runtime.Vault(vault_path, password, base, ctx)
     data = vault.read(entry, "secret_subkeys.asc")
     runtime.check_no_master_piece(vault, entry)
@@ -84,6 +79,33 @@ def read_subkeys(
         msg = f"{vault_path.name} : aucune sous-clé secrète"
         raise runtime.GpgKeysError(msg)
     return data, key
+
+
+def _entry_name(vault_path: Path) -> str:
+    """Nom de l'entrée d'un coffre de sous-clés : l'empreinte que porte son nom."""
+    named = runtime.parse_vault_name(vault_path.name)
+    if named is None or named[1] is not runtime.VaultKind.SUBKEYS:
+        expected = runtime.vault_name("<empreinte>", runtime.VaultKind.SUBKEYS)
+        msg = f"{vault_path.name} : nom attendu {expected}"
+        raise runtime.GpgKeysError(msg)
+    return named[0]
+
+
+def _check_vault_file(vault_path: Path) -> None:
+    """Refuse avant toute saisie un coffre mal nommé, absent ou illisible."""
+    _entry_name(vault_path)
+    try:
+        if not stat.S_ISREG(vault_path.stat().st_mode):
+            msg = f"{vault_path} : ce n'est pas un fichier"
+            raise runtime.GpgKeysError(msg)
+        with vault_path.open("rb") as stream:
+            stream.read(1)
+    except FileNotFoundError as error:
+        msg = f"{vault_path} : coffre introuvable"
+        raise runtime.GpgKeysError(msg) from error
+    except OSError as error:
+        msg = f"{vault_path} : coffre illisible ({error.strerror})"
+        raise runtime.GpgKeysError(msg) from error
 
 
 def import_subkeys(
@@ -237,6 +259,8 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
     runtime.require_tmpfs(Path(runtime_dir), ctx)
     with tempfile.TemporaryDirectory(prefix="gk-", dir=runtime_dir) as temporary:
         base = Path(temporary)
+        # Sans ce contrôle, un coffre absent passerait pour un mot de passe refusé.
+        _check_vault_file(vault_path)
         password = ctx.ask_secret(f"Mot de passe du coffre {vault_path.name} : ")
         data, key = read_subkeys(vault_path, password, base, ctx)
         ctx.say("Coffre lu et contrôlé : sous-clés seules, sans la clé maître.\n")

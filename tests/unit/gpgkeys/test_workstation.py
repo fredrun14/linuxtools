@@ -427,6 +427,7 @@ def _mountinfo(root: Path, fstype: str) -> None:
 def _poste(system: FakeSystem, tmp_path: Path, **environ: str) -> runtime.Ctx:
     """``Ctx`` d'un poste jetable qui confirme et donne le mot de passe."""
     (tmp_path / "run").mkdir(exist_ok=True)
+    (tmp_path / VAULT).touch()  # le faux keepassxc-cli n'en lit rien
     _mountinfo(tmp_path, "tmpfs")
     env = {
         "XDG_RUNTIME_DIR": str(tmp_path / "run"),
@@ -724,3 +725,62 @@ def test_main_echec_de_l_import_n_annonce_rien_de_fait(tmp_path: Path) -> None:
     assert code == 1
     assert "import de la clé (code 2)" in said
     assert "Fait :" not in said
+
+
+def _sans_saisie(system: FakeSystem, tmp_path: Path) -> runtime.Ctx:
+    """``Ctx`` du poste qui échoue si le mot de passe est demandé."""
+
+    def forbidden(_prompt: str) -> str:
+        pytest.fail("mot de passe demandé")
+
+    return dataclasses.replace(_poste(system, tmp_path), ask_secret=forbidden)
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        ("absent", "coffre introuvable"),
+        ("dossier", "ce n'est pas un fichier"),
+        ("illisible", "coffre illisible"),
+    ],
+)
+def test_main_coffre_inutilisable_refuse_sans_saisie(
+    tmp_path: Path,
+    system: FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    message: str,
+) -> None:
+    ctx = _sans_saisie(system, tmp_path)
+    vault = tmp_path / VAULT
+    if state != "illisible":
+        vault.unlink()
+    if state == "dossier":
+        vault.mkdir()
+    if state == "illisible":
+        # Simulé : un test lancé par root lirait un fichier en 0000.
+        opened = Path.open
+
+        def denied(path: Path, *args: object, **kwargs: object) -> object:
+            if path == vault:
+                raise PermissionError(errno.EACCES, "Permission non accordée")
+            return opened(path, *args, **kwargs)  # type: ignore[call-overload]
+
+        monkeypatch.setattr(Path, "open", denied)
+
+    code = workstation.main(["import", str(vault)], ctx)
+
+    said = "".join(system.said)
+    assert code == 1
+    assert f"{vault} : {message}" in said
+    assert "mot de passe refusé" not in said
+    assert system.calls == []
+
+
+def test_main_nom_inattendu_refuse_sans_saisie(
+    tmp_path: Path, system: FakeSystem
+) -> None:
+    ctx = _sans_saisie(system, tmp_path)
+
+    assert workstation.main(["import", str(tmp_path / "coffre.kdbx")], ctx) == 1
+    assert "nom attendu" in "".join(system.said)
