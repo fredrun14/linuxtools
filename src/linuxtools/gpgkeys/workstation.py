@@ -29,7 +29,7 @@ class _Step(enum.StrEnum):
 
 @contextlib.contextmanager
 def _step(step: _Step, ctx: runtime.Ctx) -> Iterator[None]:
-    """Annonce l'étape et son résultat ; en échec après l'import, dresse le bilan."""
+    """Annonce l'étape et son résultat ; en échec, dit où en est le trousseau."""
     ctx.say(f"Étape : {step}\n")
     try:
         yield
@@ -40,8 +40,14 @@ def _step(step: _Step, ctx: runtime.Ctx) -> Iterator[None]:
             ctx.say(
                 f"Fait : {', '.join(steps[:index])}.\n"
                 f"Reste : {', '.join(steps[index:])}.\n"
-                "Relancer la même commande est sans danger.\n"
             )
+        else:
+            # gpg écrit les clés une à une : un arrêt peut en laisser une partie.
+            ctx.say(
+                "L'état du trousseau est incertain : gpg a pu importer une partie "
+                "des clés.\nLe voir avec : gpg --list-secret-keys\n"
+            )
+        ctx.say("Relancer la même commande est sans danger.\n")
         raise
     ctx.say(f"  {step} : terminé\n")
 
@@ -141,8 +147,9 @@ def import_subkeys(
     if ctx.ask("Importer ces sous-clés ? (oui/non) ").strip() != "oui":
         msg = "import abandonné, rien n'est modifié"
         raise runtime.GpgKeysError(msg)
+    # Hors de l'étape : un dossier impossible à créer n'a rien importé.
+    keyring.create_home()
     with _step(_Step.IMPORT, ctx):
-        keyring.create_home()
         keyring.import_key(data)
     with _step(_Step.TRUST, ctx):
         keyring.trust_ultimate(key.fingerprint)

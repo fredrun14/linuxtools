@@ -727,6 +727,24 @@ def test_main_echec_de_l_import_n_annonce_rien_de_fait(tmp_path: Path) -> None:
     assert "Fait :" not in said
 
 
+@pytest.mark.parametrize(
+    "error", [None, KeyboardInterrupt], ids=["echec", "interruption"]
+)
+def test_main_import_incomplet_dit_l_etat_incertain(
+    tmp_path: Path, error: type[BaseException] | None
+) -> None:
+    """F02 : gpg a pu importer une partie des clés avant de s'arrêter."""
+    system = _failing(tmp_path / "gnupg", "--import", error)
+
+    code, said = _run_import(tmp_path, system)
+
+    assert code == 1
+    assert "L'état du trousseau est incertain" in said
+    assert "gpg --list-secret-keys" in said
+    assert "Relancer la même commande est sans danger." in said
+    assert "Fait :" not in said
+
+
 def _sans_saisie(system: FakeSystem, tmp_path: Path) -> runtime.Ctx:
     """``Ctx`` du poste qui échoue si le mot de passe est demandé."""
 
