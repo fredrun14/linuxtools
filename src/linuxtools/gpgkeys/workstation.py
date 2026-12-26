@@ -127,7 +127,8 @@ def import_subkeys(
         GpgKeysError: Si la maître secrète est présente, si la confirmation est
             refusée, si gpg échoue ou si l'état final n'est pas celui attendu.
     """
-    if any(
+    # Un trousseau absent est vide : rien n'est créé avant la confirmation.
+    if keyring.exists() and any(
         known.fingerprint == key.fingerprint and known.has_secret
         for known in keyring.list_secret()
     ):
@@ -136,11 +137,12 @@ def import_subkeys(
             "trousseau, rien n'est modifié"
         )
         raise runtime.GpgKeysError(msg)
-    ctx.say(f"Clé à importer : {key.fingerprint}\n")
+    ctx.say(f"Clé à importer : {key.fingerprint}\n  identité : {key.uid}\n")
     if ctx.ask("Importer ces sous-clés ? (oui/non) ").strip() != "oui":
         msg = "import abandonné, rien n'est modifié"
         raise runtime.GpgKeysError(msg)
     with _step(_Step.IMPORT, ctx):
+        keyring.create_home()
         keyring.import_key(data)
     with _step(_Step.TRUST, ctx):
         keyring.trust_ultimate(key.fingerprint)
@@ -271,18 +273,21 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
                 f"dans {home}, avec la confiance ultime, puis contrôlées.\n"
             )
         else:
-            # gpg --homedir échoue sur un dossier absent (poste neuf).
-            home.mkdir(mode=0o700, parents=True, exist_ok=True)
             import_subkeys(runtime.Keyring(home, ctx), data, key, ctx)
         if dry_run:
             propose_gpg_conf(home, ctx, dry_run=True)
             return
+        conf = home / "gpg.conf"
+        conf_existed = conf.exists()
         with _step(_Step.CONF, ctx):
             propose_gpg_conf(home, ctx, dry_run=False)
-        _recap(key, ctx)
+        written = f"sous-clés dans {home}"
+        if not conf_existed and conf.exists():
+            written += f", et {conf}"
+        _recap(key, written, ctx)
 
 
-def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:
+def _recap(key: runtime.Key, written: str, ctx: runtime.Ctx) -> None:
     """Résume l'import, sans aucun secret."""
     ctx.say(f"Import terminé : {key.fingerprint}\n")
     labels = {"s": "signature", "e": "chiffrement", "a": "authentification"}
@@ -292,6 +297,9 @@ def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:
             end = f"expire le {datetime.fromtimestamp(sub.expires, tz=UTC).date()}"
         usage = ", ".join(labels[c] for c in sub.capabilities if c in labels)
         ctx.say(f"  {usage} : {end}\n")
+    ctx.say(f"Écrit : {written}\n")
+    # L'outil ne monte ni ne démonte rien : le support reste à l'utilisateur.
+    ctx.say("Reste à faire : démonter la clé USB des sous-clés et la ranger.\n")
     ctx.say(
         "Option, pour une phrase propre à ce poste : "
         f"gpg --edit-key {key.fingerprint} passwd\n"

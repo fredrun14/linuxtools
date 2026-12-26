@@ -221,6 +221,18 @@ class Keyring:
         """Accès système du trousseau, pour ses trousseaux jetables."""
         return self._ctx
 
+    def exists(self) -> bool:
+        """Dit si le dossier du trousseau existe (gpg échoue sur un dossier absent)."""
+        return self._home.is_dir()
+
+    def create_home(self) -> None:
+        """Crée le dossier en 0700 s'il manque, sans toucher à un dossier présent.
+
+        Raises:
+            OSError: Si le dossier ne peut pas être créé.
+        """
+        self._home.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     def setup(self) -> None:
         """Crée le dossier en 0700 avec ses ``gpg.conf`` et ``gpg-agent.conf``.
 

@@ -541,7 +541,7 @@ def test_main_importe_et_cree_le_trousseau_absent(tmp_path: Path) -> None:
 
     assert code == 0
     assert home.stat().st_mode & 0o777 == 0o700
-    assert _on_keyring(system, home)[1:3] == ["--import", "--import-ownertrust"]
+    assert _on_keyring(system, home)[:2] == ["--import", "--import-ownertrust"]
     assert (home / "gpg.conf").read_text("utf-8") == runtime.GPG_CONF
     assert list((tmp_path / "run").iterdir()) == []
 
@@ -784,3 +784,52 @@ def test_main_nom_inattendu_refuse_sans_saisie(
 
     assert workstation.main(["import", str(tmp_path / "coffre.kdbx")], ctx) == 1
     assert "nom attendu" in "".join(system.said)
+
+
+def test_import_subkeys_montre_l_identite_avec_l_empreinte(tmp_path: Path) -> None:
+    system = _trousseau(_secret_listing(*SIGN_ENCR))
+    ctx = _answering(system, tmp_path, "non")
+    key = runtime.parse_keys(_secret_listing(*SIGN_ENCR).decode())[0]
+    named = dataclasses.replace(key, uid="Jean Essai <jean@example.org>")
+
+    with pytest.raises(runtime.GpgKeysError, match="abandonné"):
+        workstation.import_subkeys(runtime.Keyring(tmp_path, ctx), ARMORED, named, ctx)
+
+    said = "".join(system.said)
+    assert FPR in said
+    assert "Jean Essai <jean@example.org>" in said
+
+
+def test_main_refus_sur_un_poste_neuf_ne_cree_rien(tmp_path: Path) -> None:
+    """« rien n'est modifié » : pas même le dossier du trousseau."""
+    home = tmp_path / "gnupg"
+    system = _machine(home)
+    ctx = dataclasses.replace(_poste(system, tmp_path), ask=lambda _prompt: "non")
+
+    assert workstation.main(["import", str(tmp_path / VAULT)], ctx) == 1
+    assert "rien n'est modifié" in "".join(system.said)
+    assert not home.exists()
+    assert _on_keyring(system, home) == []
+
+
+def test_main_recap_donne_les_fichiers_ecrits_et_le_geste_restant(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "gnupg"
+
+    _, said = _run_import(tmp_path, _machine(home))
+
+    recap = said.partition("Import terminé")[2]
+    assert f"Écrit : sous-clés dans {home}, et {home / 'gpg.conf'}\n" in recap
+    assert "Reste à faire : démonter la clé USB des sous-clés et la ranger.\n" in recap
+
+
+def test_main_recap_n_annonce_pas_un_gpg_conf_non_cree(tmp_path: Path) -> None:
+    home = tmp_path / "gnupg"
+    home.mkdir()
+    (home / "gpg.conf").write_text("armor\n", "utf-8")
+
+    _, said = _run_import(tmp_path, _machine(home))
+
+    recap = said.partition("Import terminé")[2]
+    assert f"Écrit : sous-clés dans {home}\n" in recap
