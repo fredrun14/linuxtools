@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import getpass
+import io
 import os
 import subprocess
 import sys
@@ -638,6 +639,21 @@ def test_default_ctx_pose_gpg_tty_sur_un_terminal(
     assert (ctx.run, ctx.ask_secret) == (runtime.default_run, runtime.ask_password)
     assert (ctx.root, ctx.ask) == (Path("/"), input)
     assert capsys.readouterr().out == "bonjour"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+def test_say_affiche_un_chemin_non_utf8(
+    monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    """F11 : « é » en latin-1 dans un nom de fichier, lu en surrogate."""
+    written = io.BytesIO()
+    stream = io.TextIOWrapper(written, encoding=encoding, newline="")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    runtime.default_ctx().say("/media/cl\udce9\n")
+    stream.flush()
+
+    assert written.getvalue() == b"/media/cl\\udce9\n"
 
 
 def _failing(

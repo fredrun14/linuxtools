@@ -925,8 +925,13 @@ def ask_password(prompt: str) -> str:
 
 
 def _say(text: str) -> None:
-    """Écrit sur la sortie standard."""
-    sys.stdout.write(text)
+    """Écrit sur la sortie standard, sans lever sur un chemin non UTF-8.
+
+    Ce que l'encodage de la sortie ne sait pas écrire (les surrogates d'un nom de
+    fichier, ou un accent sous ASCII) s'affiche en ``backslashreplace``.
+    """
+    encoding = sys.stdout.encoding or "utf-8"
+    sys.stdout.write(text.encode(encoding, "backslashreplace").decode(encoding))
 
 
 def default_ctx() -> Ctx:
