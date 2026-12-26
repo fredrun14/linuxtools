@@ -275,7 +275,10 @@ def material() -> Iterator[Material]:
                 sandbox.close()
     finally:
         shutil.rmtree(root)
-        assert _metadata(real) == before, "le vrai ~/.gnupg a changé"
+        assert _metadata(real) == before, (
+            "le vrai ~/.gnupg a changé ; un usage normal de gpg pendant le test "
+            "(signature d'un commit, par exemple) peut aussi faire échouer ce contrôle"
+        )
 
 
 @dataclass(frozen=True)
