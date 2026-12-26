@@ -87,7 +87,8 @@ jobs:
       # et test_keepassxc_interop.py ; ssh-keygen, ssh-agent et ssh-add
       # (openssh-client) par test_ssh_add_agent_jetable.py (en CI leur absence
       # fait échouer le test, il n'est pas sauté).
-      - name: Installer keepassxc et openssh-client
+      # gnupg : tests/integration/test_gpgkeys_cycle.py (échec en CI sans lui).
+      - name: Installer keepassxc, gnupg et openssh-client
         run: |
           set -euo pipefail
           SUDO=$(command -v sudo || true)
@@ -97,13 +98,14 @@ jobs:
           # officiel du projet (apt-get install -y garde le résultat vérifiable).
           $SUDO env DEBIAN_FRONTEND=noninteractive \
             apt-get install -y --no-install-recommends \
-            software-properties-common openssh-client
+            software-properties-common openssh-client gnupg
           $SUDO add-apt-repository -y ppa:phoerious/keepassxc
           $SUDO apt-get update
           $SUDO env DEBIAN_FRONTEND=noninteractive \
             apt-get install -y --no-install-recommends keepassxc
           keepassxc-cli --version
           keepassxc-cli --help | grep -q attachment-export
+          gpg --version
 
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov

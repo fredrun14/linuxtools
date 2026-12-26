@@ -2,6 +2,23 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(gpgkeys): commande `linuxtools-gpgkeys import <coffre.kdbx> [--dry-run]` :
+  importe sur le poste les sous-clés d'un coffre KeePass dédié, après contrôle que la
+  clé maître n'y est pas ; confiance ultime, contrôle `sec#`, preuve de signature et de
+  chiffrement, `gpg.conf` proposé sans jamais modifier un fichier présent (T9-T12).
+- feat(gpgkeys): briques communes à la future session live (`runtime.py`, stdlib
+  seule) : trousseaux, coffres, contrôle LUKS + ext4, publication sans écrasement,
+  vérification des coffres (T1-T8).
+
+### Sécurité
+
+- fix(gpgkeys): durcissements issus de la revue, avant toute version publiée : contrôle
+  du coffre à échec fermé, tmpfs prouvé, noms non UTF-8, messages d'un import
+  interrompu (T19-T25, T27-T29).
+
+
 ## [6.5.0] - 2026-12-20
 
 ### Ajouté

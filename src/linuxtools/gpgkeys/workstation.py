@@ -3,19 +3,53 @@
 from __future__ import annotations
 
 import argparse
-import os
-import re
+import contextlib
+import enum
+import stat
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.gpgkeys import runtime
 
-_VAULT_NAME = re.compile(r"gpg-([0-9A-F]{40})-sous-cles\.kdbx")
+
+class _Step(enum.StrEnum):
+    """Étapes qui écrivent sur le poste, dans leur ordre d'exécution."""
+
+    IMPORT = "import des sous-clés"
+    TRUST = "confiance ultime"
+    CHECK = "contrôle du trousseau"
+    PROOF = "essai de signature et de chiffrement"
+    CONF = "réglages gpg.conf"
+
+
+@contextlib.contextmanager
+def _step(step: _Step, ctx: runtime.Ctx) -> Iterator[None]:
+    """Annonce l'étape et son résultat ; en échec, dit où en est le trousseau."""
+    ctx.say(f"Étape : {step}\n")
+    try:
+        yield
+    except BaseException:  # Ctrl-C compris ; l'exception est toujours relancée.
+        steps = list(_Step)
+        index = steps.index(step)
+        if index:
+            ctx.say(
+                f"Fait : {', '.join(steps[:index])}.\n"
+                f"Reste : {', '.join(steps[index:])}.\n"
+            )
+        else:
+            # gpg écrit les clés une à une : un arrêt peut en laisser une partie.
+            ctx.say(
+                "L'état du trousseau est incertain : gpg a pu importer une partie "
+                "des clés.\nLe voir avec : gpg --list-secret-keys\n"
+            )
+        ctx.say("Relancer la même commande est sans danger.\n")
+        raise
+    ctx.say(f"  {step} : terminé\n")
 
 
 def read_subkeys(
@@ -36,12 +70,7 @@ def read_subkeys(
         GpgKeysError: Si le nom ou le contenu du coffre n'est pas celui d'un
             coffre de sous-clés, ou si un outil échoue.
     """
-    # Le nom donne celui de l'entrée : l'empreinte de la clé sauvegardée.
-    named = _VAULT_NAME.fullmatch(vault_path.name)
-    if named is None:
-        msg = f"{vault_path.name} : nom attendu gpg-<empreinte>-sous-cles.kdbx"
-        raise runtime.GpgKeysError(msg)
-    entry = named[1]
+    entry = _entry_name(vault_path)
     vault = runtime.Vault(vault_path, password, base, ctx)
     data = vault.read(entry, "secret_subkeys.asc")
     runtime.check_no_master_piece(vault, entry)
@@ -56,6 +85,33 @@ def read_subkeys(
         msg = f"{vault_path.name} : aucune sous-clé secrète"
         raise runtime.GpgKeysError(msg)
     return data, key
+
+
+def _entry_name(vault_path: Path) -> str:
+    """Nom de l'entrée d'un coffre de sous-clés : l'empreinte que porte son nom."""
+    named = runtime.parse_vault_name(vault_path.name)
+    if named is None or named[1] is not runtime.VaultKind.SUBKEYS:
+        expected = runtime.vault_name("<empreinte>", runtime.VaultKind.SUBKEYS)
+        msg = f"{vault_path.name} : nom attendu {expected}"
+        raise runtime.GpgKeysError(msg)
+    return named[0]
+
+
+def _check_vault_file(vault_path: Path) -> None:
+    """Refuse avant toute saisie un coffre mal nommé, absent ou illisible."""
+    _entry_name(vault_path)
+    try:
+        if not stat.S_ISREG(vault_path.stat().st_mode):
+            msg = f"{vault_path} : ce n'est pas un fichier"
+            raise runtime.GpgKeysError(msg)
+        with vault_path.open("rb") as stream:
+            stream.read(1)
+    except FileNotFoundError as error:
+        msg = f"{vault_path} : coffre introuvable"
+        raise runtime.GpgKeysError(msg) from error
+    except OSError as error:
+        msg = f"{vault_path} : coffre illisible ({error.strerror})"
+        raise runtime.GpgKeysError(msg) from error
 
 
 def import_subkeys(
@@ -77,7 +133,8 @@ def import_subkeys(
         GpgKeysError: Si la maître secrète est présente, si la confirmation est
             refusée, si gpg échoue ou si l'état final n'est pas celui attendu.
     """
-    if any(
+    # Un trousseau absent est vide : rien n'est créé avant la confirmation.
+    if keyring.exists() and any(
         known.fingerprint == key.fingerprint and known.has_secret
         for known in keyring.list_secret()
     ):
@@ -86,14 +143,20 @@ def import_subkeys(
             "trousseau, rien n'est modifié"
         )
         raise runtime.GpgKeysError(msg)
-    ctx.say(f"Clé à importer : {key.fingerprint}\n")
+    ctx.say(f"Clé à importer : {key.fingerprint}\n  identité : {key.uid}\n")
     if ctx.ask("Importer ces sous-clés ? (oui/non) ").strip() != "oui":
         msg = "import abandonné, rien n'est modifié"
         raise runtime.GpgKeysError(msg)
-    keyring.import_key(data)
-    keyring.trust_ultimate(key.fingerprint)
-    _check_imported(keyring, key.fingerprint)
-    keyring.prove(key.fingerprint)
+    # Hors de l'étape : un dossier impossible à créer n'a rien importé.
+    keyring.create_home()
+    with _step(_Step.IMPORT, ctx):
+        keyring.import_key(data)
+    with _step(_Step.TRUST, ctx):
+        keyring.trust_ultimate(key.fingerprint)
+    with _step(_Step.CHECK, ctx):
+        _check_imported(keyring, key.fingerprint)
+    with _step(_Step.PROOF, ctx):
+        keyring.prove(key.fingerprint)
 
 
 def _check_imported(keyring: runtime.Keyring, fingerprint: str) -> None:
@@ -137,11 +200,8 @@ def propose_gpg_conf(home: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
         elif dry_run:
             ctx.say(f"Simulation : {path} serait proposé à la création.\n")
         elif ctx.ask(f"Créer {path} ? (oui/non) ").strip() == "oui":
-            # O_EXCL et O_NOFOLLOW : ni remplacement, ni écriture à travers un lien.
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            descriptor = os.open(path, flags, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(runtime.GPG_CONF)
+            # Ni remplacement, ni écriture à travers un lien.
+            runtime.write_private(path, runtime.GPG_CONF.encode("utf-8"))
     except OSError as error:
         msg = f"{path} : {error.strerror}"
         raise runtime.GpgKeysError(msg) from error
@@ -204,10 +264,15 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
     if not runtime_dir:
         msg = "XDG_RUNTIME_DIR n'est pas défini : pas de dossier en mémoire"
         raise runtime.GpgKeysError(msg)
+    # Simulation comprise : le coffre y est déjà lu et inspecté.
+    runtime.require_tmpfs(Path(runtime_dir), ctx)
     with tempfile.TemporaryDirectory(prefix="gk-", dir=runtime_dir) as temporary:
         base = Path(temporary)
+        # Sans ce contrôle, un coffre absent passerait pour un mot de passe refusé.
+        _check_vault_file(vault_path)
         password = ctx.ask_secret(f"Mot de passe du coffre {vault_path.name} : ")
         data, key = read_subkeys(vault_path, password, base, ctx)
+        ctx.say("Coffre lu et contrôlé : sous-clés seules, sans la clé maître.\n")
         home = Path(ctx.environ.get("GNUPGHOME") or Path.home() / ".gnupg")
         if dry_run:
             ctx.say(
@@ -215,15 +280,21 @@ def _import_vault(vault_path: Path, ctx: runtime.Ctx, *, dry_run: bool) -> None:
                 f"dans {home}, avec la confiance ultime, puis contrôlées.\n"
             )
         else:
-            # gpg --homedir échoue sur un dossier absent (poste neuf).
-            home.mkdir(mode=0o700, parents=True, exist_ok=True)
             import_subkeys(runtime.Keyring(home, ctx), data, key, ctx)
-        propose_gpg_conf(home, ctx, dry_run=dry_run)
-        if not dry_run:
-            _recap(key, ctx)
+        if dry_run:
+            propose_gpg_conf(home, ctx, dry_run=True)
+            return
+        conf = home / "gpg.conf"
+        conf_existed = conf.exists()
+        with _step(_Step.CONF, ctx):
+            propose_gpg_conf(home, ctx, dry_run=False)
+        written = f"sous-clés dans {home}"
+        if not conf_existed and conf.exists():
+            written += f", et {conf}"
+        _recap(key, written, ctx)
 
 
-def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:
+def _recap(key: runtime.Key, written: str, ctx: runtime.Ctx) -> None:
     """Résume l'import, sans aucun secret."""
     ctx.say(f"Import terminé : {key.fingerprint}\n")
     labels = {"s": "signature", "e": "chiffrement", "a": "authentification"}
@@ -233,6 +304,9 @@ def _recap(key: runtime.Key, ctx: runtime.Ctx) -> None:
             end = f"expire le {datetime.fromtimestamp(sub.expires, tz=UTC).date()}"
         usage = ", ".join(labels[c] for c in sub.capabilities if c in labels)
         ctx.say(f"  {usage} : {end}\n")
+    ctx.say(f"Écrit : {written}\n")
+    # L'outil ne monte ni ne démonte rien : le support reste à l'utilisateur.
+    ctx.say("Reste à faire : démonter la clé USB des sous-clés et la ranger.\n")
     ctx.say(
         "Option, pour une phrase propre à ce poste : "
         f"gpg --edit-key {key.fingerprint} passwd\n"

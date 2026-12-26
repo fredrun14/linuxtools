@@ -248,6 +248,27 @@ def test_verify_vault_sous_cles_refuse_une_piece_de_la_maitre(
         bench.verify(runtime.VaultKind.SUBKEYS)
 
 
+def test_verify_vault_sous_cles_refuse_un_coffre_devenu_illisible(
+    tmp_path: Path,
+) -> None:
+    """F01 : support retiré après les deux lectures, la maître passe pour absente."""
+    bench = _Bench(tmp_path, _subkeys() | {"secret_key.asc": b"ASC-MAITRE"})
+    served = bench.system.reply
+    reads: list[str] = []
+
+    def unplugged(call: Call) -> Reply:
+        if "attachment-export" in call.argv:
+            reads.append(call.argv[-2])
+            if len(reads) >= 3:
+                return 1, b""
+        return served(call)
+
+    bench.system.reply = unplugged
+
+    with pytest.raises(runtime.GpgKeysError, match=r"public_key\.asc.*non concluant"):
+        bench.verify(runtime.VaultKind.SUBKEYS)
+
+
 @pytest.mark.parametrize("name", list(_master()))
 def test_verify_vault_refuse_piece_manquante(tmp_path: Path, name: str) -> None:
     attachments = _master()
@@ -356,6 +377,31 @@ def test_vault_name() -> None:
         runtime.vault_name(FPR, runtime.VaultKind.SUBKEYS)
         == f"gpg-{FPR}-sous-cles.kdbx"
     )
+
+
+@pytest.mark.parametrize("kind", list(runtime.VaultKind))
+def test_parse_vault_name_relit_vault_name(kind: runtime.VaultKind) -> None:
+    fingerprint = "0123456789ABCDEF" * 2 + "01234567"
+    name = runtime.vault_name(fingerprint, kind)
+
+    assert runtime.parse_vault_name(name) == (fingerprint, kind)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "coffre.kdbx",
+        f"gpg-{FPR[:-1]}-maitre.kdbx",
+        f"gpg-{FPR}A-maitre.kdbx",
+        f"gpg-{FPR.lower()}-maitre.kdbx",
+        f"gpg-{FPR}-autre.kdbx",
+        f"copie-gpg-{FPR}-maitre.kdbx",
+        f"gpg-{FPR}-maitre.kdbx.bak",
+        f"{'B' * 40}-gpg-{FPR}-maitre.kdbx",
+    ],
+)
+def test_parse_vault_name_refuse_un_autre_nom(name: str) -> None:
+    assert runtime.parse_vault_name(name) is None
 
 
 def test_collect_gpg_vient_du_asc(tmp_path: Path) -> None:

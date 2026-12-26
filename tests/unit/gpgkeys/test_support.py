@@ -71,6 +71,28 @@ def test_check_support_refuse_mountinfo_illisible(tmp_path: Path) -> None:
         runtime.check_support(support, ctx)
 
 
+def test_check_support_accepte_un_autre_montage_au_nom_non_utf8(
+    tmp_path: Path,
+) -> None:
+    """F04 : un volume étranger monté sous un nom en latin-1."""
+    support, ctx, device = _support(tmp_path)
+    with (ctx.root / "proc/self/mountinfo").open("ab") as stream:
+        stream.write(b"40 21 0:9 / /media/cl\xe9 rw - vfat /dev/sdz rw\n")
+
+    assert runtime.check_support(support, ctx) == device
+
+
+def test_check_support_refuse_uuid_non_utf8(tmp_path: Path) -> None:
+    support, ctx, device = _support(tmp_path)
+    number = f"{os.major(device)}:{os.minor(device)}"
+    (ctx.root / "sys/dev/block" / number / "dm/uuid").write_bytes(
+        b"CRYPT-LUKS2-cl\xe9\n"
+    )
+
+    with pytest.raises(runtime.GpgKeysError, match=r"dm/uuid illisible"):
+        runtime.check_support(support, ctx)
+
+
 @pytest.mark.parametrize("name", ["absent", "fichier"])
 def test_check_support_refuse_autre_qu_un_dossier(tmp_path: Path, name: str) -> None:
     (tmp_path / "fichier").write_bytes(b"")
@@ -108,3 +130,121 @@ def test_check_support_accepte_luks_ext4(
     monkeypatch.setattr(os, "statvfs", lambda _path: _statvfs(256))
 
     assert runtime.check_support(support, ctx) == device
+
+
+def _number(path: Path) -> str:
+    """« majeur:mineur » du périphérique d'un chemin, comme dans ``mountinfo``."""
+    device = path.stat().st_dev
+    return f"{os.major(device)}:{os.minor(device)}"
+
+
+def _mounted(tmp_path: Path, *lines: tuple[str, str]) -> runtime.Ctx:
+    """``Ctx`` dont ``mountinfo`` porte les montages (point, type) donnés.
+
+    Chaque montage déclare le périphérique de ``tmp_path``.
+    """
+    number = _number(tmp_path)
+    proc = tmp_path / "racine/proc/self"
+    proc.mkdir(parents=True)
+    (proc / "mountinfo").write_text(
+        "".join(
+            f"{index} 1 {number} / {point} rw shared:1 - {fstype} source rw\n"
+            for index, (point, fstype) in enumerate(lines, start=20)
+        ),
+        encoding="utf-8",
+    )
+    return FakeSystem().ctx(tmp_path / "racine")
+
+
+def test_require_tmpfs_refuse_autre_que_tmpfs(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_retient_le_montage_le_plus_profond(tmp_path: Path) -> None:
+    inner = tmp_path / "avec espace"
+    inner.mkdir()
+    point = str(inner).replace(" ", "\\040")
+    ctx = _mounted(tmp_path, (point, "tmpfs"), ("/", "ext4"))
+
+    runtime.require_tmpfs(inner, ctx)
+
+
+def test_require_tmpfs_refuse_un_disque_monte_sous_un_tmpfs(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "tmpfs"), (str(tmp_path), "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+@pytest.mark.parametrize(
+    ("stack", "accepted"), [(("ext4", "tmpfs"), True), (("tmpfs", "ext4"), False)]
+)
+def test_require_tmpfs_retient_le_dernier_montage_empile(
+    tmp_path: Path, stack: tuple[str, str], accepted: bool
+) -> None:
+    ctx = _mounted(tmp_path, *((str(tmp_path), fstype) for fstype in stack))
+
+    if accepted:
+        runtime.require_tmpfs(tmp_path, ctx)
+    else:
+        with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+            runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_ignore_un_prefixe_de_nom(tmp_path: Path) -> None:
+    (tmp_path / "runX").mkdir()
+    ctx = _mounted(tmp_path, ("/", "ext4"), (str(tmp_path / "run"), "tmpfs"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "runX", ctx)
+
+
+def test_require_tmpfs_suit_les_liens_symboliques(tmp_path: Path) -> None:
+    (tmp_path / "disque").mkdir()
+    (tmp_path / "run").symlink_to(tmp_path / "disque")
+    ctx = _mounted(tmp_path, ("/", "tmpfs"), (str(tmp_path / "disque"), "ext4"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "run", ctx)
+
+
+@pytest.mark.parametrize("content", [None, b"", b"36 21 0:1 / /\n", b"x - tmpfs\n"])
+def test_require_tmpfs_refuse_un_mountinfo_inexploitable(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    ctx = _mounted(tmp_path)
+    mountinfo = ctx.root / "proc/self/mountinfo"
+    if content is None:
+        mountinfo.unlink()
+    else:
+        mountinfo.write_bytes(content)
+
+    with pytest.raises(runtime.GpgKeysError, match=r"mountinfo|tmpfs"):
+        runtime.require_tmpfs(tmp_path, ctx)
+
+
+def test_require_tmpfs_refuse_un_dossier_absent(tmp_path: Path) -> None:
+    ctx = _mounted(tmp_path, ("/", "tmpfs"))
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "absent", ctx)
+
+
+def test_require_tmpfs_refuse_un_tmpfs_masque_par_un_montage_parent(
+    tmp_path: Path,
+) -> None:
+    """F12 : le montage le plus profond n'est pas celui qui porte le dossier."""
+    (tmp_path / "run").mkdir()
+    ctx = _mounted(tmp_path)
+    # Le tmpfs de « run » (0:999) est recouvert : le dossier est sur le parent.
+    (ctx.root / "proc/self/mountinfo").write_text(
+        f"21 1 0:999 / {tmp_path / 'run'} rw - tmpfs tmpfs rw\n"
+        f"22 1 {_number(tmp_path)} / {tmp_path} rw - ext4 /dev/sda1 rw\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(runtime.GpgKeysError, match="tmpfs"):
+        runtime.require_tmpfs(tmp_path / "run", ctx)
