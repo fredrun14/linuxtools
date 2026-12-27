@@ -1,6 +1,7 @@
 """Jeton d'enrôlement et échanges avec ``step`` (jetons factices, ni CA ni réseau)."""
 
 import base64
+import errno
 import json
 import os
 import stat
@@ -833,3 +834,63 @@ def test_message_du_code_moins_un_joint_la_cause(
         ca.health()
 
     assert str(info.value) == f"{URL} : aucune réponse en 30 s{suffix}"
+
+
+def test_enroll_rend_la_paire_si_le_nettoyage_echoue(
+    root_file: Path, work: Path, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jeton consommé : la paire obtenue n'est pas perdue pour un fichier resté."""
+    # Arrange : la clé écrite par ``step`` ne se laisse pas supprimer
+    real = os.unlink
+
+    def refuse(path: str, *, dir_fd: int | None = None) -> None:
+        if Path(path).name == "new.key":
+            raise OSError(errno.EBUSY, "occupé")
+        real(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", refuse)
+
+    # Act
+    pair = _ca(root_file, FakeExecutor()).enroll(token, timedelta(hours=1), work)
+
+    # Assert : le reste est laissé à ``Slot``, qui le signale
+    assert (pair.chain, pair.key) == (CHAIN, KEY)
+    assert [path.name for path in work.rglob("new.key")] == ["new.key"]
+
+
+def test_token_borne_le_nom_trouve() -> None:
+    """Un nom démesuré dans le jeton ne gonfle pas le message."""
+    with pytest.raises(TokenError, match="trouvé sub 'x") as info:
+        Token.parse(_token(sub="x" * 1000), "npm")
+
+    assert "x" * 200 not in str(info.value)
+
+
+def test_token_accepte_une_empreinte_en_majuscules(
+    root_file: Path, root: Issued
+) -> None:
+    """L'empreinte d'un jeton se compare sans tenir compte de la casse."""
+    # Arrange
+    fingerprint = root.cert.fingerprint(hashes.SHA256()).hex()
+
+    # Act
+    token = Token.parse(_token(sha=fingerprint.upper()), "npm")
+
+    # Assert : aucun refus
+    _ca(root_file, FakeExecutor()).check_token(token)
+    assert token.root_sha256 == fingerprint
+
+
+def test_token_refuse_une_charge_trop_imbriquee(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``RecursionError`` du décodeur JSON : jeton illisible, pas une trace brute."""
+
+    def too_deep(_data: bytes) -> object:
+        raise RecursionError
+
+    text = _token()
+    monkeypatch.setattr(json, "loads", too_deep)
+
+    with pytest.raises(TokenError, match="illisible"):
+        Token.parse(text, "npm")

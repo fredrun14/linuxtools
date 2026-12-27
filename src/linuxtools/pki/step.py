@@ -374,6 +374,8 @@ def _claims(payload: str) -> dict[str, object] | None:
     padding = "=" * (-len(payload) % 4)
     try:
         claims: object = json.loads(base64.urlsafe_b64decode(payload + padding))
+    # RecursionError : JSON très imbriqué ; la profondeur qui le déclenche dépend de
+    # la version de Python, la taille bornée du jeton ne suffit pas à l'exclure.
     except (ValueError, RecursionError):
         return None
     return claims if isinstance(claims, dict) else None
