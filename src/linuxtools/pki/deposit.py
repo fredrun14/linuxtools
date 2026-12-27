@@ -111,6 +111,9 @@ class Slot:
             # Écrit à l'écart puis déplacé : un ancien fichier trop ouvert ne
             # prête pas ses droits à la nouvelle clé.
             staged = self.work_dir() / self._path.name
+            # write_bytes_atomic garde les droits d'un fichier présent et suit un
+            # lien : sans homonyme, il crée le fichier en 0600.
+            staged.unlink(missing_ok=True)
             write_bytes_atomic(staged, content)
             fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)
             try:

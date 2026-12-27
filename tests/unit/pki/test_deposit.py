@@ -642,3 +642,28 @@ def test_replace_en_echec_ne_montre_pas_la_cle(
         [(str(maillon), maillon.args) for maillon in maillons]
     )
     assert sentinelle not in visible
+
+
+@pytest.mark.parametrize("forme", ["fichier_ouvert", "lien"])
+def test_replace_n_herite_pas_d_un_fichier_du_dossier_de_travail(
+    dossier: Path, forme: str
+) -> None:
+    """Un homonyme laissé par l'appelant ne prête ni ses droits ni sa cible (A-18)."""
+    chemin = dossier / "paire.pem"
+    cible = dossier / "cible"
+    cible.write_bytes(b"intact")
+    cible.chmod(0o644)
+
+    with Slot.open(chemin, MOI) as slot:
+        homonyme = slot.work_dir() / "paire.pem"
+        if forme == "lien":
+            homonyme.symlink_to(cible)
+        else:
+            homonyme.write_bytes(b"sortie d'un outil")
+            homonyme.chmod(0o644)
+        slot.replace(CLE, CHAINE)
+
+    assert not chemin.is_symlink()
+    assert stat.S_IMODE(chemin.stat().st_mode) == 0o600
+    assert chemin.read_bytes() == CLE + CHAINE
+    assert cible.read_bytes() == b"intact"
