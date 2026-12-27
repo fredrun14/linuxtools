@@ -26,7 +26,7 @@ from linuxtools.pki.client import (
     load_config,
     renew,
 )
-from linuxtools.pki.deposit import Slot
+from linuxtools.pki.deposit import _MAX_NAME_BYTES, Slot
 from linuxtools.pki.exceptions import ConfigError
 from linuxtools.pki.step import Token
 from tests.unit.pki.conftest import CLIENT, SERVER, Issued, make_ca, make_leaf
@@ -1195,3 +1195,18 @@ def test_renew_refuse_distingue_le_certificat_en_place(
     line = call[1][0]
     assert f"certificat refusé ({_identity(new)})" in line
     assert line.endswith(f" ; en place : {_identity(old)}")
+
+
+def test_rechargement_est_note_au_plus_long_nom_admis(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Tout nom admis par ``Slot`` laisse la place du témoin et de son temporaire."""
+    # Arrange
+    name = "a" * (_MAX_NAME_BYTES - len(".pem")) + ".pem"
+    config = replace(config, pem=config.pem.with_name(name), reload=RELOAD)
+
+    # Act
+    outcome = enroll(config, _token(root), FakeStep(_leaf(root)), MagicMock())
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED, outcome.message

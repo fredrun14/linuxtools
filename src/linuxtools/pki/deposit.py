@@ -19,10 +19,11 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 # Droits d'écriture du groupe et des autres. Une ACL qui donne l'écriture à un
 # compte apparaît dans les droits du groupe (masque ACL) : elle est vue ici.
 _OPEN_TO_OTHERS = stat.S_IWGRP | stat.S_IWOTH
-# Nom de fichier : 255 octets au plus (NAME_MAX), moins les 10 que lui ajoute le
-# temporaire de write_bytes_atomic (« .<nom>. » et 8 caractères). Le dossier de
-# travail « .<nom>.work » n'en ajoute que 6.
-_MAX_NAME_BYTES = 255 - 10
+# Nom de fichier : 255 octets au plus (NAME_MAX), moins les 20 du plus long nom
+# dérivé : le témoin de rechargement « .<nom>.reloaded » (10) écrit par
+# write_bytes_atomic, dont le temporaire (« .<témoin>. » et 8 caractères) en ajoute
+# 10. Le dossier de travail « .<nom>.work » n'en ajoute que 6.
+_MAX_NAME_BYTES = 255 - 20
 
 
 class Slot:
