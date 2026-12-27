@@ -15,16 +15,19 @@ from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.cli import main
 from tests.unit.scripted_executor import ScriptedExecutor
 
-from .conftest import CLIENT, Issued, make_ca, make_leaf
-from .test_client import (
+from .conftest import (
+    CLIENT,
     MOI,
     FakeStep,
+    Issued,
     _folder,
     _leaf,
     _settings,
     _token,
     _toml,
     _write,
+    make_ca,
+    make_leaf,
 )
 
 # La commande juge à l'instant présent : certificats valides autour de lui.

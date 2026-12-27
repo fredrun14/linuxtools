@@ -1,14 +1,11 @@
 """Configuration d'un composant, enrôlement et renouvellement."""
 
-import base64
-import json
 import os
-import pwd
 import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -16,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 from cryptography.hazmat.primitives import hashes
 
-from linuxtools.commands.base import CommandExecutor, CommandResult
+from linuxtools.commands.base import CommandResult
 from linuxtools.logging.base import Logger
 from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.client import (
@@ -28,24 +25,21 @@ from linuxtools.pki.client import (
 )
 from linuxtools.pki.deposit import _MAX_NAME_BYTES, Slot
 from linuxtools.pki.exceptions import ConfigError
-from linuxtools.pki.step import Token
-from tests.unit.pki.conftest import CLIENT, SERVER, Issued, make_ca, make_leaf
-
-# Compte courant : le seul qu'un test sans root peut servir.
-MOI = pwd.getpwuid(os.geteuid()).pw_name
-
-
-def _folder(path: Path) -> Path:
-    """Dossier protégé : droits posés à la main, l'umask du poste n'y joue pas."""
-    path.mkdir()
-    path.chmod(0o755)
-    return path
-
-
-def _write(path: Path, content: bytes, mode: int = 0o644) -> Path:
-    path.write_bytes(content)
-    path.chmod(mode)
-    return path
+from tests.unit.pki.conftest import (
+    CLIENT,
+    MOI,
+    SERVER,
+    WEEK,
+    FakeStep,
+    Issued,
+    _folder,
+    _leaf,
+    _settings,
+    _token,
+    _toml,
+    _write,
+    make_ca,
+)
 
 
 @pytest.fixture
@@ -56,24 +50,6 @@ def site(tmp_path: Path) -> Path:
         _folder(site / name)
     _write(site / "ca" / "root.pem", b"racine factice\n")
     return site
-
-
-def _settings(site: Path, **changes: str | None) -> str:
-    """TOML d'un composant ; valeurs écrites en TOML, ``None`` retire la clé."""
-    values: dict[str, str | None] = {
-        "name": '"npm"',
-        "pem": f'"{site}/npm/npm.pem"',
-        "owner": f'"{MOI}"',
-        "ca_url": '"https://ca.lan:9000"',
-        "root": f'"{site}/ca/root.pem"',
-    }
-    values.update(changes)
-    return "".join(f"{k} = {v}\n" for k, v in values.items() if v is not None)
-
-
-def _toml(site: Path, content: str | None = None) -> Path:
-    text = _settings(site) if content is None else content
-    return _write(site / "conf" / "npm.toml", text.encode())
 
 
 def _mode(mode: int) -> Callable[[Path, pytest.MonkeyPatch], None]:
@@ -240,118 +216,6 @@ def test_load_config_refuse_un_reglage_invalide(
 
     with pytest.raises(ConfigError, match=reason):
         load_config(path)
-
-
-WEEK = timedelta(hours=168)
-
-
-class FakeStep(CommandExecutor):
-    """Écrit la paire comme ``step`` et retient les commandes lancées."""
-
-    def __init__(
-        self,
-        issued: Issued,
-        *,
-        key: bytes | None = None,
-        chain: bytes | None = None,
-        code: int = 0,
-        stderr: str = "",
-        reload_code: int = 0,
-        reload_stderr: str = "",
-    ) -> None:
-        self.reload_code, self.reload_stderr = reload_code, reload_stderr
-        self.reloads: list[tuple[list[str], str | None, int | None]] = []
-        self.key = issued.key_pem if key is None else key
-        self.chain = issued.pem if chain is None else chain
-        self.code, self.stderr = code, stderr
-        self.commands: list[list[str]] = []
-        self.presented: tuple[bytes, bytes] | None = None
-
-    @property
-    def verbs(self) -> list[str]:
-        """Sous-commandes ``step ca`` lancées."""
-        return [c[6] for c in self.commands if c[0] == "/usr/bin/env"]
-
-    def run(
-        self,
-        command: list[str],
-        env: dict[str, str] | None = None,
-        cwd: str | None = None,
-        timeout: int | None = None,
-        *,
-        probe: bool = False,
-        stdin: str | None = None,
-    ) -> CommandResult:
-        self.commands.append(command)
-        if command[0] != "/usr/bin/env":
-            self.reloads.append((command, stdin, timeout))
-            code = self.reload_code
-            stderr = self.reload_stderr
-            return CommandResult(tuple(command), code, "", stderr, code == 0, 0.0)
-        outputs: list[str] = []
-        if command[6] == "certificate":
-            outputs = command[8:10]
-        elif command[6] == "rekey":
-            self.presented = (
-                Path(command[7]).read_bytes(),
-                Path(command[8]).read_bytes(),
-            )
-            outputs = [
-                command[command.index(option) + 1]
-                for option in ("--out-cert", "--out-key")
-            ]
-        if not self.code and outputs:
-            Path(outputs[0]).write_bytes(self.chain)
-            Path(outputs[1]).write_bytes(self.key)
-        return CommandResult(
-            tuple(command), self.code, "", self.stderr, self.code == 0, 0.0
-        )
-
-    def run_streaming(
-        self,
-        command: list[str],
-        env: dict[str, str] | None = None,
-        cwd: str | None = None,
-        timeout: int | None = None,
-        *,
-        merge_stderr: bool = False,
-    ) -> CommandResult:
-        raise NotImplementedError
-
-
-def _leaf(
-    root: Issued,
-    cn: str = "npm",
-    *,
-    age: timedelta = timedelta(minutes=1),
-    lifetime: timedelta = WEEK,
-    usages: tuple[object, ...] = (CLIENT,),
-) -> Issued:
-    """Certificat de composant émis il y a ``age``, valide ``lifetime``."""
-    start = datetime.now(UTC).replace(microsecond=0) - age
-    return make_leaf(
-        root,
-        cn,
-        usages=usages,  # type: ignore[arg-type]
-        not_before=start,
-        not_after=start + lifetime,
-    )
-
-
-def _token(root: Issued, name: str = "npm") -> Token:
-    """Jeton factice désignant la racine donnée."""
-    claims = {
-        "sub": name,
-        "sans": [name],
-        "sha": root.cert.fingerprint(hashes.SHA256()).hex(),
-    }
-    # En-tête d'un vrai jeton de ``step``. Des parties longues : les tests cherchent
-    # chacune dans les sorties, et une courte (« e30 » pour ``{}``) peut figurer par
-    # hasard dans une série de certificat.
-    header = b'{"alg":"ES256","typ":"JWT"}'
-    parts = (header, json.dumps(claims).encode(), b"signature-factice")
-    text = ".".join(base64.urlsafe_b64encode(p).rstrip(b"=").decode() for p in parts)
-    return Token.parse(text, name)
 
 
 @pytest.fixture

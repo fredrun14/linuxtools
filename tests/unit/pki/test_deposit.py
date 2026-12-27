@@ -17,9 +17,7 @@ from linuxtools.pki import deposit
 from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import SlotBusyError, SlotError
-
-# Compte courant : le seul qu'un test sans root peut servir.
-MOI = pwd.getpwuid(os.geteuid()).pw_name
+from tests.unit.pki.conftest import MOI
 
 
 @pytest.fixture
