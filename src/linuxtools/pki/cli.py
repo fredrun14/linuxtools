@@ -5,12 +5,14 @@
 Codes de retour :
 
 - ``check`` : 0 accepté ; 1 refusé ou contrôle impossible ; 2 mauvais usage.
+- toute sous-commande : 2 si un argument contient un jeton, qui n'est pas recopié.
 - ``enroll`` et ``renew`` : 0 déposé, rien à faire ou simulation réussie ; 1 échec,
   rechargement échoué, configuration ou jeton refusé ; 2 mauvais usage ; 3 paire en
   place absente ou refusée, réenrôlement nécessaire.
 """
 
 import argparse
+import re
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -33,6 +35,10 @@ from linuxtools.pki.certificate import (
 from linuxtools.pki.client import Outcome, Status, enroll, load_config, renew
 from linuxtools.pki.exceptions import PkiError, TokenError
 from linuxtools.pki.step import _MAX_TOKEN_BYTES, Token
+
+# En-tête et charge d'un JWT sont des objets JSON, donc « eyJ » en base64url ; la
+# signature les suit. Exiger les trois laisse passer un chemin ou un nom légitime.
+_JWT_ARGUMENT = re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 
 def _endpoint(value: str) -> tuple[str, int]:
@@ -70,18 +76,6 @@ def _code(outcome: Outcome) -> int:
     if outcome:
         return 0
     return 3 if outcome.status is Status.UNUSABLE else 1
-
-
-def _token_source(value: str) -> str:
-    """Refuse un jeton collé à la place du fichier, sans le recopier.
-
-    Lu comme un chemin, il serait cité par l'erreur de lecture.
-    """
-    # « eyJ » : début d'un JWT, soit ``{"`` en base64url.
-    if value.strip().startswith("eyJ"):
-        msg = "fichier ou « - » attendu, pas le jeton lui-même"
-        raise argparse.ArgumentTypeError(msg)
-    return value
 
 
 def _read_token(source: str, name: str) -> Token:
@@ -181,7 +175,6 @@ def _parser() -> argparse.ArgumentParser:
         sub.set_defaults(run=run)
     enrolment.add_argument(
         "--token-file",
-        type=_token_source,
         required=True,
         metavar="F|-",
         help="fichier du jeton, ou « - » pour l'entrée standard",
@@ -252,8 +245,16 @@ def main(
     Returns:
         Le code de retour de la sous-commande (voir la docstring du module).
     """
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    # Avant ``argparse`` et toute lecture : leurs messages citent l'argument fautif.
+    if any(_JWT_ARGUMENT.search(argument) for argument in arguments):
+        StderrLogger().log_error(
+            "jeton interdit en argument : le donner par --token-file, dans un fichier "
+            "ou sur l'entrée standard (« - »)"
+        )
+        return 2
     try:
-        args = _parser().parse_args(argv)
+        args = _parser().parse_args(arguments)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
     command: Callable[..., int] = args.run

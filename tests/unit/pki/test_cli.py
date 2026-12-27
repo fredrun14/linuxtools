@@ -1,6 +1,7 @@
 """Commande ``linuxtools-pki``."""
 
 import io
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -548,3 +549,80 @@ def test_ni_jeton_ni_cle_dans_les_sorties(
         *emis.key_pem.decode().splitlines()[1:-1],
     ):
         assert secret not in tout
+
+
+@pytest.mark.parametrize(
+    "placement",
+    [
+        pytest.param(lambda t, v: ["enroll", t, "--token-file", v], id="token-file"),
+        pytest.param(lambda t, v: ["enroll", t, f"--token-file={v}"], id="colle"),
+        pytest.param(lambda t, v: ["enroll", t, f"--token= {v}"], id="abrege"),
+        pytest.param(
+            lambda t, v: ["enroll", t, "--token-file", f"/tmp/{v}"], id="dans-un-chemin"
+        ),
+        pytest.param(lambda t, v: ["enroll", v, "--token-file", t], id="config"),
+        pytest.param(lambda _t, v: ["renew", v], id="renew"),
+        pytest.param(lambda t, v: ["renew", t, v], id="en-trop"),
+        pytest.param(lambda _t, v: [v], id="seul"),
+        pytest.param(lambda t, v: ["check", "--file", t, "--name", v], id="check"),
+        pytest.param(lambda _t, v: ["check", "--connect", v], id="connect"),
+    ],
+)
+def test_main_refuse_un_jeton_en_argument_sans_le_citer(
+    composant: Composant,
+    capsys: pytest.CaptureFixture[str],
+    placement: Callable[[str, str], list[str]],
+) -> None:
+    """Où qu'il soit placé, un jeton donne le code 2 et n'est pas recopié."""
+    # Arrange
+    executor = ScriptedExecutor()
+    arguments = placement(str(composant.toml), composant.valeur)
+
+    # Act
+    code = main(arguments, executor)
+
+    # Assert
+    sortie = capsys.readouterr()
+    assert code == 2
+    assert sortie.out == ""
+    assert "jeton" in sortie.err
+    assert len(sortie.err.splitlines()) == 1
+    for partie in composant.valeur.split("."):
+        assert partie not in sortie.err
+    assert executor.calls == []
+
+
+@pytest.mark.parametrize(
+    "nom",
+    [
+        "eyJ",
+        "eyJeton-npm.toml",
+        "eyJhbGciOiJFUzI1NiJ9",
+        "eyJournal.production.toml",
+        "npm.eyJhbGciOiJFUzI1NiJ9.toml",
+    ],
+)
+def test_main_accepte_un_chemin_qui_ressemble_a_un_jeton(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], nom: str
+) -> None:
+    """Un nom légitime est lu comme un chemin : ici absent, donc code 1."""
+    chemin = tmp_path / nom
+
+    code = main(["renew", str(chemin)], ScriptedExecutor())
+
+    assert code == 1
+    assert str(chemin) in capsys.readouterr().err
+
+
+def test_main_lit_les_arguments_du_processus(
+    composant: Composant,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Sans ``argv``, ``sys.argv`` est contrôlé de la même façon."""
+    monkeypatch.setattr("sys.argv", ["linuxtools-pki", "renew", composant.valeur])
+
+    code = main()
+
+    assert code == 2
+    assert composant.valeur not in capsys.readouterr().err
