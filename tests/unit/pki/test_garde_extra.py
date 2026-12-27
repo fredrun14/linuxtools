@@ -75,10 +75,14 @@ def test_import_expose_l_api_publique() -> None:
     attendu = [
         "Authority",
         "AuthorityError",
+        "Cause",
         "Expected",
         "FetchError",
         "PkiError",
+        "Refusal",
         "Usage",
+        "Verdict",
+        "check",
     ]
 
     # Act

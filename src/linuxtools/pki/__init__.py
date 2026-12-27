@@ -13,14 +13,26 @@ except ModuleNotFoundError as exc:
     )
     raise ModuleNotFoundError(msg, name=exc.name) from exc
 
-from linuxtools.pki.certificate import Authority, Expected, Usage
+from linuxtools.pki.certificate import (
+    Authority,
+    Cause,
+    Expected,
+    Refusal,
+    Usage,
+    Verdict,
+    check,
+)
 from linuxtools.pki.exceptions import AuthorityError, FetchError, PkiError
 
 __all__ = [
     "Authority",
     "AuthorityError",
+    "Cause",
     "Expected",
     "FetchError",
     "PkiError",
+    "Refusal",
     "Usage",
+    "Verdict",
+    "check",
 ]

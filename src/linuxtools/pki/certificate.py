@@ -2,7 +2,9 @@
 
 import re
 import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Self
@@ -10,6 +12,15 @@ from typing import Self
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.utils import CryptographyDeprecationWarning
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.verification import (
+    Criticality,
+    ExtensionPolicy,
+    Policy,
+    PolicyBuilder,
+    Store,
+    VerificationError,
+)
 
 from linuxtools.pki.exceptions import AuthorityError
 
@@ -17,6 +28,7 @@ _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
 _MAX_NAME = 253
 _MAX_SHOWN = 200
+MAX_PEM_BYTES = 256 * 1024
 PUBLIC_BUNDLES = (
     Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian, Fedora récente
     Path("/etc/ssl/certs/ca-bundle.crt"),  # Fedora
@@ -44,15 +56,20 @@ def _printable(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)[:_MAX_SHOWN]
 
 
+def _extension[T: x509.ExtensionType](
+    certificate: x509.Certificate, kind: type[T]
+) -> T | None:
+    """Valeur d'une extension, None si elle est absente."""
+    try:
+        return certificate.extensions.get_extension_for_class(kind).value
+    except x509.ExtensionNotFound:
+        return None
+
+
 def _is_ca(certificate: x509.Certificate) -> bool:
     """Vrai si ``BasicConstraints.ca`` est déclaré."""
-    try:
-        constraints = certificate.extensions.get_extension_for_class(
-            x509.BasicConstraints
-        )
-    except x509.ExtensionNotFound:
-        return False
-    return constraints.value.ca
+    constraints = _extension(certificate, x509.BasicConstraints)
+    return constraints is not None and constraints.ca
 
 
 @dataclass(frozen=True)
@@ -142,3 +159,287 @@ class Expected:
     def __post_init__(self) -> None:
         """Valide le nom et le met en minuscules."""
         object.__setattr__(self, "name", _dns_name(self.name))
+
+
+class Cause(StrEnum):
+    """Raison d'un refus."""
+
+    UNREADABLE = "certificat illisible"
+    EXPIRED = "expiré"
+    NOT_YET_VALID = "pas encore valide"
+    NAME = "mauvais nom"
+    AUTHORITY = "autre autorité"
+    USAGE = "mauvais usage"
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Une cause de refus, avec la valeur attendue et la valeur trouvée."""
+
+    cause: Cause
+    expected: str
+    found: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Résultat d'un contrôle ; lire ``accepted``, jamais ``bool(verdict)``.
+
+    Attributes:
+        refusals: Toutes les causes de refus ; vide si accepté.
+        serial: Numéro de série en hexadécimal, None si illisible.
+        expires: Fin de validité, None si illisible.
+    """
+
+    refusals: tuple[Refusal, ...]
+    serial: str | None = None
+    expires: datetime | None = None
+
+    @property
+    def accepted(self) -> bool:
+        """Vrai si aucune cause de refus."""
+        return not self.refusals
+
+
+_USAGES = {
+    Usage.CLIENT: ExtendedKeyUsageOID.CLIENT_AUTH,
+    Usage.SERVER: ExtendedKeyUsageOID.SERVER_AUTH,
+}
+
+_Check = Callable[
+    [x509.Certificate, Sequence[x509.Certificate], Expected, datetime],
+    Refusal | None,
+]
+
+
+def _moment(instant: datetime) -> str:
+    """Date et heure UTC affichées dans un refus."""
+    return f"{instant:%Y-%m-%d %H:%M} UTC"
+
+
+def _check_dates(
+    leaf: x509.Certificate,
+    _chain: Sequence[x509.Certificate],
+    _expected: Expected,
+    now: datetime,
+) -> Refusal | None:
+    wanted = f"valide au {_moment(now)}"
+    if now < leaf.not_valid_before_utc:
+        found = f"début de validité le {_moment(leaf.not_valid_before_utc)}"
+        return Refusal(Cause.NOT_YET_VALID, wanted, found)
+    if now > leaf.not_valid_after_utc:
+        found = f"fin de validité le {_moment(leaf.not_valid_after_utc)}"
+        return Refusal(Cause.EXPIRED, wanted, found)
+    return None
+
+
+def _covers(pattern: str, name: str) -> bool:
+    """Vrai si le nom DNS d'un certificat serveur couvre le nom attendu.
+
+    Un joker ``*.x.fr`` couvre ``a.x.fr``, ni ``x.fr`` ni ``a.b.x.fr``.
+    """
+    if not pattern.isascii():
+        return False
+    pattern = pattern.lower()
+    if pattern.startswith("*."):
+        return name.partition(".")[2] == pattern.removeprefix("*.")
+    return pattern == name
+
+
+def _common_names(leaf: x509.Certificate) -> list[str]:
+    """Valeurs des ``CN`` du sujet."""
+    return [
+        str(item.value)
+        for item in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    ]
+
+
+def _same(value: str, name: str) -> bool:
+    """Égalité sans tenir compte de la casse, limitée à l'ASCII."""
+    return value.isascii() and value.lower() == name
+
+
+def _check_server_name(leaf: x509.Certificate, name: str) -> Refusal | None:
+    """Un nom DNS du certificat doit couvrir le nom ; le ``CN`` ne compte pas."""
+    alternative = _extension(leaf, x509.SubjectAlternativeName)
+    names = alternative.get_values_for_type(x509.DNSName) if alternative else []
+    if any(_covers(pattern, name) for pattern in names):
+        return None
+    found = _printable(", ".join(names)) if names else "aucun nom DNS"
+    return Refusal(Cause.NAME, name, found)
+
+
+def _check_client_name(leaf: x509.Certificate, name: str) -> Refusal | None:
+    """Un seul nom, de type DNS, et un ``CN`` unique, tous deux égaux au nom."""
+    names = list(_extension(leaf, x509.SubjectAlternativeName) or [])
+    common = _common_names(leaf)
+    if (
+        len(names) == 1
+        and isinstance(names[0], x509.DNSName)
+        and _same(names[0].value, name)
+        and len(common) == 1
+        and _same(common[0], name)
+    ):
+        return None
+    shown = [
+        item.value
+        if isinstance(item, x509.DNSName)
+        else f"{type(item).__name__} {item.value}"
+        for item in names
+    ]
+    found = (
+        f"noms : {', '.join(shown) or 'aucun'} ; CN : {', '.join(common) or 'aucun'}"
+    )
+    return Refusal(Cause.NAME, f"le seul nom {name}, et le même CN", _printable(found))
+
+
+def _check_name(
+    leaf: x509.Certificate,
+    _chain: Sequence[x509.Certificate],
+    expected: Expected,
+    _now: datetime,
+) -> Refusal | None:
+    judge = _check_client_name if expected.usage is Usage.CLIENT else _check_server_name
+    return judge(leaf, expected.name)
+
+
+def _ca_policy(usage: Usage) -> ExtensionPolicy:
+    """Règles des CA : un usage restreint doit permettre l'usage attendu.
+
+    Par défaut, le vérificateur « client » exige ``clientAuth`` de toute CA
+    restreinte : un intermédiaire public « serveur seulement » serait refusé, et
+    une CA « client seulement » accepterait un certificat serveur.
+    """
+
+    def permits(
+        _policy: Policy,
+        _certificate: x509.Certificate,
+        usages: x509.ExtendedKeyUsage | None,
+    ) -> None:
+        allowed = {_USAGES[usage], ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE}
+        if usages is not None and not allowed.intersection(usages):
+            msg = "la CA ne permet pas cet usage"
+            raise ValueError(msg)
+
+    return ExtensionPolicy.webpki_defaults_ca().may_be_present(
+        x509.ExtendedKeyUsage, Criticality.AGNOSTIC, permits
+    )
+
+
+def _check_authority(
+    leaf: x509.Certificate,
+    chain: Sequence[x509.Certificate],
+    expected: Expected,
+    now: datetime,
+) -> Refusal | None:
+    # La chaîne est jugée à la date valide la plus proche : un certificat expiré
+    # ne doit pas masquer une mauvaise autorité.
+    when = min(max(now, leaf.not_valid_before_utc), leaf.not_valid_after_utc)
+    builder = (
+        PolicyBuilder()
+        .store(Store(list(expected.authority.roots)))
+        .time(when)
+        # ``permit_all`` pour la feuille : son nom et son usage sont jugés par
+        # les autres contrôles, pour donner toutes les causes.
+        .extension_policies(
+            ca_policy=_ca_policy(expected.usage),
+            ee_policy=ExtensionPolicy.permit_all(),
+        )
+    )
+    try:
+        builder.build_client_verifier().verify(leaf, list(chain))
+    # Toute erreur sur un contenu hostile vaut refus, jamais acceptation.
+    except (VerificationError, *_PARSE_ERRORS):
+        found = f"émetteur {_printable(leaf.issuer.rfc4514_string())}"
+        return Refusal(Cause.AUTHORITY, expected.authority.label, found)
+    return None
+
+
+def _check_usage(
+    leaf: x509.Certificate,
+    _chain: Sequence[x509.Certificate],
+    expected: Expected,
+    _now: datetime,
+) -> Refusal | None:
+    wanted = _USAGE_NAMES[expected.usage]
+    # Le vérificateur de chaîne accepte une CA comme feuille : refus explicite.
+    if _is_ca(leaf):
+        return Refusal(Cause.USAGE, wanted, "certificat d'autorité")
+    declared = list(_extension(leaf, x509.ExtendedKeyUsage) or [])
+    wanted_oid = _USAGES[expected.usage]
+    # Client : cet usage et rien d'autre (Q-14). Serveur : au moins celui-ci.
+    if expected.usage is Usage.CLIENT:
+        allowed = set(declared) == {wanted_oid}
+    else:
+        allowed = wanted_oid in declared
+    if allowed:
+        return None
+    found = ", ".join(_usage_name(usage) for usage in declared)
+    return Refusal(Cause.USAGE, wanted, _printable(found) or "aucun usage déclaré")
+
+
+_USAGE_NAMES = {Usage.CLIENT: "client", Usage.SERVER: "serveur"}
+
+
+def _usage_name(oid: x509.ObjectIdentifier) -> str:
+    """Nom d'un usage déclaré ; son OID s'il n'est ni client ni serveur."""
+    return next(
+        (_USAGE_NAMES[usage] for usage, known in _USAGES.items() if known == oid),
+        oid.dotted_string,
+    )
+
+
+_CHECKS: tuple[_Check, ...] = (
+    _check_dates,
+    _check_name,
+    _check_authority,
+    _check_usage,
+)
+
+
+_UNREADABLE = Verdict(
+    (
+        Refusal(
+            Cause.UNREADABLE,
+            f"un certificat PEM de {MAX_PEM_BYTES // 1024} Kio au plus",
+            "contenu illisible",
+        ),
+    )
+)
+
+
+def check(pem: bytes, expected: Expected, *, now: datetime | None = None) -> Verdict:
+    """Juge le premier certificat d'un PEM ; les suivants servent d'intermédiaires.
+
+    Ne dit rien d'une éventuelle révocation.
+
+    Args:
+        pem: Contenu PEM, non fiable.
+        expected: Nom, usage et autorité attendus.
+        now: Instant du contrôle, avec fuseau ; maintenant par défaut.
+
+    Returns:
+        Le verdict ; un contenu illisible est un refus, pas une exception.
+    """
+    if now is not None and now.utcoffset() is None:
+        msg = "l'instant du contrôle doit avoir un fuseau"
+        raise ValueError(msg)
+    # En UTC : les dates affichées dans un refus le sont toutes.
+    instant = (now or datetime.now(UTC)).astimezone(UTC)
+    if len(pem) > MAX_PEM_BYTES:
+        return _UNREADABLE
+    try:
+        leaf, *chain = x509.load_pem_x509_certificates(pem)
+        # Lecture immédiate de tout ce que les contrôles liront : un champ mal
+        # formé n'est décodé qu'au premier accès.
+        leaf.extensions  # noqa: B018 - force le décodage
+        leaf.subject.rfc4514_string()
+        leaf.issuer.rfc4514_string()
+        serial = format(leaf.serial_number, "x")
+        expires = leaf.not_valid_after_utc
+    except _PARSE_ERRORS:
+        # Texte fixe : ni le contenu ni le message de la bibliothèque, le fichier
+        # peut aussi contenir une clé.
+        return _UNREADABLE
+    found = (test(leaf, chain, expected, instant) for test in _CHECKS)
+    return Verdict(tuple(item for item in found if item), serial, expires)
