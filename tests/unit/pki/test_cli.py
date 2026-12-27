@@ -627,5 +627,22 @@ def test_main_lit_les_arguments_du_processus(
 
     code = main()
 
+    sortie = capsys.readouterr()
     assert code == 2
-    assert composant.valeur not in capsys.readouterr().err
+    assert "jeton interdit en argument" in sortie.err
+    assert composant.valeur not in sortie.err
+
+
+def test_main_enroll_exige_un_jeton(
+    composant: Composant, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    executor = ScriptedExecutor()
+
+    # Act
+    code = main(["enroll", str(composant.toml)], executor)
+
+    # Assert
+    assert code == 2
+    assert "--token-file" in capsys.readouterr().err
+    assert executor.calls == []

@@ -1,21 +1,22 @@
 """Configuration d'un composant, enrôlement et renouvellement."""
 
+import base64
 import os
 import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 
 from linuxtools.commands.base import CommandResult
 from linuxtools.logging.base import Logger
-from linuxtools.pki.certificate import MAX_PEM_BYTES
+from linuxtools.pki.certificate import _MAX_SHOWN, MAX_PEM_BYTES
 from linuxtools.pki.client import (
     PkiConfig,
     Status,
@@ -80,6 +81,11 @@ def _too_big(path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _foreign(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fichier rapporté à un compte ni root ni courant."""
+    _owned_by(path, os.geteuid() + 1, monkeypatch)
+
+
+def _owned_by(path: Path, uid: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``fstat`` rapporte ce fichier au compte donné."""
     real = os.fstat
     target = path.stat()
 
@@ -88,7 +94,7 @@ def _foreign(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         if (info.st_dev, info.st_ino) != (target.st_dev, target.st_ino):
             return info
         fields = list(info)
-        fields[stat.ST_UID] = os.geteuid() + 1
+        fields[stat.ST_UID] = uid
         return os.stat_result(fields)
 
     monkeypatch.setattr(os, "fstat", fstat)
@@ -187,6 +193,7 @@ def test_load_config_lit_toutes_les_cles(
         pytest.param({"duration": '"-1h"'}, "« duration »", id="-1h"),
         pytest.param({"duration": '"10000h"'}, "« duration »", id="trop-longue"),
         pytest.param({"duration": "24"}, "« duration »", id="duree-nombre"),
+        pytest.param({"duration": '"24h30m"'}, "« duration »", id="heures-et-reste"),
         pytest.param({"renew_after": "0.0"}, "« renew_after »", id="marge-0"),
         pytest.param({"renew_after": "1.0"}, "« renew_after »", id="marge-1"),
         pytest.param({"renew_after": "nan"}, "« renew_after »", id="marge-nan"),
@@ -250,6 +257,27 @@ def _logged(logger: MagicMock) -> str:
 Forge = Callable[[Issued], FakeStep]
 
 
+def _encrypted_key(leaf: Issued) -> bytes:
+    """Clé du certificat, protégée par un mot de passe."""
+    return leaf.key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"factice"),
+    )
+
+
+def _unknown_curve(leaf: Issued) -> bytes:
+    """Clé PKCS8 dont l'identifiant de courbe P-256 est remplacé par un inconnu."""
+    der = leaf.key.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    known = bytes.fromhex("06082a8648ce3d030107")
+    body = base64.encodebytes(der.replace(known, known[:-1] + b"\x09"))
+    return b"-----BEGIN PRIVATE KEY-----\n" + body + b"-----END PRIVATE KEY-----\n"
+
+
 @pytest.mark.parametrize(
     ("forge", "cause"),
     [
@@ -262,6 +290,18 @@ Forge = Callable[[Issued], FakeStep]
             lambda root: FakeStep(_leaf(root), key=b"pas une cle\n"),
             "clé illisible",
             id="cle-illisible",
+        ),
+        # ``TypeError`` de la bibliothèque : mot de passe attendu.
+        pytest.param(
+            lambda root: FakeStep(leaf := _leaf(root), key=_encrypted_key(leaf)),
+            "clé illisible",
+            id="cle-chiffree",
+        ),
+        # ``UnsupportedAlgorithm`` : courbe que la bibliothèque ne connaît pas.
+        pytest.param(
+            lambda root: FakeStep(leaf := _leaf(root), key=_unknown_curve(leaf)),
+            "clé illisible",
+            id="courbe-inconnue",
         ),
         pytest.param(
             lambda root: FakeStep(_leaf(root, "autre")), "mauvais nom", id="autre-nom"
@@ -954,7 +994,8 @@ def test_renew_en_simulation_n_ecrit_rien(
 ) -> None:
     """Mêmes jugements ; ni dossier de travail, ni demande, ni rechargement."""
     # Arrange
-    _in_place(config, _leaf(root, age=age))
+    leaf = _leaf(root, age=age)
+    _in_place(config, leaf)
     before = _tree(site)
     executor = FakeStep(_leaf(root))
 
@@ -964,6 +1005,7 @@ def test_renew_en_simulation_n_ecrit_rien(
     # Assert
     assert outcome.status is Status.SIMULATED
     assert outcome
+    assert outcome.serial == format(leaf.cert.serial_number, "x")
     assert executor.verbs == verbs
     assert executor.reloads == []
     assert _tree(site) == before
@@ -1126,3 +1168,238 @@ def test_load_config_refuse_un_octet_nul_dans_le_chemin(site: Path, path: str) -
     """Un chemin impossible est refusé comme les autres, en ``ConfigError``."""
     with pytest.raises(ConfigError, match="octet NUL interdit"):
         load_config(site / path)
+
+
+def test_load_config_controle_les_dossiers_d_un_chemin_relatif(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Désigné en relatif, le TOML reste jugé depuis la racine du système."""
+    # Arrange : dossier du TOML protégé, mais pas son parent
+    _toml(site)
+    monkeypatch.chdir(site / "conf")
+    site.chmod(0o777)
+
+    # Act / Assert : c'est le TOML qui est refusé, avant que la racine soit lue
+    with pytest.raises(ConfigError, match=r"npm\.toml : emplacement refusé"):
+        load_config(Path("npm.toml"))
+
+
+@pytest.mark.parametrize("target", ["conf/npm.toml", "ca/root.pem"])
+def test_load_config_accepte_un_fichier_de_root(
+    site: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """Un fichier posé par root est admis, quel que soit le compte courant."""
+    path = _toml(site)
+    _owned_by(site / target, 0, monkeypatch)
+
+    assert load_config(path).name == "npm"
+
+
+def test_load_config_lit_au_plus_la_borne_plus_un_octet(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un fichier trop gros n'est pas chargé en entier."""
+    # Arrange : tailles demandées à la lecture
+    path = _toml(site)
+    sizes: list[int | None] = []
+    real = os.fdopen
+
+    # ``Any`` : flux rendu tel quel, seule sa lecture est notée.
+    def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+        stream = real(fd, *args, **kwargs)
+        read = stream.read
+
+        def noted(size: int | None = -1) -> bytes:
+            sizes.append(size)
+            data: bytes = read(size)
+            return data
+
+        stream.read = noted
+        return stream
+
+    monkeypatch.setattr(os, "fdopen", fdopen)
+
+    # Act
+    load_config(path)
+
+    # Assert : le TOML, puis la racine
+    assert sizes == [64 * 1024 + 1] * 2
+
+
+def test_pki_config_garde_la_cause_d_un_nom_refuse(config: PkiConfig) -> None:
+    """La trace dit pourquoi le nom est refusé."""
+    with pytest.raises(ConfigError) as info:
+        replace(config, name="*.lan")
+
+    assert isinstance(info.value.__cause__, ValueError)
+
+
+def test_enroll_en_simulation_refuse_le_jeton_d_une_autre_ca(
+    config: PkiConfig,
+) -> None:
+    """La simulation ne demande rien : le jeton est donc jugé avant elle."""
+    # Arrange
+    token = _token(make_ca("Intruse"))
+    executor = FakeStep(_leaf(make_ca()))
+
+    # Act
+    outcome = enroll(config, token, executor, MagicMock(), dry_run=True)
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert "autre CA" in outcome.message
+    assert executor.commands == []
+
+
+@pytest.mark.parametrize(
+    ("lifetime", "status"),
+    [
+        pytest.param(timedelta(hours=24), Status.DEPOSITED, id="accordee"),
+        pytest.param(WEEK, Status.FAILED, id="trop-longue"),
+    ],
+)
+def test_enroll_demande_et_juge_la_duree_de_la_configuration(
+    config: PkiConfig, root: Issued, lifetime: timedelta, status: Status
+) -> None:
+    """La durée du TOML est demandée à la CA et borne ce qu'elle rend."""
+    # Arrange
+    config = replace(config, duration=timedelta(hours=24))
+    executor = FakeStep(_leaf(root, lifetime=lifetime))
+
+    # Act
+    outcome = enroll(config, _token(root), executor, MagicMock())
+
+    # Assert
+    assert executor.commands[0][-6:-4] == ["--not-after", "86400s"]
+    assert outcome.status is status
+
+
+def test_enroll_lance_le_step_de_la_configuration(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Le chemin de ``step`` du TOML est celui qui est lancé."""
+    executor = FakeStep(_leaf(root))
+    config = replace(config, step=Path("/opt/step"))
+
+    enroll(config, _token(root), executor, MagicMock())
+
+    assert executor.commands[0][4] == "/opt/step"
+
+
+def test_enroll_refuse_dit_toutes_les_causes(config: PkiConfig, root: Issued) -> None:
+    """Deux défauts : les deux sont dits en une fois."""
+    executor = FakeStep(_leaf(root, "autre"), key=_leaf(root).key_pem)
+
+    outcome = enroll(config, _token(root), executor, MagicMock())
+
+    assert "mauvais nom" in outcome.message
+    assert "la clé ne correspond pas au certificat" in outcome.message
+
+
+def test_enroll_ne_recharge_pas_un_certificat_deja_pris_en_compte(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Le témoin porte déjà l'empreinte reçue : la commande n'est pas relancée."""
+    # Arrange
+    leaf = _leaf(root)
+    _witness(config).write_text(_noted(leaf), encoding="ascii")
+    executor = FakeStep(leaf)
+
+    # Act
+    outcome = enroll(
+        replace(config, reload=RELOAD), _token(root), executor, MagicMock()
+    )
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED
+    assert executor.reloads == []
+
+
+def test_rechargement_en_echec_borne_la_sortie_de_la_commande(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Une commande bavarde ne remplit pas le journal."""
+    executor = FakeStep(_leaf(root), reload_code=1, reload_stderr="z" * 10_000)
+
+    outcome = enroll(
+        replace(config, reload=RELOAD), _token(root), executor, MagicMock()
+    )
+
+    assert outcome.message.count("z") == _MAX_SHOWN
+
+
+def test_renew_juge_la_paire_a_l_instant_donne(config: PkiConfig, root: Issued) -> None:
+    """Valide aujourd'hui, expirée à l'instant demandé."""
+    _in_place(config, _leaf(root))
+    executor = FakeStep(_leaf(root))
+    later = datetime.now(UTC) + WEEK + timedelta(days=1)
+
+    outcome = renew(config, executor, MagicMock(), now=later)
+
+    assert outcome.status is Status.UNUSABLE
+    assert "expiré" in outcome.message
+    assert executor.commands == []
+
+
+@pytest.mark.parametrize(
+    ("renew_after", "elapsed", "status"),
+    [
+        pytest.param(0.25, 0.3, Status.DEPOSITED, id="marge-tot"),
+        pytest.param(0.75, 0.6, Status.UP_TO_DATE, id="marge-tard"),
+    ],
+)
+def test_renew_suit_la_marge_de_la_configuration(
+    config: PkiConfig,
+    root: Issued,
+    renew_after: float,
+    elapsed: float,
+    status: Status,
+) -> None:
+    """La part écoulée qui déclenche le renouvellement vient du TOML."""
+    _in_place(config, _leaf(root, age=WEEK * elapsed))
+    config = replace(config, renew_after=renew_after)
+
+    outcome = renew(config, FakeStep(_leaf(root)), MagicMock())
+
+    assert outcome.status is status
+
+
+def test_renew_juge_le_nouveau_certificat_apres_son_emission(
+    config: PkiConfig, root: Issued, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un certificat qui commence après la lecture de la paire est accepté."""
+    # Arrange : l'horloge avance d'une minute pendant l'émission
+    start = datetime.now(UTC)
+    instants = iter([start, start + timedelta(minutes=1)])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return next(instants)
+
+    _in_place(config, _leaf(root, age=OLD))
+    issued = _leaf(root, age=timedelta(seconds=-30))
+    monkeypatch.setattr("linuxtools.pki.client.datetime", Clock)
+
+    # Act
+    outcome = renew(config, FakeStep(issued), MagicMock())
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED, outcome.message
+
+
+def test_renew_juge_le_nouveau_certificat_a_l_instant_donne(
+    config: PkiConfig, root: Issued
+) -> None:
+    """``now`` vaut aussi pour le certificat reçu."""
+    # Arrange : le nouveau certificat ne vaut pas encore à l'heure du poste
+    month = timedelta(days=30)
+    _in_place(config, _leaf(root, age=timedelta(days=20), lifetime=month))
+    issued = _leaf(root, age=timedelta(days=-4), lifetime=month)
+    later = datetime.now(UTC) + timedelta(days=5)
+
+    # Act
+    outcome = renew(config, FakeStep(issued), MagicMock(), now=later)
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED, outcome.message
