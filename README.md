@@ -67,7 +67,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
 - **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`), clé SSH à l'agent (`ssh-add`, clé en mot de passe ou en pièce jointe KeePassXC) ou presse-papiers effacé après délai
-- **🪪 Certificats** — module `pki` (extra) : contrôle du nom, de l'autorité, de l'usage et des dates d'un certificat X.509, lu dans un fichier ou présenté par un service TLS
+- **🪪 Certificats** — module `pki` (extra) : contrôle du nom, de l'autorité, de l'usage et des dates d'un certificat X.509, lu dans un fichier ou présenté par un service TLS ; dépôt protégé d'une clé et de son certificat
 - **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -450,6 +450,7 @@ linuxtools/
 │   ├── pki/
 │   │   ├── certificate.py       # Expected, Authority, check, fetch_presented
 │   │   ├── cli.py               # linuxtools-pki
+│   │   ├── deposit.py           # Slot : dépôt clé + certificat
 │   │   └── exceptions.py        # PkiError et dérivées
 │   └── keepassxc/
 │       ├── client.py            # KeePassXC (base dédiée aux scripts)
@@ -4177,8 +4178,10 @@ La révocation est définitive une fois la clé publique diffusée.
 
 ## 🪪 Module `pki`
 
-Dit si un certificat est le bon : nom, autorité, usage et dates. **État actuel : seul le
-contrôle est livré** ; ni CA ni `step` ne sont nécessaires. Exige l'extra `pki`, et
+Dit si un certificat est le bon (nom, autorité, usage, dates) et dépose une clé avec son
+certificat sans jamais laisser une paire dépareillée. **État actuel : le contrôle et le
+dépôt sont livrés**, le dépôt depuis Python seulement ; l'obtention et le renouvellement
+ne le sont pas. Ni CA ni `step` ne sont nécessaires. Exige l'extra `pki`, et
 `/usr/bin/openssl` pour interroger un service.
 
 ### En ligne de commande
@@ -4234,6 +4237,35 @@ verdict = check(Path("npm.pem").read_bytes(), expected)
 - La révocation et l'extension `KeyUsage` du certificat contrôlé ne sont pas vérifiées.
 - `--connect` ne prend en charge ni l'échange de clé RSA de TLS 1.2, ni une adresse IPv6
   avec zone (`%eth0`).
+
+### Déposer une clé et son certificat
+
+`Slot` range la clé puis sa chaîne dans **un seul fichier PEM**, remplacé d'un coup : même
+après une coupure, il contient l'ancienne paire ou la nouvelle.
+
+```python
+from pathlib import Path
+
+from linuxtools.pki import Slot
+
+with Slot.open(Path("/etc/npm-client/npm.pem"), "root") as slot:
+    current = slot.read()  # None si l'emplacement est libre
+    work = slot.work_dir()  # dossier 0700, retiré à la sortie
+    slot.replace(key, chain)  # octets PEM ; fichier en 0600, donné au compte
+```
+
+- **Dossier** : il doit exister, et chaque niveau du chemin appartenir à root ou au compte
+  courant, sans lien ni écriture pour le groupe ou les autres (parent de root avec le bit
+  « sticky » admis, comme `/tmp`). Lancé en root, un dossier du compte du service est refusé.
+- **Compte** : seul root peut donner le fichier à un autre compte que le sien.
+- **Un dossier par composant** : le verrou porte sur le dossier. S'il est déjà pris,
+  `SlotBusyError`, sans attendre.
+- **Nom du fichier** : 245 octets au plus.
+- `replace` ne vérifie pas que la clé et le certificat vont ensemble : les contrôler avant.
+- Ouvrir un emplacement n'écrit rien. Refermé, l'objet refuse tout usage.
+- Toute erreur est une `SlotError`. Si le dossier de travail ne peut pas être retiré alors
+  qu'une autre erreur est en cours, celle-ci remonte et l'avertissement est dans ses notes
+  (`__notes__`) : les afficher, car une clé peut rester dans ce dossier.
 
 ---
 

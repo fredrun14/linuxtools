@@ -17,6 +17,9 @@
   posséder sa clé (T1-T4, T6-T16).
 - feat(pki): commande `linuxtools-pki check (--file | --connect) --name --usage
   (--public | --root)`, codes 0, 1 et 2 (T5).
+- feat(pki): `Slot` dépose une clé et sa chaîne dans un seul PEM en `0600`, remplacé d'un
+  coup : chemin contrôlé à chaque niveau, verrou, dossier de travail privé, `SlotError` et
+  `SlotBusyError` (T17-T30).
 
 ### Sécurité
 
