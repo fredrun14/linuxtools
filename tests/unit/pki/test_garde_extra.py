@@ -79,6 +79,7 @@ def test_import_expose_l_api_publique() -> None:
         "ConfigError",
         "Expected",
         "FetchError",
+        "Outcome",
         "Pair",
         "PkiConfig",
         "PkiError",
@@ -86,6 +87,7 @@ def test_import_expose_l_api_publique() -> None:
         "Slot",
         "SlotBusyError",
         "SlotError",
+        "Status",
         "StepCa",
         "StepError",
         "Token",
@@ -93,6 +95,7 @@ def test_import_expose_l_api_publique() -> None:
         "Usage",
         "Verdict",
         "check",
+        "enroll",
         "fetch_presented",
         "load_config",
     ]

@@ -1,16 +1,28 @@
 """Configuration d'un composant, enrôlement et renouvellement."""
 
+import base64
+import json
 import os
 import pwd
+import shutil
 import stat
 from collections.abc import Callable
-from datetime import timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
-from linuxtools.pki.client import PkiConfig, load_config
+from linuxtools.commands.base import CommandExecutor, CommandResult
+from linuxtools.logging.base import Logger
+from linuxtools.pki.certificate import MAX_PEM_BYTES
+from linuxtools.pki.client import PkiConfig, Status, enroll, load_config
 from linuxtools.pki.exceptions import ConfigError
+from linuxtools.pki.step import Token
+from tests.unit.pki.conftest import CLIENT, SERVER, Issued, make_ca, make_leaf
 
 # Compte courant : le seul qu'un test sans root peut servir.
 MOI = pwd.getpwuid(os.geteuid()).pw_name
@@ -221,3 +233,449 @@ def test_load_config_refuse_un_reglage_invalide(
 
     with pytest.raises(ConfigError, match=reason):
         load_config(path)
+
+
+WEEK = timedelta(hours=168)
+
+
+class FakeStep(CommandExecutor):
+    """Écrit la paire comme ``step`` et retient les commandes lancées."""
+
+    def __init__(
+        self,
+        issued: Issued,
+        *,
+        key: bytes | None = None,
+        chain: bytes | None = None,
+        code: int = 0,
+        stderr: str = "",
+    ) -> None:
+        self.key = issued.key_pem if key is None else key
+        self.chain = issued.pem if chain is None else chain
+        self.code, self.stderr = code, stderr
+        self.commands: list[list[str]] = []
+
+    @property
+    def verbs(self) -> list[str]:
+        """Sous-commandes ``step ca`` lancées."""
+        return [c[6] for c in self.commands if c[0] == "/usr/bin/env"]
+
+    def run(
+        self,
+        command: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: int | None = None,
+        *,
+        probe: bool = False,
+        stdin: str | None = None,
+    ) -> CommandResult:
+        self.commands.append(command)
+        outputs: list[str] = []
+        if command[6] == "certificate":
+            outputs = command[8:10]
+        if not self.code and outputs:
+            Path(outputs[0]).write_bytes(self.chain)
+            Path(outputs[1]).write_bytes(self.key)
+        return CommandResult(
+            tuple(command), self.code, "", self.stderr, self.code == 0, 0.0
+        )
+
+    def run_streaming(
+        self,
+        command: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: int | None = None,
+        *,
+        merge_stderr: bool = False,
+    ) -> CommandResult:
+        raise NotImplementedError
+
+
+def _leaf(
+    root: Issued,
+    cn: str = "npm",
+    *,
+    age: timedelta = timedelta(minutes=1),
+    lifetime: timedelta = WEEK,
+    usages: tuple[object, ...] = (CLIENT,),
+) -> Issued:
+    """Certificat de composant émis il y a ``age``, valide ``lifetime``."""
+    start = datetime.now(UTC).replace(microsecond=0) - age
+    return make_leaf(
+        root,
+        cn,
+        usages=usages,  # type: ignore[arg-type]
+        not_before=start,
+        not_after=start + lifetime,
+    )
+
+
+def _token(root: Issued, name: str = "npm") -> Token:
+    """Jeton factice désignant la racine donnée."""
+    claims = {
+        "sub": name,
+        "sans": [name],
+        "sha": root.cert.fingerprint(hashes.SHA256()).hex(),
+    }
+    parts = (b"{}", json.dumps(claims).encode(), b"signature-factice")
+    text = ".".join(base64.urlsafe_b64encode(p).rstrip(b"=").decode() for p in parts)
+    return Token.parse(text, name)
+
+
+@pytest.fixture
+def config(site: Path, root: Issued) -> PkiConfig:
+    """Composant ``npm`` avec une vraie racine sur disque."""
+    _write(site / "ca" / "root.pem", root.pem)
+    return PkiConfig(
+        name="npm",
+        pem=site / "npm" / "npm.pem",
+        owner=MOI,
+        ca_url="https://ca.lan:9000",
+        root=site / "ca" / "root.pem",
+    )
+
+
+def _tree(site: Path) -> dict[str, tuple[bytes, int]]:
+    """Contenu et date de chaque entrée, dossiers compris."""
+    return {
+        str(path.relative_to(site)): (
+            path.read_bytes() if path.is_file() else b"",
+            path.stat().st_mtime_ns,
+        )
+        for path in site.rglob("*")
+    }
+
+
+def _logged(logger: MagicMock) -> str:
+    """Tout ce qui a été journalisé."""
+    return " ".join(str(call) for call in logger.mock_calls)
+
+
+Forge = Callable[[Issued], FakeStep]
+
+
+@pytest.mark.parametrize(
+    ("forge", "cause"),
+    [
+        pytest.param(
+            lambda root: FakeStep(_leaf(root), key=_leaf(root).key_pem),
+            "ne correspond pas au certificat",
+            id="autre-cle",
+        ),
+        pytest.param(
+            lambda root: FakeStep(_leaf(root), key=b"pas une cle\n"),
+            "clé illisible",
+            id="cle-illisible",
+        ),
+        pytest.param(
+            lambda root: FakeStep(_leaf(root, "autre")), "mauvais nom", id="autre-nom"
+        ),
+        pytest.param(
+            lambda _root: FakeStep(_leaf(make_ca("Intruse"))),
+            "autre autorité",
+            id="autre-ca",
+        ),
+        pytest.param(
+            lambda root: FakeStep(_leaf(root, usages=(CLIENT, SERVER))),
+            "mauvais usage",
+            id="usage-serveur-en-plus",
+        ),
+        pytest.param(
+            lambda root: FakeStep(
+                _leaf(root, lifetime=WEEK + timedelta(minutes=5, seconds=1))
+            ),
+            "durée trop longue",
+            id="duree",
+        ),
+        pytest.param(
+            lambda root: FakeStep(
+                (leaf := _leaf(root)),
+                chain=leaf.pem + b"#" * (MAX_PEM_BYTES - len(leaf.pem)),
+            ),
+            "certificat illisible",
+            id="trop-gros",
+        ),
+    ],
+)
+def test_enroll_ne_depose_pas_un_certificat_refuse(
+    config: PkiConfig, root: Issued, forge: Forge, cause: str
+) -> None:
+    """La réponse de la CA est jugée avant tout dépôt ; le jeton est perdu."""
+    # Act
+    outcome = enroll(config, _token(root), forge(root), MagicMock(spec=Logger))
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert not outcome
+    assert cause in outcome.message
+    assert "le jeton est consommé" in outcome.message
+    assert outcome.serial is None
+    assert list(config.pem.parent.iterdir()) == []
+
+
+def test_enroll_depose_la_paire_acceptee(config: PkiConfig, root: Issued) -> None:
+    """Clé puis chaîne en 0600 ; la durée égale à la limite est acceptée."""
+    # Arrange
+    leaf = _leaf(root, lifetime=WEEK + timedelta(minutes=5))
+    executor = FakeStep(leaf)
+
+    # Act
+    outcome = enroll(config, _token(root), executor, MagicMock(spec=Logger))
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED
+    assert outcome
+    assert outcome.serial == format(leaf.cert.serial_number, "x")
+    assert outcome.expires == leaf.cert.not_valid_after_utc
+    assert config.pem.read_bytes() == leaf.key_pem + leaf.pem
+    assert config.pem.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in config.pem.parent.iterdir()] == ["npm.pem"]
+    assert executor.verbs == ["certificate"]
+    assert executor.commands[0][-6:-4] == ["--not-after", "604800s"]
+
+
+def test_enroll_garde_la_paire_en_place(config: PkiConfig, root: Issued) -> None:
+    """Sans demande, rien n'est écrasé et le jeton n'est pas envoyé."""
+    # Arrange
+    _write(config.pem, b"ancienne paire\n", 0o600)
+    leaf = _leaf(root)
+    executor = FakeStep(leaf)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    kept = enroll(config, _token(root), executor, logger)
+
+    # Assert
+    assert kept.status is Status.FAILED
+    assert "--replace" in kept.message
+    assert executor.commands == []
+    assert config.pem.read_bytes() == b"ancienne paire\n"
+
+    # Act : remplacement demandé
+    replaced = enroll(config, _token(root), executor, logger, replace=True)
+
+    # Assert
+    assert replaced.status is Status.DEPOSITED
+    assert config.pem.read_bytes() == leaf.key_pem + leaf.pem
+
+
+@pytest.mark.parametrize(
+    ("name", "signer", "changes", "reason"),
+    [
+        pytest.param("autre", None, {}, "jeton prévu pour « autre »", id="nom"),
+        pytest.param("npm", "intruse", {}, "autre CA", id="racine"),
+        pytest.param(
+            "npm", None, {"ca_url": "http://ca.lan"}, "adresse de CA", id="http"
+        ),
+        pytest.param("npm", None, {"name": "*.lan"}, "nom DNS invalide", id="joker"),
+        pytest.param("npm", None, {}, "ouvert en écriture", id="emplacement"),
+    ],
+)
+def test_enroll_refuse_avant_de_lancer_step(
+    config: PkiConfig,
+    root: Issued,
+    name: str,
+    signer: str | None,
+    changes: dict[str, str],
+    reason: str,
+) -> None:
+    """Jeton, CA et emplacement sont jugés avant tout envoi."""
+    # Arrange
+    token = _token(make_ca("Intruse") if signer else root, name)
+    if name == "autre":
+        token = replace(token, name="autre")
+    if reason == "ouvert en écriture":
+        config.pem.parent.chmod(0o777)
+    if changes.get("name"):
+        token = replace(token, name=changes["name"])
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    outcome = enroll(
+        replace(config, **changes),  # type: ignore[arg-type]
+        token,
+        executor,
+        MagicMock(spec=Logger),
+    )
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert reason in outcome.message
+    assert executor.commands == []
+    assert not config.pem.exists()
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["libre", "remplacement"])
+def test_enroll_en_simulation_n_ecrit_rien(
+    config: PkiConfig, site: Path, root: Issued, present: bool
+) -> None:
+    """La CA est interrogée, rien n'est écrit ni demandé."""
+    # Arrange
+    if present:
+        _write(config.pem, b"ancienne paire\n", 0o600)
+    before = _tree(site)
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    outcome = enroll(
+        config,
+        _token(root),
+        executor,
+        MagicMock(spec=Logger),
+        replace=present,
+        dry_run=True,
+    )
+
+    # Assert
+    assert outcome.status is Status.SIMULATED
+    assert outcome
+    assert executor.verbs == ["health"]
+    assert len(executor.commands) == 1
+    assert _tree(site) == before
+
+
+def test_enroll_montre_les_notes_de_l_erreur(
+    config: PkiConfig, root: Issued, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Le dossier de travail resté en place est dit, après la cause première."""
+    # Arrange
+    _keep_work_dir(config, monkeypatch)
+    executor = FakeStep(_leaf(root), code=1, stderr="refus de la CA\n")
+
+    # Act
+    outcome = enroll(config, _token(root), executor, MagicMock(spec=Logger))
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert outcome.message.index("refus de la CA") < outcome.message.index(
+        "dossier de travail non supprimé"
+    )
+
+
+def _keep_work_dir(config: PkiConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le dossier de travail de ``Slot`` ne se laisse pas supprimer."""
+    real = shutil.rmtree
+    work = config.pem.parent / f".{config.pem.name}.work"
+
+    # ``Any`` : arguments transmis tels quels à ``rmtree``.
+    def rmtree(path: Path, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == work and work.exists():
+            raise PermissionError(13, "refusé")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+
+
+def _directory_sync_fails(config: PkiConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le dossier de la paire ne se synchronise pas, après le remplacement."""
+    real = os.fsync
+    folder = config.pem.parent.stat()
+
+    def fsync(fd: int) -> None:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == (folder.st_dev, folder.st_ino):
+            raise OSError(5, "erreur d'entrée-sortie")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        pytest.param(_keep_work_dir, id="dossier-de-travail"),
+        pytest.param(_directory_sync_fails, id="synchronisation"),
+    ],
+)
+def test_enroll_en_echec_apres_depot_donne_la_serie_en_place(
+    config: PkiConfig,
+    root: Issued,
+    monkeypatch: pytest.MonkeyPatch,
+    breakage: Callable[[PkiConfig, pytest.MonkeyPatch], None],
+) -> None:
+    """La nouvelle paire est en place : sa série et son expiration sont rendues."""
+    # Arrange
+    breakage(config, monkeypatch)
+    leaf = _leaf(root)
+
+    # Act
+    outcome = enroll(config, _token(root), FakeStep(leaf), MagicMock(spec=Logger))
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert "la nouvelle paire est en place" in outcome.message
+    assert outcome.serial == format(leaf.cert.serial_number, "x")
+    assert outcome.expires == leaf.cert.not_valid_after_utc
+
+
+def test_enroll_en_echec_avant_depot_ne_donne_aucune_serie(
+    config: PkiConfig, root: Issued, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rien n'est en place : ni série ni expiration annoncées."""
+
+    def fchown(*_args: int) -> None:
+        raise PermissionError(1, "refusé")
+
+    monkeypatch.setattr(os, "fchown", fchown)
+
+    outcome = enroll(config, _token(root), FakeStep(_leaf(root)), MagicMock())
+
+    assert outcome.status is Status.FAILED
+    assert "l'emplacement est inchangé" in outcome.message
+    assert (outcome.serial, outcome.expires) == (None, None)
+
+
+def test_ni_jeton_ni_cle_dans_les_sorties(config: PkiConfig, root: Issued) -> None:
+    """Succès, refus et échec de ``step`` : aucun secret en journal ni en résultat."""
+    # Arrange
+    leaf = _leaf(root)
+    token = _token(root)
+    logger = MagicMock(spec=Logger)
+    secrets = [*token.value.split("."), *leaf.key_pem.decode().splitlines()[1:-1]]
+
+    # Act : ``step`` en échec répète le jeton, puis clé refusée, puis succès
+    outcomes = [
+        enroll(config, token, FakeStep(leaf, code=1, stderr=token.value), logger),
+        enroll(config, token, FakeStep(_leaf(root), key=leaf.key_pem), logger),
+        enroll(config, token, FakeStep(leaf), logger),
+    ]
+
+    # Assert
+    assert [o.status for o in outcomes] == [
+        Status.FAILED,
+        Status.FAILED,
+        Status.DEPOSITED,
+    ]
+    shown = _logged(logger) + repr(outcomes)
+    assert [secret for secret in secrets if secret in shown] == []
+
+
+def test_resultat_journalise_nom_serie_expiration(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Une ligne par opération : information au succès, erreur sinon."""
+    # Arrange
+    leaf = _leaf(root)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    enroll(config, _token(root), FakeStep(leaf), logger)
+
+    # Assert
+    (call,) = logger.mock_calls
+    assert call[0] == "log_info"
+    line = call[1][0]
+    assert f"npm : {Status.DEPOSITED}" in line
+    assert f"série {leaf.cert.serial_number:x}" in line
+    assert f"expire le {leaf.cert.not_valid_after_utc:%Y-%m-%d %H:%M} UTC" in line
+
+    # Act : seconde demande, refusée
+    logger.reset_mock()
+    enroll(config, _token(root), FakeStep(leaf), logger)
+
+    # Assert
+    (call,) = logger.mock_calls
+    assert call[0] == "log_error"
+    assert f"npm : {Status.FAILED}" in call[1][0]

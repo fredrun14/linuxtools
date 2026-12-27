@@ -5,18 +5,34 @@ import re
 import stat
 import tomllib
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
-from linuxtools.pki.certificate import _dns_name
-from linuxtools.pki.deposit import _OPEN_TO_OTHERS, _open_protected
-from linuxtools.pki.exceptions import ConfigError, SlotError
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+
+from linuxtools.commands.base import CommandExecutor
+from linuxtools.logging.base import Logger
+from linuxtools.pki.certificate import (
+    Authority,
+    Expected,
+    Usage,
+    _dns_name,
+    check,
+)
+from linuxtools.pki.deposit import _OPEN_TO_OTHERS, Slot, _open_protected
+from linuxtools.pki.exceptions import ConfigError, PkiError, SlotError, TokenError
+from linuxtools.pki.step import Pair, StepCa, Token
 
 _MAX_CONFIG_BYTES = 64 * 1024
 _REQUIRED = ("name", "pem", "owner", "ca_url", "root")
 _OPTIONAL = ("duration", "renew_after", "reload", "step")
 # Durée en heures, comme les bornes d'une CA ``step``.
 _HOURS = re.compile(r"([1-9][0-9]{0,3})h")
+# La CA accorde un peu plus que demandé (168 h 01 pour 168 h).
+_DURATION_MARGIN = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -188,3 +204,217 @@ def _read_protected(path: Path) -> bytes:
         msg = f"{path} : fichier trop gros ({_MAX_CONFIG_BYTES} octets au plus)"
         raise ConfigError(msg)
     return content
+
+
+class Status(StrEnum):
+    """Issue d'une opération."""
+
+    DEPOSITED = "déposé"
+    UP_TO_DATE = "rien à faire"
+    SIMULATED = "simulation"
+    FAILED = "échec"
+    RELOAD_FAILED = "rechargement échoué"
+    UNUSABLE = "réenrôlement nécessaire"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """Résultat d'un enrôlement ou d'un renouvellement ; vrai s'il a réussi.
+
+    Attributes:
+        status: Issue.
+        message: Explication, sans secret.
+        serial: Série du dernier certificat accepté, en hexadécimal ; None sinon.
+        expires: Sa fin de validité ; None sinon.
+    """
+
+    status: Status
+    message: str
+    serial: str | None = None
+    expires: datetime | None = None
+
+    def __bool__(self) -> bool:
+        """Vrai si rien n'est à corriger."""
+        return self.status in (Status.DEPOSITED, Status.UP_TO_DATE, Status.SIMULATED)
+
+
+@dataclass
+class _InPlace:
+    """Certificat accepté dont la paire est en place : dit dans un échec."""
+
+    certificate: x509.Certificate | None = None
+
+
+def enroll(  # noqa: PLR0913 - quatre objets reçus et deux options nommées
+    config: PkiConfig,
+    token: Token,
+    executor: CommandExecutor,
+    logger: Logger,
+    *,
+    replace: bool = False,
+    dry_run: bool = False,
+) -> Outcome:
+    """Obtient le premier certificat d'un composant et le dépose.
+
+    Args:
+        config: Réglages du composant.
+        token: Jeton d'enrôlement, consommé dès que la CA l'a reçu.
+        executor: Lance ``step`` et la commande de rechargement.
+        logger: Reçoit une ligne par opération, sans secret.
+        replace: Remplace la paire en place, s'il y en a une.
+        dry_run: Contrôle tout, interroge la CA, mais n'écrit ni ne demande rien.
+
+    Returns:
+        ``DEPOSITED``, ``SIMULATED``, ``RELOAD_FAILED`` ou ``FAILED``.
+    """
+    in_place = _InPlace()
+    try:
+        outcome = _enroll(
+            config, token, executor, in_place, replace=replace, dry_run=dry_run
+        )
+    # Capté hors du contexte de ``Slot`` : ses notes sont alors posées.
+    except PkiError as error:
+        outcome = _failure(error, in_place)
+    _log(logger, config.name, outcome)
+    return outcome
+
+
+def _enroll(  # noqa: PLR0913 - mêmes paramètres que ``enroll``
+    config: PkiConfig,
+    token: Token,
+    executor: CommandExecutor,
+    in_place: _InPlace,
+    *,
+    replace: bool,
+    dry_run: bool,
+) -> Outcome:
+    """Déroulé de ``enroll`` ; les échecs remontent en ``PkiError``."""
+    # Tout ce qui peut être refusé l'est avant que le jeton parte.
+    if token.name != config.name:
+        msg = f"jeton prévu pour « {token.name} », pas pour « {config.name} »"
+        raise TokenError(msg)
+    ca, expected = _authority(config, executor)
+    ca.check_token(token)
+    with Slot.open(config.pem, config.owner) as slot:
+        if not replace and slot.read() is not None:
+            msg = f"{config.pem} : paire déjà en place, à remplacer avec --replace"
+            raise PkiError(msg)
+        if dry_run:
+            ca.health()
+            return Outcome(Status.SIMULATED, "CA joignable ; rien demandé ni écrit")
+        pair = ca.enroll(token, config.duration, slot.work_dir())
+        try:
+            certificate = _accept(pair, expected, config.duration, datetime.now(UTC))
+        except PkiError as exc:
+            msg = f"{exc} ; le jeton est consommé : en créer un autre"
+            raise PkiError(msg) from exc
+        _deposit(slot, pair, certificate, in_place)
+        message = f"paire déposée dans {config.pem}"
+        return _outcome(Status.DEPOSITED, message, certificate)
+
+
+def _authority(config: PkiConfig, executor: CommandExecutor) -> tuple[StepCa, Expected]:
+    """CA à interroger et certificat attendu d'elle.
+
+    Raises:
+        ConfigError: Réglage refusé par ``StepCa`` ou par ``Expected``.
+        AuthorityError: Racine illisible ou qui n'est pas une CA.
+    """
+    try:
+        ca = StepCa(config.ca_url, config.root, executor, step=config.step)
+        authority = Authority.private(config.root)
+        return ca, Expected(config.name, Usage.CLIENT, authority)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def _accept(
+    pair: Pair, expected: Expected, longest: timedelta | None, now: datetime
+) -> x509.Certificate:
+    """Juge une paire ; rend son certificat.
+
+    Args:
+        pair: Clé et chaîne non jugées.
+        expected: Nom, usage et autorité attendus.
+        longest: Durée de validité maximale, à 5 minutes près ; None sans limite.
+        now: Instant du contrôle.
+
+    Raises:
+        PkiError: Paire refusée, avec toutes les causes.
+    """
+    # Le contenu tel qu'il sera déposé : sa taille totale est jugée aussi.
+    content = pair.key + b"\n" + pair.chain
+    verdict = check(content, expected, now=now)
+    causes = [
+        f"{item.cause} (attendu : {item.expected} ; trouvé : {item.found})"
+        for item in verdict.refusals
+    ]
+    # Sans série, le certificat n'est pas lisible : rien d'autre à comparer.
+    certificate = None
+    if verdict.serial is not None:
+        certificate = x509.load_pem_x509_certificates(content)[0]
+        if cause := _key_cause(pair.key, certificate):
+            causes.append(cause)
+        lifetime = certificate.not_valid_after_utc - certificate.not_valid_before_utc
+        if longest is not None and lifetime > longest + _DURATION_MARGIN:
+            causes.append(f"durée trop longue : {lifetime} pour {longest} au plus")
+    if certificate is None or causes:
+        msg = f"certificat refusé : {' ; '.join(causes)}"
+        raise PkiError(msg)
+    return certificate
+
+
+def _key_cause(key: bytes, certificate: x509.Certificate) -> str | None:
+    """Cause de refus de la clé ; None si c'est bien celle du certificat."""
+    public = serialization.PublicFormat.SubjectPublicKeyInfo
+    encoding = serialization.Encoding.DER
+    try:
+        private = serialization.load_pem_private_key(key, password=None)
+        same = private.public_key().public_bytes(
+            encoding, public
+        ) == certificate.public_key().public_bytes(encoding, public)
+    # Texte fixe : le message de la bibliothèque n'est pas repris.
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return "clé illisible"
+    return None if same else "la clé ne correspond pas au certificat"
+
+
+def _deposit(
+    slot: Slot, pair: Pair, certificate: x509.Certificate, in_place: _InPlace
+) -> None:
+    """Dépose la paire et retient son certificat dès qu'elle est en place."""
+    try:
+        slot.replace(pair.key, pair.chain)
+    except SlotError:
+        # Certaines erreurs surviennent après le remplacement.
+        if slot._replaced:  # noqa: SLF001 - état du dépôt, même paquet
+            in_place.certificate = certificate
+        raise
+    in_place.certificate = certificate
+
+
+def _outcome(
+    status: Status, message: str, certificate: x509.Certificate | None
+) -> Outcome:
+    """Résultat qui porte la série et l'expiration du certificat, s'il y en a un."""
+    if certificate is None:
+        return Outcome(status, message)
+    serial = format(certificate.serial_number, "x")
+    return Outcome(status, message, serial, certificate.not_valid_after_utc)
+
+
+def _failure(error: PkiError, in_place: _InPlace) -> Outcome:
+    """Échec : la cause, puis les notes ajoutées à la sortie de ``Slot``."""
+    message = " ; ".join([str(error), *getattr(error, "__notes__", [])])
+    return _outcome(Status.FAILED, message, in_place.certificate)
+
+
+def _log(logger: Logger, name: str, outcome: Outcome) -> None:
+    """Écrit la ligne de l'opération."""
+    line = f"pki {name} : {outcome.status} ; {outcome.message}"
+    if outcome.serial is not None:
+        line += (
+            f" ; série {outcome.serial}, expire le {outcome.expires:%Y-%m-%d %H:%M} UTC"
+        )
+    write = logger.log_info if outcome else logger.log_error
+    write(line)
