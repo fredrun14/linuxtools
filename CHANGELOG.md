@@ -24,12 +24,22 @@
   certificat auprès d'une CA privée par `step`, et vérifient qu'elle répond (`health`) :
   jeton jamais affiché ni passé en argument, racine comparée avant tout envoi, paire
   rendue non jugée, `TokenError` et `StepError` (T31-T45).
+- feat(pki): déroulés `enroll` et `renew` réglés par un TOML (`PkiConfig`,
+  `load_config`, `ConfigError`) : paire jugée avant dépôt, renouvellement dans la marge
+  seulement, rechargement du service relancé tant qu'il n'a pas réussi, simulation qui
+  garde le jeton (T46-T49).
+- feat(pki): commandes `linuxtools-pki enroll CONFIG --token-file F|- [--replace]` et
+  `linuxtools-pki renew CONFIG`, avec `--dry-run` ; codes 0, 1, 2 et 3 (réenrôlement
+  nécessaire) (T50).
 
 ### Sécurité
 
 - fix(gpgkeys): durcissements issus de la revue, avant toute version publiée : contrôle
   du coffre à échec fermé, tmpfs prouvé, noms non UTF-8, messages d'un import
   interrompu (T19-T25, T27-T29).
+- fix(pki): durcissements issus de la revue, avant toute version publiée : valeurs de
+  `PkiConfig` validées, jeton refusé en argument, certificat refusé identifié, messages
+  d'échec complets ; nom du fichier PEM limité à 235 octets (F01, F02, F04-F09, F11).
 
 
 ## [6.5.0] - 2026-12-20

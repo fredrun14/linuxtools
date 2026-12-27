@@ -449,6 +449,7 @@ linuxtools/
 │   │   └── installer.py         # NotifiedJobInstaller
 │   ├── pki/
 │   │   ├── certificate.py       # Expected, Authority, check, fetch_presented
+│   │   ├── client.py            # PkiConfig, load_config, enroll, renew
 │   │   ├── cli.py               # linuxtools-pki
 │   │   ├── deposit.py           # Slot : dépôt clé + certificat
 │   │   ├── step.py              # Token, StepCa : échanges avec la CA par step
@@ -4181,9 +4182,8 @@ La révocation est définitive une fois la clé publique diffusée.
 
 Dit si un certificat est le bon (nom, autorité, usage, dates) et dépose une clé avec son
 certificat sans jamais laisser une paire dépareillée. Obtient et renouvelle un certificat
-auprès d'une CA privée `step-ca`. **État actuel** : le contrôle a sa commande ; le dépôt
-et les échanges avec la CA se font depuis Python, étape par étape, sans commande qui les
-enchaîne. Exige l'extra `pki`, `/usr/bin/openssl` pour interroger un service, et `step`
+auprès d'une CA privée `step-ca`, par deux commandes (`enroll`, `renew`) ou depuis Python.
+Exige l'extra `pki`, `/usr/bin/openssl` pour interroger un service, et `step`
 pour parler à la CA seulement.
 
 ### En ligne de commande
@@ -4202,7 +4202,54 @@ Un refus donne toutes ses causes :
 refusé : mauvais nom (attendu : autre.exemple.fr ; trouvé : *.exemple.fr, exemple.fr)
 ```
 
-Codes de retour : 0 accepté, 1 refusé ou contrôle impossible, 2 usage.
+Codes de retour de `check` : 0 accepté, 1 refusé ou contrôle impossible, 2 usage.
+
+### Enrôler et renouveler un composant
+
+Chaque composant a son fichier TOML :
+
+```toml
+name = "npm"                          # nom certifié
+pem = "/etc/npm-client/npm.pem"       # clé et chaîne, dans un seul fichier
+owner = "root"                        # compte qui lit ce fichier
+ca_url = "https://ca.exemple.fr"
+root = "/etc/npm-client/racine.crt"   # racine de la CA
+
+# Facultatif (valeurs par défaut, sauf « reload », vide)
+duration = "168h"                     # durée demandée à l'enrôlement, 1h à 9999h
+renew_after = 0.5                     # part de la durée écoulée avant de renouveler
+reload = ["/usr/bin/systemctl", "reload", "npm"]
+step = "/usr/bin/step"
+```
+
+```bash
+# Premier certificat : jeton lu dans un fichier, ou sur l'entrée standard avec « - »
+linuxtools-pki enroll /etc/npm-client/pki.toml --token-file /root/jeton
+# Renouvellement, à lancer régulièrement : n'agit que dans la marge
+linuxtools-pki renew /etc/npm-client/pki.toml
+```
+
+| Code | `enroll` et `renew` |
+|---|---|
+| 0 | paire déposée, rien à faire ou simulation réussie |
+| 1 | échec, rechargement échoué, configuration ou jeton refusé |
+| 2 | mauvais usage, dont un jeton donné en argument |
+| 3 | paire en place absente ou refusée : `enroll --replace` |
+
+- **Alerte** : surveiller **tout code non nul**, pas seulement 1 et 3.
+- **Jeton** : jamais en argument. Un argument qui en contient un est refusé sans être recopié.
+- **`enroll`** refuse d'écraser une paire sans `--replace`. Si le certificat est refusé ou le
+  dépôt échoue après l'émission, le jeton est consommé : en créer un autre.
+- **`renew`** garde la durée du certificat en place : après un changement de `duration`,
+  refaire `enroll --replace`.
+- **`--dry-run`** contrôle et interroge la CA sans rien demander ni écrire ; le jeton reste
+  utilisable.
+- **Rechargement** : la commande (chemin absolu, sans shell) doit rendre la main sous 30 s.
+  Une réussite est notée dans `.<nom du fichier>.reloaded`, à côté de la paire ; tant qu'elle
+  ne l'est pas, `renew` la relance. Elle doit donc pouvoir être rejouée sans dommage. Le début
+  de sa sortie d'erreur est journalisé : elle ne doit pas y écrire de secret.
+- **Fichiers** : le TOML et la racine appartiennent à root ou au compte courant, sans écriture
+  pour les autres, dossiers parents compris.
 
 ### Depuis Python
 
@@ -4262,7 +4309,7 @@ with Slot.open(Path("/etc/npm-client/npm.pem"), "root") as slot:
 - **Compte** : seul root peut donner le fichier à un autre compte que le sien.
 - **Un dossier par composant** : le verrou porte sur le dossier. S'il est déjà pris,
   `SlotBusyError`, sans attendre.
-- **Nom du fichier** : 245 octets au plus.
+- **Nom du fichier** : 235 octets au plus.
 - `replace` ne vérifie pas que la clé et le certificat vont ensemble : les contrôler avant.
 - Ouvrir un emplacement n'écrit rien. Refermé, l'objet refuse tout usage.
 - Toute erreur est une `SlotError`. Si le dossier de travail ne peut pas être retiré alors
