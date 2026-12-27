@@ -175,6 +175,35 @@ class StepCa:
                 msg = f"{exc} ; le jeton est peut-être consommé : en créer un autre"
                 raise StepError(msg) from exc
 
+    def rekey(self, current: Pair, work: Path) -> Pair:
+        """Obtient un nouveau certificat et une nouvelle clé avec la paire en cours.
+
+        La paire en cours reste valable, même si l'appel échoue. La durée est celle
+        du certificat en cours : la changer demande un nouvel enrôlement.
+
+        Raises:
+            StepError: Refus, CA injoignable ou muette, réponse incomplète.
+        """
+        with _scratch(work) as steppath:
+            crt, key = steppath / "current.crt", steppath / "current.key"
+            new_crt, new_key = steppath / "new.crt", steppath / "new.key"
+            # Deux fichiers : ``step`` refuse la clé et la chaîne réunies.
+            write_bytes_atomic(crt, current.chain)
+            write_bytes_atomic(key, current.key)
+            self._run(
+                steppath,
+                [
+                    "rekey",
+                    str(crt),
+                    str(key),
+                    "--out-cert",
+                    str(new_crt),
+                    "--out-key",
+                    str(new_key),
+                ],
+            )
+            return _read_pair(new_crt, new_key)
+
     def _run(self, steppath: Path, arguments: list[str], *, token: str = "") -> None:
         """Lance ``step ca`` sans aucune variable héritée.
 

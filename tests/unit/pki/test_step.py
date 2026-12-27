@@ -15,7 +15,7 @@ from linuxtools.commands.base import CommandExecutor, CommandResult
 from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.logging.base import Logger
 from linuxtools.pki.exceptions import AuthorityError, StepError, TokenError
-from linuxtools.pki.step import StepCa, Token
+from linuxtools.pki.step import Pair, StepCa, Token
 from tests.unit.pki.conftest import Issued
 
 URL = "https://ca.lan:9000"
@@ -567,3 +567,87 @@ def test_jeton_et_cle_n_apparaissent_nulle_part_a_l_enrolement(
     arguments = str(recorder.calls)
     _assert_absent(token.value, _chain_of(info.value), journal, arguments)
     assert "cle-factice" not in repr(pair) + journal + arguments
+
+
+CURRENT = Pair(chain=b"chaine-en-cours\n", key=b"cle-en-cours-factice\n")
+
+
+def test_rekey_rend_la_nouvelle_paire(root_file: Path, work: Path) -> None:
+    """Commande exacte ; la paire rendue est celle que ``step`` vient d'écrire."""
+    # Arrange
+    executor = FakeExecutor()
+
+    # Act
+    pair = _ca(root_file, executor).rekey(CURRENT, work)
+
+    # Assert
+    assert (pair.chain, pair.key) == (CHAIN, KEY)
+    (call,) = executor.calls
+    command = call["command"]
+    assert isinstance(command, list)
+    steppath = Path(command[2].removeprefix("STEPPATH="))
+    assert steppath.parent == work
+    assert command == [
+        "/usr/bin/env",
+        "-i",
+        f"STEPPATH={steppath}",
+        "/usr/bin/step",
+        "ca",
+        "rekey",
+        f"{steppath}/current.crt",
+        f"{steppath}/current.key",
+        "--out-cert",
+        f"{steppath}/new.crt",
+        "--out-key",
+        f"{steppath}/new.key",
+        "--ca-url",
+        URL,
+        "--root",
+        str(root_file),
+    ]
+    assert (call["stdin"], call["timeout"], call["probe"]) == ("", 30, False)
+
+
+def test_rekey_presente_la_paire_en_cours(root_file: Path, work: Path) -> None:
+    """Clé et chaîne en cours, dans deux fichiers en 0600, même sous umask 0."""
+    # Arrange
+    executor = FakeExecutor()
+    previous = os.umask(0)
+
+    # Act
+    try:
+        _ca(root_file, executor).rekey(CURRENT, work)
+    finally:
+        os.umask(previous)
+
+    # Assert : relevé au moment du lancement
+    assert executor.steppath_mode == 0o700
+    assert executor.files == {
+        "current.crt": (CURRENT.chain, 0o600),
+        "current.key": (CURRENT.key, 0o600),
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"code": 1}, id="refus"),
+        pytest.param({"code": -1}, id="muet"),
+        pytest.param({"key": None}, id="cle-absente"),
+    ],
+)
+def test_rekey_en_echec_ne_laisse_rien(
+    root_file: Path, work: Path, changes: dict[str, object]
+) -> None:
+    """Dossier de travail vidé ; le message ne parle pas de jeton."""
+    # Arrange
+    ca = _ca(root_file, FakeExecutor(**changes))  # type: ignore[arg-type]
+
+    # Act
+    with pytest.raises(StepError) as info:
+        ca.rekey(CURRENT, work)
+
+    # Assert
+    assert "jeton" not in str(info.value)
+    assert "cle-en-cours" not in _chain_of(info.value)
+    assert list(work.iterdir()) == []
