@@ -146,7 +146,7 @@ class Slot:
         except (OSError, SlotError) as exc:
             reason = getattr(exc, "strerror", None) or exc
             msg = f"{self._path} : dépôt impossible ({reason}) ; "
-            msg += "l'ancienne paire reste en place"
+            msg += "l'emplacement est inchangé"
             raise SlotError(msg) from exc
         try:
             os.fsync(self._dir_fd)

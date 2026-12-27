@@ -568,21 +568,22 @@ def _panne(
     monkeypatch.setattr(module, nom, appel)
 
 
-ANCIENNE_EN_PLACE = "l'ancienne paire reste en place"
+INCHANGE = "l'emplacement est inchangé"
 NOUVELLE_EN_PLACE = (
     "la nouvelle paire est en place, mais une coupure pourrait la faire perdre"
 )
 
 
+@pytest.mark.parametrize("ancien", [None, ANCIENNE], ids=["libre", "occupe"])
 @pytest.mark.parametrize(
-    ("module", "nom", "rang", "message", "attendu"),
+    ("module", "nom", "rang", "message", "pose"),
     [
-        (Path, "mkdir", 1, ANCIENNE_EN_PLACE, ANCIENNE),
-        (deposit, "write_bytes_atomic", 1, ANCIENNE_EN_PLACE, ANCIENNE),
-        (os, "fchown", 1, ANCIENNE_EN_PLACE, ANCIENNE),
-        (os, "fsync", 3, ANCIENNE_EN_PLACE, ANCIENNE),
-        (Path, "replace", 2, ANCIENNE_EN_PLACE, ANCIENNE),
-        (os, "fsync", 4, NOUVELLE_EN_PLACE, CLE + CHAINE),
+        (Path, "mkdir", 1, INCHANGE, False),
+        (deposit, "write_bytes_atomic", 1, INCHANGE, False),
+        (os, "fchown", 1, INCHANGE, False),
+        (os, "fsync", 3, INCHANGE, False),
+        (Path, "replace", 2, INCHANGE, False),
+        (os, "fsync", 4, NOUVELLE_EN_PLACE, True),
     ],
 )
 def test_replace_en_echec_dit_quelle_paire_est_en_place(
@@ -592,11 +593,14 @@ def test_replace_en_echec_dit_quelle_paire_est_en_place(
     nom: str,
     rang: int,
     message: str,
-    attendu: bytes,
+    *,
+    pose: bool,
+    ancien: bytes | None,
 ) -> None:
-    """L'appelant sait si le service garde l'ancienne paire ou a la nouvelle."""
+    """L'appelant sait si l'emplacement a changé, qu'il ait été libre ou occupé."""
     chemin = dossier / "paire.pem"
-    chemin.write_bytes(ANCIENNE)
+    if ancien is not None:
+        chemin.write_bytes(ancien)
     _panne(monkeypatch, module, nom, rang)
 
     with pytest.raises(SlotError) as info, Slot.open(chemin, MOI) as slot:
@@ -605,7 +609,8 @@ def test_replace_en_echec_dit_quelle_paire_est_en_place(
     assert str(chemin) in str(info.value)
     assert "Plus de place" in str(info.value)
     assert message in str(info.value)
-    assert chemin.read_bytes() == attendu
+    contenu = chemin.read_bytes() if chemin.exists() else None
+    assert contenu == (CLE + CHAINE if pose else ancien)
 
 
 @pytest.mark.parametrize(
