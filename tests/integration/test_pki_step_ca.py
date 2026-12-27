@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography import x509
 
 from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.logging.stderr_logger import StderrLogger
@@ -32,6 +33,7 @@ from linuxtools.pki import (
     check,
     enroll,
     renew,
+    step,
 )
 from linuxtools.pki.cli import main
 
@@ -431,3 +433,65 @@ def test_enroll_refuse_une_ca_sans_modele_client(
     assert "serveur, client" in outcome.message
     assert not site.pem.exists()
     assert "path=/sign" in ca.requests()
+
+
+def _serial(content: bytes) -> str:
+    """Série du certificat d'un fichier déposé, en hexadécimal."""
+    certificate = x509.load_pem_x509_certificates(_split(content)[1])[0]
+    return format(certificate.serial_number, "x")
+
+
+@pytest.mark.parametrize("failure", ["eteinte", "muette", "provisionneur-retire"])
+def test_renew_en_echec_garde_la_paire(
+    ca: StepServer,
+    site: PkiConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    # Arrange
+    assert _enroll(site, ca.token()).status is Status.DEPOSITED
+    before = site.pem.read_bytes()
+    ca.stop()
+    # Écoute sur le port de la CA arrêtée, sans jamais répondre.
+    silent = socket.socket()
+    cause = "connection refused"
+    if failure == "muette":
+        silent.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        silent.bind(("127.0.0.1", ca.port))
+        silent.listen()
+        monkeypatch.setattr(step, "STEP_TIMEOUT_S", 3)
+        cause = "aucune réponse"
+    elif failure == "provisionneur-retire":
+        # Réaction à une compromission : le certificat en cours n'est plus renouvelé.
+        ca.set_provisioner(name="npm-retire")
+        ca.start()
+        # La cause n'est que dans le journal de la CA.
+        cause = "step a échoué"
+
+    # Act
+    started = time.monotonic()
+    with silent:
+        outcome = _renew(site, later=timedelta(hours=100))
+
+    # Assert
+    assert time.monotonic() - started < 10
+    assert outcome.status is Status.FAILED, outcome.message
+    assert cause in outcome.message
+    assert site.pem.read_bytes() == before
+    assert outcome.serial == _serial(before)
+    if failure == "provisionneur-retire":
+        assert "provisioner not found" in ca.requests()
+
+
+def test_renew_expire_demande_un_reenrolement(ca: StepServer, site: PkiConfig) -> None:
+    # Arrange
+    assert _enroll(site, ca.token()).status is Status.DEPOSITED
+    before = site.pem.read_bytes()
+
+    # Act : au-delà des 168 h
+    outcome = _renew(site, later=timedelta(hours=200))
+
+    # Assert
+    assert outcome.status is Status.UNUSABLE, outcome.message
+    assert site.pem.read_bytes() == before
+    assert "path=/rekey" not in ca.requests()
