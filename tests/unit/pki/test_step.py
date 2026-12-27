@@ -896,3 +896,17 @@ def test_token_refuse_une_charge_trop_imbriquee(
 
     with pytest.raises(TokenError, match="illisible"):
         Token.parse(text, "npm")
+
+
+def test_enroll_accepte_une_duree_d_une_seconde(
+    root_file: Path, work: Path, token: Token
+) -> None:
+    """Borne exacte : 1 s est demandée telle quelle."""
+    executor = FakeExecutor()
+
+    _ca(root_file, executor).enroll(token, timedelta(seconds=1), work)
+
+    (call,) = executor.calls
+    command = call["command"]
+    assert isinstance(command, list)
+    assert command[command.index("--not-after") + 1] == "1s"
