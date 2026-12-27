@@ -521,6 +521,9 @@ def fetch_presented(
     # Code retour ignoré : un service mTLS rend 1 en montrant son certificat.
     blocks = _PEM_BLOCK.findall(result.stdout)
     if not blocks:
+        if not Path(OPENSSL).is_file():
+            msg = f"openssl introuvable : {OPENSSL}"
+            raise FetchError(msg)
         raise FetchError(failure)
     # ``split("\n")`` : ``splitlines`` couperait aussi sur d'autres caractères,
     # qu'un nom hostile peut contenir.

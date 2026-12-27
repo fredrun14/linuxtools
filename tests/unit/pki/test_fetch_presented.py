@@ -1,7 +1,10 @@
 """Lecture du certificat présenté par un service : `fetch_presented`."""
 
+from pathlib import Path
+
 import pytest
 
+from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.pki import FetchError, fetch_presented
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
@@ -171,3 +174,18 @@ def test_fetch_presented_sans_preuve_de_la_cle_leve_fetch_error(etats: str) -> N
     assert str(info.value) == (
         "le service n'a pas prouvé posséder la clé de son certificat : npm:443"
     )
+
+
+def test_fetch_presented_sans_openssl_le_dit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Arrange : aucun programme à cet emplacement
+    absent = str(tmp_path / "openssl")
+    monkeypatch.setattr("linuxtools.pki.certificate.OPENSSL", absent)
+
+    # Act
+    with pytest.raises(FetchError) as info:
+        fetch_presented("npm", 443, server_name="npm", executor=LinuxCommandExecutor())
+
+    # Assert
+    assert str(info.value) == f"openssl introuvable : {absent}"
