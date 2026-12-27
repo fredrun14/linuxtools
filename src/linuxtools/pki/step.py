@@ -164,6 +164,11 @@ class StepCa:
     def enroll(self, token: Token, duration: timedelta, work: Path) -> Pair:
         """Crée une clé et obtient un certificat pour le nom du jeton.
 
+        À ne pas appeler en simulation : un exécuteur en ``dry_run`` ne lance pas
+        ``step``, mais la copie du jeton est écrite le temps de l'appel et
+        l'erreur levée le dit peut-être consommé. Utiliser ``check_token`` et
+        ``health``.
+
         Args:
             token: Consommé dès que la CA l'a reçu, même si elle refuse ensuite.
             duration: Durée demandée, 1 s au moins ; la CA peut en accorder une autre.

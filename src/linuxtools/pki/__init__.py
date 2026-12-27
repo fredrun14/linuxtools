@@ -1,4 +1,4 @@
-"""Contrôle et dépôt de certificats X.509 (extra ``pki``)."""
+"""Certificats X.509 : contrôle, dépôt, obtention par ``step`` (extra ``pki``)."""
 
 try:
     # Sonde de la seule dépendance externe de l'extra : un import interne en
