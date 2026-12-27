@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 fetch() { # dépôt version archive somme
-  curl -fsSL -o "$tmp/$3" "https://github.com/smallstep/$1/releases/download/v$2/$3"
+  curl -fsSL --retry 3 -o "$tmp/$3" "https://github.com/smallstep/$1/releases/download/v$2/$3"
   echo "$4  $tmp/$3" | sha256sum -c -
   tar -xzf "$tmp/$3" -C "$tmp"
 }
