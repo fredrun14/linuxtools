@@ -5,12 +5,14 @@ import os
 import pwd
 import shutil
 import stat
+import traceback
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from linuxtools.pki import deposit
 from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import SlotBusyError, SlotError
@@ -398,3 +400,245 @@ def test_work_dir_non_retire_est_signale(
     monkeypatch.undo()
     with Slot.open(chemin, MOI) as libre:
         assert libre.read() is None
+
+
+# Contenus factices : le dépôt ne juge ni la clé ni le certificat.
+CLE = b"-----BEGIN PRIVATE KEY-----\nnouvelle\n-----END PRIVATE KEY-----\n"
+CHAINE = b"-----BEGIN CERTIFICATE-----\nneuf\n-----END CERTIFICATE-----\n"
+ANCIENNE = b"ancienne paire\n"
+
+
+@pytest.mark.parametrize("saut_final", [True, False], ids=["avec_saut", "sans_saut"])
+@pytest.mark.parametrize("ancien", [None, ANCIENNE], ids=["libre", "occupe"])
+def test_replace_pose_la_cle_puis_la_chaine(
+    dossier: Path, ancien: bytes | None, *, saut_final: bool
+) -> None:
+    """Un seul fichier : la clé, puis la chaîne, chacune sur ses lignes."""
+    chemin = dossier / "paire.pem"
+    if ancien is not None:
+        chemin.write_bytes(ancien)
+    cle, chaine = (CLE, CHAINE) if saut_final else (CLE[:-1], CHAINE[:-1])
+
+    with Slot.open(chemin, MOI) as slot:
+        slot.replace(cle, chaine)
+
+    assert chemin.read_bytes() == CLE + CHAINE
+    assert list(dossier.iterdir()) == [chemin]
+
+
+def _droits(dossier: Path) -> dict[str, int]:
+    """Droits de chaque fichier qui porte la nouvelle clé."""
+    return {
+        str(entree.relative_to(dossier)): stat.S_IMODE(entree.stat().st_mode)
+        for entree in dossier.rglob("*")
+        if entree.is_file() and b"nouvelle" in entree.read_bytes()
+    }
+
+
+@pytest.mark.usefixtures("sans_umask")
+def test_replace_n_ouvre_jamais_la_cle(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La clé n'est jamais lisible par un autre compte, même un instant (A-18)."""
+    chemin = dossier / "paire.pem"
+    chemin.write_bytes(ANCIENNE)
+    chemin.chmod(0o644)
+    releves: list[int] = []
+
+    def observer(reel: Callable[..., object]) -> Callable[..., object]:
+        def appel(*args: object) -> object:
+            releves.extend(_droits(dossier).values())
+            resultat = reel(*args)
+            releves.extend(_droits(dossier).values())
+            return resultat
+
+        return appel
+
+    for module, nom in [(os, "fsync"), (os, "fchown"), (Path, "replace")]:
+        monkeypatch.setattr(module, nom, observer(getattr(module, nom)))
+
+    with Slot.open(chemin, MOI) as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert set(releves) == {0o600}
+    assert stat.S_IMODE(chemin.stat().st_mode) == 0o600
+
+
+def test_replace_donne_le_fichier_au_compte(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compte et groupe principal sont posés avant que le fichier soit en place."""
+    chemin = dossier / "paire.pem"
+    chemin.write_bytes(ANCIENNE)
+    compte = pwd.getpwnam(MOI)
+    appels: list[tuple[int, int, bytes, bytes]] = []
+
+    def fchown(fd: int, uid: int, gid: int) -> None:
+        appels.append((uid, gid, os.pread(fd, 1000, 0), chemin.read_bytes()))
+
+    monkeypatch.setattr(os, "fchown", fchown)
+
+    with Slot.open(chemin, MOI) as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert appels == [(compte.pw_uid, compte.pw_gid, CLE + CHAINE, ANCIENNE)]
+
+
+class Coupure(BaseException):
+    """Arrêt simulé : aucun `except OSError` ne doit l'intercepter."""
+
+
+def _interrompre(
+    monkeypatch: pytest.MonkeyPatch,
+    cible: tuple[object, str, int],
+    *,
+    apres: bool,
+) -> None:
+    """Coupe au n-ième appel de `cible`, avant ou après son effet."""
+    module, nom, rang = cible
+    reel = getattr(module, nom)
+    vus = 0
+
+    def appel(*args: object) -> object:
+        nonlocal vus
+        vus += 1
+        if vus != rang:
+            return reel(*args)
+        if apres:
+            reel(*args)
+        raise Coupure
+
+    monkeypatch.setattr(module, nom, appel)
+
+
+# Rangs : os.fsync 1 et 2 dans l'écriture, 3 sur le fichier, 4 sur le dossier ;
+# Path.replace 1 dans l'écriture, 2 vers l'emplacement.
+@pytest.mark.parametrize(
+    ("cible", "apres", "attendu"),
+    [
+        pytest.param((deposit, "write_bytes_atomic", 1), False, ANCIENNE, id="e-av"),
+        pytest.param((deposit, "write_bytes_atomic", 1), True, ANCIENNE, id="e-ap"),
+        pytest.param((os, "fchown", 1), False, ANCIENNE, id="fchown-av"),
+        pytest.param((os, "fchown", 1), True, ANCIENNE, id="fchown-ap"),
+        pytest.param((os, "fsync", 3), False, ANCIENNE, id="fsync-av"),
+        pytest.param((os, "fsync", 3), True, ANCIENNE, id="fsync-ap"),
+        pytest.param((Path, "replace", 2), False, ANCIENNE, id="replace-av"),
+        pytest.param((Path, "replace", 2), True, CLE + CHAINE, id="replace-ap"),
+        pytest.param((os, "fsync", 4), False, CLE + CHAINE, id="dossier-av"),
+        pytest.param((os, "fsync", 4), True, CLE + CHAINE, id="dossier-ap"),
+    ],
+)
+def test_replace_interrompu_laisse_une_paire_entiere(
+    dossier: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cible: tuple[object, str, int],
+    attendu: bytes,
+    *,
+    apres: bool,
+) -> None:
+    """Coupé n'importe où : l'ancienne paire ou la nouvelle, jamais autre chose."""
+    chemin = dossier / "paire.pem"
+    chemin.write_bytes(ANCIENNE)
+    avant = _descripteurs()
+    _interrompre(monkeypatch, cible, apres=apres)
+
+    with pytest.raises(Coupure), Slot.open(chemin, MOI) as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert chemin.read_bytes() == attendu
+    assert list(dossier.iterdir()) == [chemin]
+    assert _descripteurs() == avant
+
+
+def _panne(
+    monkeypatch: pytest.MonkeyPatch, module: object, nom: str, rang: int
+) -> None:
+    """Fait échouer le n-ième appel en `OSError`, comme un disque plein."""
+    reel = getattr(module, nom)
+    vus = 0
+
+    def appel(*args: object, **kwargs: object) -> object:
+        nonlocal vus
+        vus += 1
+        if vus == rang:
+            raise OSError(errno.ENOSPC, "Plus de place")
+        return reel(*args, **kwargs)
+
+    monkeypatch.setattr(module, nom, appel)
+
+
+ANCIENNE_EN_PLACE = "l'ancienne paire reste en place"
+NOUVELLE_EN_PLACE = (
+    "la nouvelle paire est en place, mais une coupure pourrait la faire perdre"
+)
+
+
+@pytest.mark.parametrize(
+    ("module", "nom", "rang", "message", "attendu"),
+    [
+        (Path, "mkdir", 1, ANCIENNE_EN_PLACE, ANCIENNE),
+        (deposit, "write_bytes_atomic", 1, ANCIENNE_EN_PLACE, ANCIENNE),
+        (os, "fchown", 1, ANCIENNE_EN_PLACE, ANCIENNE),
+        (os, "fsync", 3, ANCIENNE_EN_PLACE, ANCIENNE),
+        (Path, "replace", 2, ANCIENNE_EN_PLACE, ANCIENNE),
+        (os, "fsync", 4, NOUVELLE_EN_PLACE, CLE + CHAINE),
+    ],
+)
+def test_replace_en_echec_dit_quelle_paire_est_en_place(
+    dossier: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    nom: str,
+    rang: int,
+    message: str,
+    attendu: bytes,
+) -> None:
+    """L'appelant sait si le service garde l'ancienne paire ou a la nouvelle."""
+    chemin = dossier / "paire.pem"
+    chemin.write_bytes(ANCIENNE)
+    _panne(monkeypatch, module, nom, rang)
+
+    with pytest.raises(SlotError) as info, Slot.open(chemin, MOI) as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert str(chemin) in str(info.value)
+    assert "Plus de place" in str(info.value)
+    assert message in str(info.value)
+    assert chemin.read_bytes() == attendu
+
+
+@pytest.mark.parametrize(
+    ("module", "nom", "rang"),
+    [
+        (deposit, "write_bytes_atomic", 1),
+        (os, "fchown", 1),
+        (Path, "replace", 2),
+        (os, "fsync", 4),
+    ],
+)
+def test_replace_en_echec_ne_montre_pas_la_cle(
+    dossier: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    nom: str,
+    rang: int,
+) -> None:
+    """Ni l'erreur ni ses causes, traceback compris, ne portent la clé (A-23)."""
+    sentinelle = "SENTINELLE-DE-CLE-PRIVEE"
+    _panne(monkeypatch, module, nom, rang)
+
+    with (
+        pytest.raises(SlotError) as info,
+        Slot.open(dossier / "paire.pem", MOI) as slot,
+    ):
+        slot.replace(sentinelle.encode(), CHAINE)
+
+    maillons: list[BaseException] = []
+    erreur: BaseException | None = info.value
+    while erreur is not None:
+        maillons.append(erreur)
+        erreur = erreur.__cause__ or erreur.__context__
+    visible = "".join(traceback.format_exception(info.value)) + repr(
+        [(str(maillon), maillon.args) for maillon in maillons]
+    )
+    assert sentinelle not in visible

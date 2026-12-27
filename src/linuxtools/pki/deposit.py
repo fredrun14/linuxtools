@@ -10,6 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Self
 
+from linuxtools.filesystem.atomic import write_bytes_atomic
 from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.exceptions import SlotBusyError, SlotError
 
@@ -27,10 +28,11 @@ class Slot:
     le verrou porte sur le dossier.
     """
 
-    def __init__(self, path: Path, dir_fd: int) -> None:
+    def __init__(self, path: Path, dir_fd: int, account: pwd.struct_passwd) -> None:
         """Réservé à ``open``, qui a contrôlé et verrouillé l'emplacement."""
         self._path = path
         self._dir_fd = dir_fd
+        self._account = account
         # Renseigné par work_dir : seul un dossier créé ici est retiré à la sortie.
         self._work: Path | None = None
 
@@ -91,6 +93,46 @@ class Slot:
             )
             raise SlotError(msg) from exc
 
+    def replace(self, key: bytes, chain: bytes) -> None:
+        """Pose la clé et sa chaîne en un seul remplacement.
+
+        Ne vérifie pas que la clé et le certificat vont ensemble : l'appelant les a
+        contrôlés.
+
+        Args:
+            key: Clé privée, en PEM.
+            chain: Certificat, puis intermédiaires, en PEM.
+
+        Raises:
+            SlotError: Dépôt impossible ; le message dit quelle paire est en place.
+        """
+        content = _ending_with_newline(key) + _ending_with_newline(chain)
+        try:
+            # Écrit à l'écart puis déplacé : un ancien fichier trop ouvert ne
+            # prête pas ses droits à la nouvelle clé.
+            staged = self.work_dir() / self._path.name
+            write_bytes_atomic(staged, content)
+            fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, self._account.pw_uid, self._account.pw_gid)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            staged.replace(self._path)
+        except (OSError, SlotError) as exc:
+            reason = getattr(exc, "strerror", None) or exc
+            msg = f"{self._path} : dépôt impossible ({reason}) ; "
+            msg += "l'ancienne paire reste en place"
+            raise SlotError(msg) from exc
+        try:
+            os.fsync(self._dir_fd)
+        except OSError as exc:
+            msg = (
+                f"{self._path} : dossier non synchronisé ({exc.strerror}) ; la "
+                "nouvelle paire est en place, mais une coupure pourrait la faire perdre"
+            )
+            raise SlotError(msg) from exc
+
     @classmethod
     @contextmanager
     def open(cls, path: Path, owner: str) -> Iterator[Self]:
@@ -110,12 +152,12 @@ class Slot:
         if not path.is_absolute() or ".." in path.parts or not path.name:
             msg = f"{path} : il faut un fichier en chemin absolu, sans « .. »"
             raise SlotError(msg)
-        _check_account(owner)
+        account = _check_account(owner)
         dir_fd = _open_protected(path.parent)
         try:
             _lock(dir_fd, path)
             _check_in_place(dir_fd, path)
-            slot = cls(path, dir_fd)
+            slot = cls(path, dir_fd, account)
             try:
                 yield slot
             finally:
@@ -124,8 +166,13 @@ class Slot:
             os.close(dir_fd)
 
 
-def _check_account(owner: str) -> None:
-    """Refuse un compte auquel le fichier ne pourrait pas être donné."""
+def _ending_with_newline(block: bytes) -> bytes:
+    """Bloc PEM terminé par un saut de ligne, pour pouvoir en coller un autre."""
+    return block if block.endswith(b"\n") else block + b"\n"
+
+
+def _check_account(owner: str) -> pwd.struct_passwd:
+    """Rend le compte ; refuse celui à qui le fichier ne pourrait pas être donné."""
     try:
         account = pwd.getpwnam(owner)
     except KeyError as exc:
@@ -135,6 +182,7 @@ def _check_account(owner: str) -> None:
     if euid not in (0, account.pw_uid):
         msg = f"{owner} : seul root peut donner le fichier à un autre compte"
         raise SlotError(msg)
+    return account
 
 
 def _open_protected(directory: Path) -> int:
