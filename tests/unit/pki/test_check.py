@@ -498,3 +498,47 @@ def test_check_un_refus_vaut_faux(root: Issued) -> None:
     # Assert : ``if verdict:`` n'accepte jamais un refus
     assert bool(accepte) is True
     assert bool(refuse) is False
+
+
+def _chaine(racine: Issued, defaut: str) -> list[Issued]:
+    """Feuille ``npm`` puis ses intermédiaires, avec au plus un défaut chez eux."""
+    contraintes = x509.NameConstraints(
+        [x509.DNSName("autre.fr" if defaut == "nom hors contrainte" else "npm")],
+        None,
+    )
+    haut = make_ca(
+        "Haute",
+        issuer=racine,
+        path_length=0 if defaut == "chaîne trop longue" else 1,
+    )
+    bas = make_ca(
+        "Basse",
+        issuer=haut,
+        ca=defaut != "non CA",
+        key_cert_sign=defaut != "sans keyCertSign",
+        extra=[(contraintes, True)],
+    )
+    return [make_leaf(bas), bas, haut]
+
+
+@pytest.mark.parametrize(
+    ("defaut", "causes"),
+    [
+        ("aucun", []),
+        ("sans keyCertSign", [Cause.AUTHORITY]),
+        ("non CA", [Cause.AUTHORITY]),
+        ("chaîne trop longue", [Cause.AUTHORITY]),
+        ("nom hors contrainte", [Cause.AUTHORITY]),
+    ],
+)
+def test_check_applique_les_regles_des_autorites(
+    root: Issued, defaut: str, causes: list[Cause]
+) -> None:
+    # Arrange
+    pem = b"".join(emis.pem for emis in _chaine(root, defaut))
+
+    # Act
+    verdict = check(pem, _attendu(root), now=NOW)
+
+    # Assert
+    assert _causes(verdict) == causes

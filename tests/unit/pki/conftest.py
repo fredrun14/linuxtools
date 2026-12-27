@@ -78,10 +78,15 @@ def make_ca(
     usages: Sequence[x509.ObjectIdentifier] | None = None,
     not_before: datetime = NOW - timedelta(days=3650),
     not_after: datetime = NOW + timedelta(days=3650),
+    ca: bool = True,
+    path_length: int | None = None,
+    key_cert_sign: bool = True,
+    extra: Sequence[tuple[x509.ExtensionType, bool]] = (),
 ) -> Issued:
     """CA racine (sans ``issuer``) ou intermédiaire."""
     extensions: list[tuple[x509.ExtensionType, bool]] = [
-        (x509.BasicConstraints(ca=True, path_length=None), True),
+        (x509.BasicConstraints(ca=ca, path_length=path_length), True),
+        *extra,
         (
             x509.KeyUsage(
                 digital_signature=False,
@@ -89,7 +94,7 @@ def make_ca(
                 key_encipherment=False,
                 data_encipherment=False,
                 key_agreement=False,
-                key_cert_sign=True,
+                key_cert_sign=key_cert_sign,
                 crl_sign=True,
                 encipher_only=False,
                 decipher_only=False,
