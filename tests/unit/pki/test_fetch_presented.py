@@ -189,3 +189,21 @@ def test_fetch_presented_sans_openssl_le_dit(
 
     # Assert
     assert str(info.value) == f"openssl introuvable : {absent}"
+
+
+def test_fetch_presented_lit_aussi_en_simulation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Arrange : faux openssl et exécuteur en simulation ; la lecture n'écrit rien
+    faux = tmp_path / "openssl"
+    faux.write_text(f"#!/bin/sh\nprintf '%s' '{_BLOC}'\necho '{_PREUVE}' >&2\n")
+    faux.chmod(0o755)
+    monkeypatch.setattr("linuxtools.pki.certificate.OPENSSL", str(faux))
+
+    # Act
+    pem = fetch_presented(
+        "npm", 443, server_name="npm", executor=LinuxCommandExecutor(dry_run=True)
+    )
+
+    # Assert
+    assert pem == _BLOC.encode()

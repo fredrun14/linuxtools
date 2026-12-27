@@ -515,7 +515,8 @@ def fetch_presented(
     ]
     failure = f"aucun certificat reçu de {target}:{port}"
     try:
-        result = executor.run(command, stdin="", timeout=FETCH_TIMEOUT_S)
+        # ``probe`` : une lecture, faite aussi quand l'exécuteur simule.
+        result = executor.run(command, stdin="", timeout=FETCH_TIMEOUT_S, probe=True)
     except UnicodeDecodeError as exc:
         raise FetchError(failure) from exc
     # Code retour ignoré : un service mTLS rend 1 en montrant son certificat.
