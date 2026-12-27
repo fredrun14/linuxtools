@@ -4245,7 +4245,7 @@ linuxtools-pki renew /etc/npm-client/pki.toml
   refaire `enroll --replace`. Un certificat reçu avec la même clé publique, ou expirant avant
   celui en place, est refusé : la paire reste.
 - **Maximum de la CA** : l'abaisser ne raccourcit pas les certificats que `renew` obtient ;
-  il faut `enroll --replace`.
+  il faut baisser `duration`, puis lancer `enroll --replace`.
 - **`--dry-run`** contrôle et interroge la CA sans rien demander ni écrire ; le jeton reste
   utilisable.
 - **Rechargement** : la commande (chemin absolu, sans shell) doit rendre la main sous 30 s.
