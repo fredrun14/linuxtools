@@ -849,8 +849,11 @@ def test_open_refuse_un_parent_sticky_d_un_autre_que_root(
     dossier: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Le propriétaire d'un dossier sticky peut y renommer les entrées d'autrui."""
-    # Joué comme un compte ordinaire, y compris quand la suite tourne en root.
+    # Joué comme un compte ordinaire, y compris quand la suite tourne en root :
+    # le compte servi est alors lui aussi simulé, pour passer son contrôle.
     euid = os.geteuid() or 1000
+    compte = pwd.struct_passwd((MOI, "x", euid, euid, "", "/", "/bin/sh"))
+    monkeypatch.setattr(pwd, "getpwnam", lambda _nom: compte)
     monkeypatch.setattr(os, "geteuid", lambda: euid)
     monkeypatch.setattr(os, "fstat", _fstat_simule(dossier.parent, euid, 0o1777))
 
