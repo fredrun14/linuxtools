@@ -334,10 +334,13 @@ def _enroll(  # noqa: PLR0913 - mêmes paramètres que ``enroll``
         pair = ca.enroll(token, config.duration, slot.work_dir())
         try:
             certificate = _accept(pair, expected, config.duration, datetime.now(UTC))
+            _deposit(slot, pair, certificate, in_place)
         except PkiError as exc:
+            # Paire neuve en place : le jeton a servi, inutile d'en créer un autre.
+            if in_place.certificate is not None:
+                raise
             msg = f"{exc} ; le jeton est consommé : en créer un autre"
             raise PkiError(msg) from exc
-        _deposit(slot, pair, certificate, in_place)
         return _deposited(config, certificate, executor)
 
 

@@ -629,6 +629,7 @@ def test_enroll_en_echec_apres_depot_donne_la_serie_en_place(
     # Assert
     assert outcome.status is Status.FAILED
     assert "la nouvelle paire est en place" in outcome.message
+    assert "le jeton est consommé" not in outcome.message
     assert outcome.serial == format(leaf.cert.serial_number, "x")
     assert outcome.expires == leaf.cert.not_valid_after_utc
 
@@ -647,6 +648,7 @@ def test_enroll_en_echec_avant_depot_ne_donne_aucune_serie(
 
     assert outcome.status is Status.FAILED
     assert "l'emplacement est inchangé" in outcome.message
+    assert "le jeton est consommé" in outcome.message
     assert (outcome.serial, outcome.expires) == (None, None)
 
 
