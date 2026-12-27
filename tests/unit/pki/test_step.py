@@ -819,7 +819,8 @@ def test_message_de_step_garde_la_cause(
     [
         pytest.param(
             "[Errno 2] No such file or directory: '/usr/bin/env'",
-            " ([Errno 2] No such file or directory: '/usr/bin/env')",
+            ", ou lancement impossible "
+            "([Errno 2] No such file or directory: '/usr/bin/env')",
             id="lancement-impossible",
         ),
         pytest.param("", "", id="muet"),

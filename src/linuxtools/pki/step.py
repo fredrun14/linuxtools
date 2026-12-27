@@ -293,7 +293,9 @@ class StepCa:
         # -1 : délai dépassé, mais aussi lancement impossible, que la cause dit.
         if result.return_code == -1:
             msg = f"{self._url} : aucune réponse en {STEP_TIMEOUT_S} s"
-            raise StepError(f"{msg} ({cause})" if cause else msg)
+            if cause:
+                msg = f"{msg}, ou lancement impossible ({cause})"
+            raise StepError(msg)
         msg = (
             f"{self._url} : step a échoué (code {result.return_code}) : "
             f"{cause or 'aucun détail'}"
