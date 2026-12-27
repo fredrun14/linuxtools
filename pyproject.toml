@@ -47,6 +47,7 @@ linuxtools-keepassxc = "linuxtools.keepassxc.cli:main"
 linuxtools-keepassxc-askpass = "linuxtools.keepassxc.cli:askpass"
 linuxtools-chain     = "linuxtools.chain.__main__:main"
 linuxtools-gpgkeys  = "linuxtools.gpgkeys.workstation:main"
+linuxtools-pki      = "linuxtools.pki.cli:main"
 
 # =============================================================================
 # DÉPENDANCES OPTIONNELLES
