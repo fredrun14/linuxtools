@@ -903,8 +903,9 @@ def test_replace_en_root_donne_le_fichier_au_compte_demande(
     assert donnes == [(service.pw_uid, service.pw_gid)]
 
 
+@pytest.mark.parametrize("fin", [None, KeyError], ids=["normale", "exception"])
 def test_work_dir_est_retire_sous_le_verrou(
-    dossier: Path, monkeypatch: pytest.MonkeyPatch
+    dossier: Path, monkeypatch: pytest.MonkeyPatch, fin: type[Exception] | None
 ) -> None:
     """Le nettoyage précède la remise du verrou : nul autre n'entre pendant."""
     chemin = dossier / "paire.pem"
@@ -919,9 +920,13 @@ def test_work_dir_est_retire_sous_le_verrou(
             essais.append("occupé")
         reel(cible)
 
-    with Slot.open(chemin, MOI) as slot:
+    attente = pytest.raises(fin) if fin else nullcontext()
+
+    with attente, Slot.open(chemin, MOI) as slot:
         slot.work_dir()
         monkeypatch.setattr(shutil, "rmtree", rmtree_observe)
+        if fin:
+            raise fin
 
     assert essais == ["occupé"]
 
