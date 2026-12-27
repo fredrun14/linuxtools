@@ -798,6 +798,8 @@ _BAD_ROOT = (
         pytest.param("première\n\nseconde\n", "première seconde", id="jointes"),
         pytest.param(f"{_CA_LINE}{_HINT}", "aucun détail", id="rien-d-utile"),
         pytest.param("", "aucun détail", id="vide"),
+        pytest.param("refus\x1b]0;titre\x07\n", "refus?]0;titre?", id="terminal"),
+        pytest.param("x" * 1000, "x" * 200, id="bornee"),
     ],
 )
 def test_message_de_step_garde_la_cause(
