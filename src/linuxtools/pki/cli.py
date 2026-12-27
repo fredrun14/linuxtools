@@ -1,16 +1,25 @@
-"""CLI ``linuxtools-pki`` : contrôler un certificat.
+"""CLI ``linuxtools-pki`` : contrôler, enrôler et renouveler un certificat.
 
-Codes de retour : 0 accepté ; 1 refusé ou contrôle impossible ; 2 mauvais usage.
+``check`` juge un certificat ; ``enroll`` et ``renew`` lisent le TOML d'un composant.
+
+Codes de retour :
+
+- ``check`` : 0 accepté ; 1 refusé ou contrôle impossible ; 2 mauvais usage.
+- ``enroll`` et ``renew`` : 0 déposé, rien à faire ou simulation réussie ; 1 échec,
+  rechargement échoué, configuration ou jeton refusé ; 2 mauvais usage ; 3 paire en
+  place absente ou refusée, réenrôlement nécessaire.
 """
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
+from linuxtools.cli.dry_run import add_dry_run_argument
 from linuxtools.commands.base import CommandExecutor
 from linuxtools.commands.runner import LinuxCommandExecutor
+from linuxtools.logging.base import Logger
 from linuxtools.logging.stderr_logger import StderrLogger
 from linuxtools.pki.certificate import (
     MAX_PEM_BYTES,
@@ -21,7 +30,9 @@ from linuxtools.pki.certificate import (
     check,
     fetch_presented,
 )
-from linuxtools.pki.exceptions import PkiError
+from linuxtools.pki.client import Outcome, Status, enroll, load_config, renew
+from linuxtools.pki.exceptions import PkiError, TokenError
+from linuxtools.pki.step import _MAX_TOKEN_BYTES, Token
 
 
 def _endpoint(value: str) -> tuple[str, int]:
@@ -35,10 +46,104 @@ def _endpoint(value: str) -> tuple[str, int]:
     return host, int(port)
 
 
+def _check(
+    args: argparse.Namespace, executor: CommandExecutor | None, logger: Logger
+) -> int:
+    """Sous-commande ``check``."""
+    # ``check`` reste hors de ces captures : un contenu illisible est un refus, et
+    # aucun message de la bibliothèque ne doit atteindre la sortie.
+    try:
+        expected, pem = _inputs(args, executor)
+    except (PkiError, OSError) as error:
+        logger.log_error(str(error))
+        return 1
+    except ValueError as error:
+        logger.log_error(str(error))
+        return 2
+    verdict = check(pem, expected)
+    _report(expected.name, verdict)
+    return 0 if verdict.accepted else 1
+
+
+def _code(outcome: Outcome) -> int:
+    """Code de retour d'un déroulé ; la ligne du journal est déjà écrite."""
+    if outcome:
+        return 0
+    return 3 if outcome.status is Status.UNUSABLE else 1
+
+
+def _token_source(value: str) -> str:
+    """Refuse un jeton collé à la place du fichier, sans le recopier.
+
+    Lu comme un chemin, il serait cité par l'erreur de lecture.
+    """
+    # « eyJ » : début d'un JWT, soit ``{"`` en base64url.
+    if value.strip().startswith("eyJ"):
+        msg = "fichier ou « - » attendu, pas le jeton lui-même"
+        raise argparse.ArgumentTypeError(msg)
+    return value
+
+
+def _read_token(source: str, name: str) -> Token:
+    """Lit le jeton dans un fichier, ou sur l'entrée standard pour « - ».
+
+    Raises:
+        TokenError: Source illisible ou jeton refusé.
+    """
+    if source != "-":
+        return Token.load(Path(source), name)
+    # ``sys.stdin`` vaut None quand le descripteur est fermé.
+    if sys.stdin is None:
+        msg = "entrée standard illisible : elle est fermée"
+        raise TokenError(msg)
+    try:
+        content = sys.stdin.buffer.read(_MAX_TOKEN_BYTES + 1)
+    except OSError as exc:
+        msg = f"entrée standard illisible ({exc.strerror})"
+        raise TokenError(msg) from exc
+    # « replace » : sans ``UnicodeDecodeError``, qui garderait le contenu lu.
+    return Token.parse(content.decode("ascii", errors="replace"), name)
+
+
+def _enroll(
+    args: argparse.Namespace, executor: CommandExecutor | None, logger: Logger
+) -> int:
+    """Sous-commande ``enroll``."""
+    try:
+        config = load_config(args.config)
+        token = _read_token(args.token_file, config.name)
+    except PkiError as error:
+        logger.log_error(str(error))
+        return 1
+    executor = executor or LinuxCommandExecutor(dry_run=args.dry_run)
+    outcome = enroll(
+        config,
+        token,
+        executor,
+        logger,
+        replace=args.replace,
+        dry_run=args.dry_run,
+    )
+    return _code(outcome)
+
+
+def _renew(
+    args: argparse.Namespace, executor: CommandExecutor | None, logger: Logger
+) -> int:
+    """Sous-commande ``renew``."""
+    try:
+        config = load_config(args.config)
+    except PkiError as error:
+        logger.log_error(str(error))
+        return 1
+    executor = executor or LinuxCommandExecutor(dry_run=args.dry_run)
+    return _code(renew(config, executor, logger, dry_run=args.dry_run))
+
+
 def _parser() -> argparse.ArgumentParser:
     """Construit l'analyseur."""
     parser = argparse.ArgumentParser(
-        prog="linuxtools-pki", description="Contrôle de certificats X.509."
+        prog="linuxtools-pki", description="Contrôle et obtention de certificats X.509."
     )
     verbs = parser.add_subparsers(dest="verb", required=True)
     verb = verbs.add_parser(
@@ -61,6 +166,29 @@ def _parser() -> argparse.ArgumentParser:
         "--public", action="store_true", help="autorités publiques de la machine"
     )
     authority.add_argument("--root", type=Path, help="racine de la CA privée")
+    verb.set_defaults(run=_check)
+    enrolment = verbs.add_parser(
+        "enroll", help="obtenir et déposer le premier certificat d'un composant"
+    )
+    renewal = verbs.add_parser(
+        "renew", help="renouveler le certificat d'un composant entré dans sa marge"
+    )
+    for sub, run in ((enrolment, _enroll), (renewal, _renew)):
+        sub.add_argument(
+            "config", type=Path, metavar="CONFIG", help="TOML du composant"
+        )
+        add_dry_run_argument(sub)
+        sub.set_defaults(run=run)
+    enrolment.add_argument(
+        "--token-file",
+        type=_token_source,
+        required=True,
+        metavar="F|-",
+        help="fichier du jeton, ou « - » pour l'entrée standard",
+    )
+    enrolment.add_argument(
+        "--replace", action="store_true", help="remplacer la paire en place"
+    )
     return parser
 
 
@@ -117,27 +245,16 @@ def main(
 
     Args:
         argv: Arguments ; ``sys.argv[1:]`` par défaut.
-        executor: Lance ``openssl`` pour ``--connect`` ; par défaut sans journal,
-            un service mTLS y écrirait une fausse erreur.
+        executor: Lance ``openssl``, ``step`` et la commande de rechargement ; par
+            défaut sans journal, un service mTLS y écrirait une fausse erreur, et en
+            simulation si ``--dry-run``.
 
     Returns:
-        0 accepté ; 1 refusé ou contrôle impossible ; 2 mauvais usage.
+        Le code de retour de la sous-commande (voir la docstring du module).
     """
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    logger = StderrLogger()
-    # ``check`` reste hors de ces captures : un contenu illisible est un refus, et
-    # aucun message de la bibliothèque ne doit atteindre la sortie.
-    try:
-        expected, pem = _inputs(args, executor)
-    except (PkiError, OSError) as error:
-        logger.log_error(str(error))
-        return 1
-    except ValueError as error:
-        logger.log_error(str(error))
-        return 2
-    verdict = check(pem, expected)
-    _report(expected.name, verdict)
-    return 0 if verdict.accepted else 1
+    command: Callable[..., int] = args.run
+    return command(args, executor, StderrLogger())
