@@ -307,9 +307,7 @@ def composant(tmp_path: Path, root: Issued) -> Composant:
         _folder(site / nom)
     _write(site / "ca" / "root.pem", root.pem)
     toml = _toml(site, _settings(site, owner=f'"{MOI}"', reload='["/bin/true"]'))
-    # En-tête d'un vrai jeton de ``step`` : ``{"alg":"ES256"}``, soit « eyJ… ».
-    _, charge, signature = _token(root).value.split(".")
-    valeur = f"eyJhbGciOiJFUzI1NiJ9.{charge}.{signature}"
+    valeur = _token(root).value
     jeton = _write(site / "conf" / "jeton", f"{valeur}\n".encode(), 0o600)
     return Composant(toml, site / "npm" / "npm.pem", jeton, valeur)
 

@@ -345,7 +345,11 @@ def _token(root: Issued, name: str = "npm") -> Token:
         "sans": [name],
         "sha": root.cert.fingerprint(hashes.SHA256()).hex(),
     }
-    parts = (b"{}", json.dumps(claims).encode(), b"signature-factice")
+    # En-tête d'un vrai jeton de ``step``. Des parties longues : les tests cherchent
+    # chacune dans les sorties, et une courte (« e30 » pour ``{}``) peut figurer par
+    # hasard dans une série de certificat.
+    header = b'{"alg":"ES256","typ":"JWT"}'
+    parts = (header, json.dumps(claims).encode(), b"signature-factice")
     text = ".".join(base64.urlsafe_b64encode(p).rstrip(b"=").decode() for p in parts)
     return Token.parse(text, name)
 
