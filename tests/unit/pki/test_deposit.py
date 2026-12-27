@@ -1035,3 +1035,22 @@ def test_nettoyage_sur_volume_en_panne_dit_que_la_nouvelle_paire_est_en_place(
 
     with pytest.raises(SlotError, match="la nouvelle paire est en place"):
         deposer()
+
+
+def test_nettoyage_en_echec_apres_un_second_depot_rate_ne_dit_pas_nouvelle_paire(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La note suit le dernier dépôt tenté, pas un succès antérieur."""
+
+    def deposer_deux_fois() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.replace(CLE, CHAINE)
+            _panne(monkeypatch, os, "fchown", 1)
+            with pytest.raises(SlotError, match="dépôt impossible"):
+                slot.replace(CLE, CHAINE)
+            monkeypatch.setattr(shutil, "rmtree", _rmtree_refuse)
+
+    with pytest.raises(SlotError, match="à retirer à la main") as info:
+        deposer_deux_fois()
+
+    assert "nouvelle paire" not in str(info.value)

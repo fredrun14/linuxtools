@@ -132,6 +132,8 @@ class Slot:
                 alors quelle paire est en place.
         """
         self._check_open()
+        # L'avertissement de nettoyage parle de ce dépôt, pas d'un précédent.
+        self._replaced = False
         content = _ending_with_newline(key) + _ending_with_newline(chain)
         try:
             # Écrit à l'écart puis déplacé : un ancien fichier trop ouvert ne
