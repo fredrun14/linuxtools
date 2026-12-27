@@ -100,7 +100,8 @@ class Token:
 class Pair:
     """Clé privée et chaîne rendues par la CA, **non jugées**."""
 
-    chain: bytes
+    # Non jugée, la chaîne pourrait contenir la clé : ni l'une ni l'autre affichée.
+    chain: bytes = field(repr=False)
     key: bytes = field(repr=False)
 
 
@@ -116,11 +117,21 @@ class StepCa:
             ValueError: Adresse autre que ``https://hôte[:port]``, ou chemin relatif.
             AuthorityError: Racine illisible ou qui n'est pas une CA.
         """
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            parts = None
+        # Levé hors du ``except`` : l'erreur de ``urlsplit`` peut citer l'adresse.
         # Reconstruite à l'identique : ni chemin, ni requête, ni fragment.
-        bare = url == f"https://{parts.netloc}" and "@" not in parts.netloc
-        if not bare or not parts.hostname:
-            msg = f"adresse de CA invalide, attendu https://hôte[:port] : {url!r}"
+        if (
+            parts is None
+            or url != f"https://{parts.netloc}"
+            or "@" in parts.netloc
+            or not parts.hostname
+        ):
+            # « @ » annonce un compte, donc peut-être un mot de passe.
+            shown = "non recopiée (« @ »)" if "@" in url else repr(url)
+            msg = f"adresse de CA invalide, attendu https://hôte[:port] : {shown}"
             raise ValueError(msg)
         _ = parts.port  # lève ValueError sur un port mal écrit
         if not root.is_absolute() or not step.is_absolute():

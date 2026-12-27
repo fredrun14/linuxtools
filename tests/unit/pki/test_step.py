@@ -739,3 +739,30 @@ def test_enroll_refuse_une_duree_inferieure_a_une_seconde(
     assert executor.calls == []
     assert written == []
     assert list(work.iterdir()) == []
+
+
+def test_repr_de_pair_ne_montre_ni_cle_ni_chaine() -> None:
+    """La chaîne n'est pas jugée : elle pourrait contenir la clé."""
+    pair = Pair(chain=b"chaine-factice", key=b"cle-factice")
+
+    assert repr(pair) == "Pair()"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://moi:secret-factice@ca.lan",
+        "https://moi:secret-factice/x@ca.lan",
+        # « ℀ » : ``urlsplit`` refuse lui-même, avec l'adresse dans son message.
+        "https://moi:secret-factice@ca\u2100.lan",
+    ],
+    ids=["compte", "barre", "refus-d-urlsplit"],
+)
+def test_stepca_ne_recopie_pas_une_adresse_avec_mot_de_passe(
+    root_file: Path, url: str
+) -> None:
+    """Une adresse qui contient « @ » n'est reprise ni dans l'erreur ni sa chaîne."""
+    with pytest.raises(ValueError, match="adresse de CA invalide") as info:
+        StepCa(url, root_file, FakeExecutor(), step=STEP)
+
+    assert "secret-factice" not in _chain_of(info.value)
