@@ -542,3 +542,34 @@ def test_check_applique_les_regles_des_autorites(
 
     # Assert
     assert _causes(verdict) == causes
+
+
+def test_check_accepte_une_ca_a_tout_usage(root: Issued) -> None:
+    # Arrange : intermédiaire ``anyExtendedKeyUsage`` seulement
+    tout = x509.ObjectIdentifier("2.5.29.37.0")
+    inter = make_ca("Intermédiaire", issuer=root, usages=(tout,))
+    feuille = make_leaf(inter)
+
+    # Act
+    verdict = check(feuille.pem + inter.pem, _attendu(root), now=NOW)
+
+    # Assert
+    assert verdict.refusals == ()
+
+
+@pytest.mark.parametrize(
+    ("decalage", "causes"),
+    [(timedelta(0), []), (timedelta(seconds=1), [Cause.EXPIRED])],
+    ids=["à la fin", "une seconde après"],
+)
+def test_check_borne_la_fin_de_validite(
+    root: Issued, decalage: timedelta, causes: list[Cause]
+) -> None:
+    # Arrange
+    feuille = make_leaf(root, not_after=NOW)
+
+    # Act
+    verdict = check(feuille.pem, _attendu(root), now=NOW + decalage)
+
+    # Assert
+    assert _causes(verdict) == causes
