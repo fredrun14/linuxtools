@@ -148,13 +148,19 @@ class StepCa:
 
         Args:
             token: Consommé dès que la CA l'a reçu, même si elle refuse ensuite.
-            duration: Durée demandée ; la CA peut en accorder une autre.
+            duration: Durée demandée, 1 s au moins ; la CA peut en accorder une autre.
             work: Dossier privé (``Slot.work_dir``).
 
         Raises:
+            ValueError: Durée inférieure à 1 s ; rien n'est écrit ni lancé.
             TokenError: Jeton prévu pour une autre CA ; ``step`` n'est pas lancé.
             StepError: Refus, CA injoignable ou muette, réponse incomplète.
         """
+        # « 0s » vaut pour ``step`` la durée par défaut de la CA, et une durée
+        # négative consomme le jeton pour rien.
+        if duration < timedelta(seconds=1):
+            msg = f"durée demandée de {duration.total_seconds()} s : au moins 1 s"
+            raise ValueError(msg)
         self.check_token(token)
         with _scratch(work) as steppath:
             # Le jeton passe par les réglages de ``step``, pas par ses arguments,

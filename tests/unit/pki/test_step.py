@@ -700,3 +700,34 @@ def test_health_en_echec_leve_step_error(
         ca.health()
 
     assert "jeton" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "duration",
+    [timedelta(0), timedelta(seconds=0.5), timedelta(hours=-1)],
+    ids=["nulle", "sous-la-seconde", "negative"],
+)
+def test_enroll_refuse_une_duree_inferieure_a_une_seconde(
+    root_file: Path,
+    work: Path,
+    token: Token,
+    monkeypatch: pytest.MonkeyPatch,
+    duration: timedelta,
+) -> None:
+    """Refus avant tout : rien n'est écrit, ``step`` n'est pas lancé."""
+    # Arrange : toute écriture, même effacée ensuite, serait vue
+    executor = FakeExecutor()
+    written: list[Path] = []
+    monkeypatch.setattr(
+        "linuxtools.pki.step.write_bytes_atomic",
+        lambda path, _data: written.append(path),
+    )
+
+    # Act
+    with pytest.raises(ValueError, match="au moins 1 s"):
+        _ca(root_file, executor).enroll(token, duration, work)
+
+    # Assert
+    assert executor.calls == []
+    assert written == []
+    assert list(work.iterdir()) == []
