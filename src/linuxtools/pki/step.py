@@ -114,7 +114,8 @@ class StepCa:
         """Vérifie les réglages ; ne contacte pas la CA.
 
         Raises:
-            ValueError: Adresse autre que ``https://hôte[:port]``, ou chemin relatif.
+            ValueError: Adresse autre que ``https://hôte[:port]``, chemin relatif, ou
+                « = » dans le chemin de ``step``.
             AuthorityError: Racine illisible ou qui n'est pas une CA.
         """
         try:
@@ -136,6 +137,10 @@ class StepCa:
         _ = parts.port  # lève ValueError sur un port mal écrit
         if not root.is_absolute() or not step.is_absolute():
             msg = f"il faut un chemin absolu pour la racine et step : {root}, {step}"
+            raise ValueError(msg)
+        # Lancé par ``env``, qui prendrait ce chemin pour une variable.
+        if "=" in str(step):
+            msg = f"« = » interdit dans le chemin de step : {step}"
             raise ValueError(msg)
         self._url, self._root, self._executor, self._step = url, root, executor, step
         certificate = Authority.private(root).roots[0]

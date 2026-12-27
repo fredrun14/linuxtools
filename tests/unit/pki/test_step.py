@@ -534,6 +534,7 @@ def test_enroll_sans_dossier_de_travail_est_signale(
         pytest.param("https://ca.lan:x", None, STEP, "[Pp]ort", id="port"),
         pytest.param(URL, Path("root.pem"), STEP, "chemin absolu", id="racine"),
         pytest.param(URL, None, Path("step"), "chemin absolu", id="step"),
+        pytest.param(URL, None, Path("/opt/a=b/step"), "« = »", id="step-egal"),
     ],
 )
 def test_stepca_refuse_un_reglage_invalide(
