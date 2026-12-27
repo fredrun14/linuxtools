@@ -132,11 +132,12 @@ def _fstat_simule(
 ) -> Callable[[int], os.stat_result]:
     """`os.fstat` qui prête au dossier `cible` le compte `uid` et le `mode`."""
     reel = os.fstat
-    inode = cible.stat().st_ino
+    vise = cible.stat()
 
     def fstat(fd: int) -> os.stat_result:
         info = reel(fd)
-        if info.st_ino != inode:
+        # Périphérique compris : `/` et le dossier temporaire sont deux volumes.
+        if (info.st_dev, info.st_ino) != (vise.st_dev, vise.st_ino):
             return info
         champs = list(info)
         champs[stat.ST_UID] = uid
@@ -829,3 +830,94 @@ def test_open_verrou_impossible(dossier: Path, monkeypatch: pytest.MonkeyPatch) 
 
     assert not isinstance(info.value, SlotBusyError)
     assert _descripteurs() == avant
+
+
+def test_open_refuse_un_dossier_final_sticky_de_root(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L'exception `1777` de root ne vaut que pour un parent, jamais au bout."""
+    monkeypatch.setattr(os, "fstat", _fstat_simule(dossier, 0, 0o1777))
+
+    with (
+        pytest.raises(SlotError, match="composant : ouvert en écriture"),
+        Slot.open(dossier / "paire.pem", MOI),
+    ):
+        pass
+
+
+def test_open_refuse_un_parent_sticky_d_un_autre_que_root(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Le propriétaire d'un dossier sticky peut y renommer les entrées d'autrui."""
+    # Joué comme un compte ordinaire, y compris quand la suite tourne en root.
+    euid = os.geteuid() or 1000
+    monkeypatch.setattr(os, "geteuid", lambda: euid)
+    monkeypatch.setattr(os, "fstat", _fstat_simule(dossier.parent, euid, 0o1777))
+
+    with (
+        pytest.raises(SlotError, match=f"{dossier.parent.name} : ouvert en écriture"),
+        Slot.open(dossier / "paire.pem", MOI),
+    ):
+        pass
+
+
+def test_open_controle_aussi_la_racine(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/` est un niveau comme les autres."""
+    monkeypatch.setattr(os, "fstat", _fstat_simule(Path("/"), os.geteuid() + 1))
+
+    with (
+        pytest.raises(SlotError, match=r"^/ : appartient à un autre compte"),
+        Slot.open(dossier / "paire.pem", MOI),
+    ):
+        pass
+
+
+def test_replace_en_root_donne_le_fichier_au_compte_demande(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root dépose pour un autre compte : c'est à lui qu'ira le fichier."""
+    service = pwd.getpwnam("nobody")
+    moi = os.geteuid()
+    reel = os.fstat
+    donnes: list[tuple[int, int]] = []
+
+    def fstat(fd: int) -> os.stat_result:
+        """Présente comme appartenant à root ce que possède le compte courant."""
+        champs = list(reel(fd))
+        if champs[stat.ST_UID] == moi:
+            champs[stat.ST_UID] = 0
+        return os.stat_result(champs)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", lambda _fd, uid, gid: donnes.append((uid, gid)))
+
+    with Slot.open(dossier / "paire.pem", "nobody") as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert donnes == [(service.pw_uid, service.pw_gid)]
+
+
+def test_work_dir_est_retire_sous_le_verrou(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Le nettoyage précède la remise du verrou : nul autre n'entre pendant."""
+    chemin = dossier / "paire.pem"
+    reel = shutil.rmtree
+    essais: list[str] = []
+
+    def rmtree_observe(cible: Path) -> None:
+        try:
+            with Slot.open(chemin, MOI):
+                essais.append("ouvert")
+        except SlotBusyError:
+            essais.append("occupé")
+        reel(cible)
+
+    with Slot.open(chemin, MOI) as slot:
+        slot.work_dir()
+        monkeypatch.setattr(shutil, "rmtree", rmtree_observe)
+
+    assert essais == ["occupé"]
