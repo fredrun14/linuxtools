@@ -33,6 +33,7 @@ from linuxtools.pki import (
     enroll,
     renew,
 )
+from linuxtools.pki.cli import main
 
 _DIR = Path(os.environ.get("LINUXTOOLS_STEP_DIR", "/nonexistent"))
 STEP, STEP_CA = _DIR / "step", _DIR / "step-ca"
@@ -298,3 +299,135 @@ def test_renew_ne_change_la_paire_que_dans_la_marge(
     (new_key, new_chain) = _split(site.pem.read_bytes())
     assert new_key != old_key
     assert new_chain != old_chain
+
+
+@pytest.fixture
+def fake_ca(tmp_path: Path) -> Iterator[StepServer]:
+    """Seconde CA, étrangère au poste."""
+    with _running_ca(tmp_path / "fausse") as server:
+        yield server
+
+
+# La cause se lit au journal de la CA : ``step`` rend le même message à tout refus.
+@pytest.mark.parametrize(
+    ("options", "used", "cause"),
+    [
+        # Expiré depuis 5 minutes : même refus qu'après attente.
+        pytest.param(
+            ("--not-before=-10m", "--not-after=-5m"),
+            False,
+            "token is expired",
+            id="expire",
+        ),
+        pytest.param((), True, "token already used", id="rejoue"),
+    ],
+)
+def test_enroll_refuse_un_jeton_inutilisable(
+    tmp_path: Path,
+    ca: StepServer,
+    site: PkiConfig,
+    options: tuple[str, ...],
+    used: bool,
+    cause: str,
+) -> None:
+    # Arrange
+    token = ca.token("npm", *options)
+    if used:
+        first = _config(tmp_path / "premier", ca)
+        assert _enroll(first, token).status is Status.DEPOSITED
+    assert cause not in ca.requests()
+
+    # Act
+    outcome = _enroll(site, token)
+
+    # Assert
+    assert outcome.status is Status.FAILED, outcome.message
+    assert not site.pem.exists()
+    assert cause in ca.requests()
+
+
+def _cli_files(config: PkiConfig, token: str) -> tuple[str, str]:
+    """TOML du composant et fichier du jeton, pour la commande."""
+    folder = config.pem.parent
+    toml, secret = folder / "npm.toml", folder / "jeton"
+    values = {
+        "name": config.name,
+        "pem": str(config.pem),
+        "owner": config.owner,
+        "ca_url": config.ca_url,
+        "root": str(config.root),
+        "step": str(config.step),
+    }
+    toml.write_text(
+        "".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items()),
+        encoding="utf-8",
+    )
+    toml.chmod(0o600)
+    secret.write_text(token, encoding="utf-8")
+    secret.chmod(0o600)
+    return str(toml), str(secret)
+
+
+def test_enroll_refuse_un_jeton_pour_un_autre_nom(
+    ca: StepServer, site: PkiConfig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    toml, secret = _cli_files(site, ca.token("autre"))
+
+    # Act
+    code = main(["enroll", toml, "--token-file", secret])
+
+    # Assert
+    assert code == 1
+    assert "jeton prévu pour un autre usage" in capfd.readouterr().err
+    assert not site.pem.exists()
+    assert "path=/sign" not in ca.requests()
+
+
+@pytest.mark.parametrize(
+    "foreign_token",
+    [
+        pytest.param(False, id="adresse-d-une-fausse-ca"),
+        pytest.param(True, id="jeton-d-une-autre-ca"),
+    ],
+)
+def test_enroll_n_envoie_pas_le_jeton_a_une_fausse_ca(
+    tmp_path: Path, ca: StepServer, fake_ca: StepServer, foreign_token: bool
+) -> None:
+    # Arrange : la racine du poste reste celle de la vraie CA. Le jeton de la
+    # seconde CA est présenté à la vraie adresse, seule à pouvoir le recevoir.
+    url = ca.url if foreign_token else fake_ca.url
+    config = _config(tmp_path / "site", ca, url=url)
+    token = (fake_ca if foreign_token else ca).token()
+
+    # Act
+    outcome = _enroll(config, token)
+
+    # Assert
+    assert outcome.status is Status.FAILED, outcome.message
+    assert not config.pem.exists()
+    assert ("autre CA" in outcome.message) is foreign_token
+    for server in (ca, fake_ca):
+        journal = server.requests()
+        assert "path=/health" in journal, "journal sans requête : contrôle vide"
+        assert "path=/sign" not in journal
+    for part in token.split("."):
+        assert part not in fake_ca.requests()
+
+
+def test_enroll_refuse_une_ca_sans_modele_client(
+    ca: StepServer, site: PkiConfig
+) -> None:
+    # Arrange : le provisionneur perd son modèle
+    ca.stop()
+    ca.set_provisioner(options={})
+    ca.start()
+
+    # Act
+    outcome = _enroll(site, ca.token())
+
+    # Assert
+    assert outcome.status is Status.FAILED, outcome.message
+    assert "serveur, client" in outcome.message
+    assert not site.pem.exists()
+    assert "path=/sign" in ca.requests()
