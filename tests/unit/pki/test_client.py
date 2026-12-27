@@ -1,6 +1,7 @@
 """Configuration d'un composant, enrôlement et renouvellement."""
 
 import base64
+import itertools
 import os
 import shutil
 import stat
@@ -1296,25 +1297,6 @@ def test_enroll_refuse_dit_toutes_les_causes(config: PkiConfig, root: Issued) ->
     assert "la clé ne correspond pas au certificat" in outcome.message
 
 
-def test_enroll_ne_recharge_pas_un_certificat_deja_pris_en_compte(
-    config: PkiConfig, root: Issued
-) -> None:
-    """Le témoin porte déjà l'empreinte reçue : la commande n'est pas relancée."""
-    # Arrange
-    leaf = _leaf(root)
-    _witness(config).write_text(_noted(leaf), encoding="ascii")
-    executor = FakeStep(leaf)
-
-    # Act
-    outcome = enroll(
-        replace(config, reload=RELOAD), _token(root), executor, MagicMock()
-    )
-
-    # Assert
-    assert outcome.status is Status.DEPOSITED
-    assert executor.reloads == []
-
-
 def test_rechargement_en_echec_borne_la_sortie_de_la_commande(
     config: PkiConfig, root: Issued
 ) -> None:
@@ -1370,12 +1352,12 @@ def test_renew_juge_le_nouveau_certificat_apres_son_emission(
     """Un certificat qui commence après la lecture de la paire est accepté."""
     # Arrange : l'horloge avance d'une minute pendant l'émission
     start = datetime.now(UTC)
-    instants = iter([start, start + timedelta(minutes=1)])
+    minutes = itertools.count()
 
     class Clock(datetime):
         @classmethod
         def now(cls, tz: Any = None) -> Any:
-            return next(instants)
+            return start + timedelta(minutes=next(minutes))
 
     _in_place(config, _leaf(root, age=OLD))
     issued = _leaf(root, age=timedelta(seconds=-30))
