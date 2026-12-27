@@ -53,6 +53,7 @@ PUBLIC_BUNDLES = (
 # de ``ValueError``.
 _PARSE_ERRORS = (
     ValueError,
+    TypeError,  # ``CN`` typé BIT STRING
     UnsupportedAlgorithm,
     x509.DuplicateExtension,
     x509.InvalidVersion,

@@ -466,3 +466,22 @@ def test_check_refuse_un_joker_sans_suffixe(root: Issued) -> None:
 
     # Assert
     assert _causes(verdict) == [Cause.NAME]
+
+
+def _cn_en_bit_string(issued: Issued) -> bytes:
+    """Premier ``CN`` du DER (l'émetteur) typé BIT STRING au lieu d'UTF8String."""
+    der = issued.cert.public_bytes(serialization.Encoding.DER)
+    cn = b"\x06\x03\x55\x04\x03"
+    assert cn + b"\x0c" in der
+    return _pem(der.replace(cn + b"\x0c", cn + b"\x03", 1))
+
+
+def test_check_cn_d_emetteur_en_bit_string_est_illisible(root: Issued) -> None:
+    # Arrange
+    hostile = _cn_en_bit_string(make_leaf(root))
+
+    # Act
+    verdict = check(hostile, _attendu(root), now=NOW)
+
+    # Assert
+    assert _causes(verdict) == [Cause.UNREADABLE]
