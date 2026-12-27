@@ -3,12 +3,26 @@
 import base64
 import json
 import os
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
-from linuxtools.pki.exceptions import TokenError
-from linuxtools.pki.step import Token
+from linuxtools.commands.base import CommandExecutor, CommandResult
+from linuxtools.commands.runner import LinuxCommandExecutor
+from linuxtools.logging.base import Logger
+from linuxtools.pki.exceptions import AuthorityError, StepError, TokenError
+from linuxtools.pki.step import StepCa, Token
+from tests.unit.pki.conftest import Issued
+
+URL = "https://ca.lan:9000"
+STEP = Path("/usr/bin/step")
+CHAIN = b"-----BEGIN CERTIFICATE-----\nfactice\n-----END CERTIFICATE-----\n"
+# Marqueur factice : la paire n'est pas jugée par StepCa.
+KEY = b"cle-factice\n"
 
 SHA = "ab" * 32
 
@@ -212,3 +226,344 @@ def test_jeton_et_cle_n_apparaissent_nulle_part(tmp_path: Path) -> None:
         _assert_absent(valid, _chain_of(error))
         _assert_absent(broken, _chain_of(error))
         assert "secret-factice" not in _chain_of(error)
+
+
+class FakeExecutor(CommandExecutor):
+    """Écrit les fichiers comme ``step`` et retient ce qu'il a vu au lancement."""
+
+    def __init__(
+        self,
+        *,
+        code: int = 0,
+        stderr: str = "",
+        chain: bytes | None = CHAIN,
+        key: bytes | None = KEY,
+        during: Callable[[], None] | None = None,
+    ) -> None:
+        self.code, self.stderr, self.chain, self.key = code, stderr, chain, key
+        self.during = during
+        self.calls: list[dict[str, object]] = []
+        self.files: dict[str, tuple[bytes, int]] = {}
+        self.steppath_mode = 0
+
+    def run(
+        self,
+        command: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: int | None = None,
+        *,
+        probe: bool = False,
+        stdin: str | None = None,
+    ) -> CommandResult:
+        self.calls.append(
+            {"command": command, "timeout": timeout, "probe": probe, "stdin": stdin}
+        )
+        steppath = Path(command[2].removeprefix("STEPPATH="))
+        if steppath.is_dir():
+            self.steppath_mode = steppath.stat().st_mode & 0o777
+            self.files = {
+                str(path.relative_to(steppath)): (
+                    path.read_bytes(),
+                    path.stat().st_mode & 0o777,
+                )
+                for path in steppath.rglob("*")
+                if path.is_file()
+            }
+        if self.during:
+            self.during()
+        self._write(command)
+        return CommandResult(
+            tuple(command), self.code, "", self.stderr, self.code == 0, 0.0
+        )
+
+    def _write(self, command: list[str]) -> None:
+        if command[5] == "certificate":
+            outputs = command[7], command[8]
+        elif command[5] == "rekey":
+            outputs = (
+                command[command.index("--out-cert") + 1],
+                command[command.index("--out-key") + 1],
+            )
+        else:
+            return
+        for path, content in zip(outputs, (self.chain, self.key), strict=True):
+            if content is not None:
+                Path(path).write_bytes(content)
+
+    def run_streaming(
+        self,
+        command: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: int | None = None,
+        *,
+        merge_stderr: bool = False,
+    ) -> CommandResult:
+        raise NotImplementedError
+
+
+@pytest.fixture
+def root_file(tmp_path: Path, root: Issued) -> Path:
+    """Racine privée écrite sur disque."""
+    path = tmp_path / "root.pem"
+    path.write_bytes(root.pem)
+    return path
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    """Dossier de travail privé, comme ``Slot.work_dir``."""
+    path = tmp_path / "work"
+    path.mkdir(mode=0o700)
+    return path
+
+
+@pytest.fixture
+def token(root: Issued) -> Token:
+    """Jeton factice désignant la racine de test."""
+    return Token.parse(_token(sha=root.cert.fingerprint(hashes.SHA256()).hex()), "npm")
+
+
+def _ca(root_file: Path, executor: CommandExecutor, step: Path = STEP) -> StepCa:
+    return StepCa(URL, root_file, executor, step=step)
+
+
+def test_enroll_autre_racine_ne_lance_pas_step(root_file: Path, work: Path) -> None:
+    """Un jeton d'une autre CA n'est envoyé nulle part."""
+    # Arrange : l'empreinte du jeton n'est pas celle de la racine configurée
+    executor = FakeExecutor()
+    foreign = Token.parse(_token(), "npm")
+
+    # Act
+    with pytest.raises(TokenError, match="autre CA"):
+        _ca(root_file, executor).enroll(foreign, timedelta(hours=168), work)
+
+    # Assert
+    assert executor.calls == []
+    assert list(work.iterdir()) == []
+
+
+def test_enroll_rend_la_paire_creee_par_step(
+    root_file: Path, work: Path, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Commande exacte, environnement vidé, ``stdin`` vide et délai borné."""
+    # Arrange
+    executor = FakeExecutor()
+    monkeypatch.setenv("STEP_TOKEN", "herite")
+
+    # Act
+    pair = _ca(root_file, executor).enroll(token, timedelta(hours=168), work)
+
+    # Assert
+    assert (pair.chain, pair.key) == (CHAIN, KEY)
+    (call,) = executor.calls
+    command = call["command"]
+    assert isinstance(command, list)
+    steppath = Path(command[2].removeprefix("STEPPATH="))
+    assert steppath.parent == work
+    assert command == [
+        "/usr/bin/env",
+        "-i",
+        f"STEPPATH={steppath}",
+        "/usr/bin/step",
+        "ca",
+        "certificate",
+        "npm",
+        f"{steppath}/new.crt",
+        f"{steppath}/new.key",
+        "--not-after",
+        "604800s",
+        "--ca-url",
+        URL,
+        "--root",
+        str(root_file),
+    ]
+    assert (call["stdin"], call["timeout"], call["probe"]) == ("", 30, False)
+
+
+def test_enroll_passe_le_jeton_par_un_fichier_prive(
+    root_file: Path, work: Path, token: Token
+) -> None:
+    """Jeton dans ``defaults.json`` en 0600, dossier en 0700, même sous umask 0."""
+    # Arrange
+    executor = FakeExecutor()
+    previous = os.umask(0)
+
+    # Act
+    try:
+        _ca(root_file, executor).enroll(token, timedelta(hours=1), work)
+    finally:
+        os.umask(previous)
+
+    # Assert : relevé au moment du lancement
+    assert executor.steppath_mode == 0o700
+    content, mode = executor.files["config/defaults.json"]
+    assert json.loads(content) == {"token": token.value}
+    assert mode == 0o600
+
+
+def test_enroll_efface_la_copie_du_jeton(
+    root_file: Path, work: Path, token: Token
+) -> None:
+    """Rien ne reste après un succès, un échec ou une interruption."""
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    # Succès
+    _ca(root_file, FakeExecutor()).enroll(token, timedelta(hours=1), work)
+    assert list(work.iterdir()) == []
+    # Échec
+    failing = _ca(root_file, FakeExecutor(code=1))
+    with pytest.raises(StepError):
+        failing.enroll(token, timedelta(hours=1), work)
+    assert list(work.iterdir()) == []
+    # Interruption
+    interrupted = _ca(root_file, FakeExecutor(during=interrupt))
+    with pytest.raises(KeyboardInterrupt):
+        interrupted.enroll(token, timedelta(hours=1), work)
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param({"code": 1}, "code 1", id="code-1"),
+        pytest.param({"chain": None}, "new.crt", id="certificat-absent"),
+        pytest.param({"key": None}, "new.key", id="cle-absente"),
+        pytest.param({"chain": b""}, "new.crt", id="certificat-vide"),
+        pytest.param({"key": b""}, "new.key", id="cle-vide"),
+        pytest.param({"chain": b"x" * (256 * 1024 + 1)}, "new.crt", id="trop-gros"),
+    ],
+)
+def test_enroll_en_echec_ne_rend_rien(
+    root_file: Path,
+    work: Path,
+    token: Token,
+    changes: dict[str, object],
+    reason: str,
+) -> None:
+    """Refus ou réponse incomplète : ``StepError``, jeton dit peut-être consommé."""
+    # Arrange
+    ca = _ca(root_file, FakeExecutor(**changes))  # type: ignore[arg-type]
+
+    # Act
+    with pytest.raises(StepError, match=reason) as info:
+        ca.enroll(token, timedelta(hours=1), work)
+
+    # Assert
+    assert "peut-être consommé : en créer un autre" in str(info.value)
+    assert list(work.iterdir()) == []
+
+
+def test_step_muet_est_signale(root_file: Path, work: Path, token: Token) -> None:
+    """Le code -1 de l'exécuteur (délai dépassé) devient « aucune réponse »."""
+    ca = _ca(root_file, FakeExecutor(code=-1))
+
+    with pytest.raises(StepError, match="aucune réponse en 30 s"):
+        ca.enroll(token, timedelta(hours=1), work)
+
+
+def test_step_sortie_illisible_est_signalee(
+    root_file: Path, work: Path, token: Token
+) -> None:
+    """Une sortie non UTF-8 donne un texte fixe ; son contenu ne suit pas."""
+
+    def undecodable() -> None:
+        raise UnicodeDecodeError("utf-8", token.value.encode() + b"\xff", 0, 1, "x")
+
+    ca = _ca(root_file, FakeExecutor(during=undecodable))
+
+    with pytest.raises(StepError, match="réponse illisible de step") as info:
+        ca.enroll(token, timedelta(hours=1), work)
+
+    _assert_absent(token.value, _chain_of(info.value))
+
+
+def test_enroll_en_simulation_ne_rend_pas_de_paire(
+    root_file: Path, work: Path, token: Token
+) -> None:
+    """Un exécuteur réel qui simule n'écrit rien : aucune paire n'est inventée."""
+    ca = _ca(root_file, LinuxCommandExecutor(dry_run=True))
+
+    with pytest.raises(StepError, match=r"new\.crt"):
+        ca.enroll(token, timedelta(hours=1), work)
+
+
+def test_enroll_sans_dossier_de_travail_est_signale(
+    root_file: Path, tmp_path: Path, token: Token
+) -> None:
+    """Un dossier de travail inutilisable donne ``StepError``, sans lancer ``step``."""
+    executor = FakeExecutor()
+
+    with pytest.raises(StepError, match="dossier de travail inutilisable"):
+        _ca(root_file, executor).enroll(token, timedelta(hours=1), tmp_path / "nul")
+
+    assert executor.calls == []
+
+
+@pytest.mark.parametrize(
+    ("url", "root_path", "step", "reason"),
+    [
+        pytest.param("http://ca.lan:9000", None, STEP, "adresse", id="http"),
+        pytest.param("https://moi:x@ca.lan", None, STEP, "adresse", id="compte"),
+        pytest.param("https://ca.lan/1.0", None, STEP, "adresse", id="chemin"),
+        pytest.param("https://ca.lan/", None, STEP, "adresse", id="barre-finale"),
+        pytest.param("https://ca.lan?a=1", None, STEP, "adresse", id="requete"),
+        pytest.param("https://ca.lan#a", None, STEP, "adresse", id="fragment"),
+        pytest.param("https://:9000", None, STEP, "adresse", id="sans-hote"),
+        pytest.param("https://ca.lan:x", None, STEP, "[Pp]ort", id="port"),
+        pytest.param(URL, Path("root.pem"), STEP, "chemin absolu", id="racine"),
+        pytest.param(URL, None, Path("step"), "chemin absolu", id="step"),
+    ],
+)
+def test_stepca_refuse_un_reglage_invalide(
+    root_file: Path, url: str, root_path: Path | None, step: Path, reason: str
+) -> None:
+    """``https`` seul, sans rien d'autre qu'un hôte et un port ; chemins absolus."""
+    with pytest.raises(ValueError, match=reason):
+        StepCa(url, root_path or root_file, FakeExecutor(), step=step)
+
+
+def test_stepca_refuse_une_racine_illisible(tmp_path: Path) -> None:
+    """Sans racine lisible, aucun échange n'est possible."""
+    with pytest.raises(AuthorityError, match="racine illisible"):
+        StepCa(URL, tmp_path / "absente.pem", FakeExecutor(), step=STEP)
+
+
+def _script(path: Path, body: str) -> Path:
+    """Faux ``step`` : un script shell lancé par l'exécuteur réel."""
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+def test_jeton_et_cle_n_apparaissent_nulle_part_a_l_enrolement(
+    tmp_path: Path, root_file: Path, work: Path, token: Token
+) -> None:
+    """Ni les arguments, ni le journal, ni une erreur ne montrent jeton ou clé."""
+    # Arrange : ``step`` répète le jeton, en couleur, entier puis par parties
+    signature = token.value.split(".")[2]
+    echo = _script(
+        tmp_path / "step",
+        f"printf '\\033[31mrefus\\033[0m {token.value}\\n{signature}\\n' >&2\nexit 1",
+    )
+    logger = MagicMock(spec=Logger)
+    recorder = FakeExecutor()
+
+    # Act
+    with pytest.raises(StepError) as info:
+        _ca(root_file, LinuxCommandExecutor(logger=logger), echo).enroll(
+            token, timedelta(hours=1), work
+        )
+    pair = _ca(root_file, recorder).enroll(token, timedelta(hours=1), work)
+
+    # Assert
+    assert "refus ***.***.***?***" in str(info.value)
+    assert "[31m" not in str(info.value)
+    journal = str(logger.method_calls)
+    assert "certificate" in journal
+    arguments = str(recorder.calls)
+    _assert_absent(token.value, _chain_of(info.value), journal, arguments)
+    assert "cle-factice" not in repr(pair) + journal + arguments

@@ -5,17 +5,34 @@ import json
 import os
 import re
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Self
+from urllib.parse import urlsplit
 
-from linuxtools.pki.certificate import _dns_name, _printable
-from linuxtools.pki.exceptions import TokenError
+from cryptography.hazmat.primitives import hashes
 
+from linuxtools.commands.base import CommandExecutor
+from linuxtools.filesystem.atomic import write_bytes_atomic
+from linuxtools.pki.certificate import (
+    MAX_PEM_BYTES,
+    Authority,
+    _dns_name,
+    _printable,
+)
+from linuxtools.pki.exceptions import StepError, TokenError
+
+STEP_TIMEOUT_S = 30
 _MAX_TOKEN_BYTES = 8 * 1024
 # Trois parties en base64url : en-tête, charge, signature.
 _JWT = re.compile(r"[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+# Séquences de couleur que ``step`` écrit même hors d'un terminal.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _UNREADABLE = "jeton illisible : ce n'est pas un jeton d'enrôlement de step"
 
 
@@ -77,6 +94,169 @@ class Token:
             msg = "jeton sans empreinte de racine : identité de la CA invérifiable"
             raise TokenError(msg)
         return cls(name, root_sha256.lower(), value)
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Clé privée et chaîne rendues par la CA, **non jugées**."""
+
+    chain: bytes
+    key: bytes = field(repr=False)
+
+
+class StepCa:
+    """Seul point de contact avec ``step`` et la CA privée."""
+
+    def __init__(
+        self, url: str, root: Path, executor: CommandExecutor, *, step: Path
+    ) -> None:
+        """Vérifie les réglages ; ne contacte pas la CA.
+
+        Raises:
+            ValueError: Adresse autre que ``https://hôte[:port]``, ou chemin relatif.
+            AuthorityError: Racine illisible ou qui n'est pas une CA.
+        """
+        parts = urlsplit(url)
+        # Reconstruite à l'identique : ni chemin, ni requête, ni fragment.
+        bare = url == f"https://{parts.netloc}" and "@" not in parts.netloc
+        if not bare or not parts.hostname:
+            msg = f"adresse de CA invalide, attendu https://hôte[:port] : {url!r}"
+            raise ValueError(msg)
+        _ = parts.port  # lève ValueError sur un port mal écrit
+        if not root.is_absolute() or not step.is_absolute():
+            msg = f"il faut un chemin absolu pour la racine et step : {root}, {step}"
+            raise ValueError(msg)
+        self._url, self._root, self._executor, self._step = url, root, executor, step
+        certificate = Authority.private(root).roots[0]
+        self._fingerprint = certificate.fingerprint(hashes.SHA256()).hex()
+
+    def check_token(self, token: Token) -> None:
+        """Refuse un jeton qui désigne une autre CA que la racine configurée.
+
+        Raises:
+            TokenError: Empreinte de racine différente.
+        """
+        if token.root_sha256 != self._fingerprint:
+            msg = (
+                f"jeton pour une autre CA que {self._root} : empreinte de racine "
+                "différente"
+            )
+            raise TokenError(msg)
+
+    def enroll(self, token: Token, duration: timedelta, work: Path) -> Pair:
+        """Crée une clé et obtient un certificat pour le nom du jeton.
+
+        Args:
+            token: Consommé dès que la CA l'a reçu, même si elle refuse ensuite.
+            duration: Durée demandée ; la CA peut en accorder une autre.
+            work: Dossier privé (``Slot.work_dir``).
+
+        Raises:
+            TokenError: Jeton prévu pour une autre CA ; ``step`` n'est pas lancé.
+            StepError: Refus, CA injoignable ou muette, réponse incomplète.
+        """
+        self.check_token(token)
+        with _scratch(work) as steppath:
+            # Le jeton passe par les réglages de ``step``, pas par ses arguments,
+            # que tout compte du poste peut lire.
+            config = steppath / "config"
+            config.mkdir(mode=0o700)
+            settings = json.dumps({"token": token.value}).encode()
+            write_bytes_atomic(config / "defaults.json", settings)
+            crt, key = steppath / "new.crt", steppath / "new.key"
+            seconds = f"{int(duration.total_seconds())}s"
+            arguments = ["certificate", token.name, str(crt), str(key)]
+            try:
+                self._run(
+                    steppath, [*arguments, "--not-after", seconds], token=token.value
+                )
+                return _read_pair(crt, key)
+            except StepError as exc:
+                msg = f"{exc} ; le jeton est peut-être consommé : en créer un autre"
+                raise StepError(msg) from exc
+
+    def _run(self, steppath: Path, arguments: list[str], *, token: str = "") -> None:
+        """Lance ``step ca`` sans aucune variable héritée.
+
+        Args:
+            steppath: Dossier de réglages de ``step``.
+            arguments: Sous-commande de ``step ca`` et ses arguments.
+            token: Jeton à masquer dans la sortie d'erreur.
+
+        Raises:
+            StepError: Code retour non nul, délai dépassé ou sortie illisible.
+        """
+        command = [
+            "/usr/bin/env",
+            "-i",
+            f"STEPPATH={steppath}",
+            str(self._step),
+            "ca",
+            *arguments,
+            "--ca-url",
+            self._url,
+            "--root",
+            str(self._root),
+        ]
+        try:
+            result = self._executor.run(command, stdin="", timeout=STEP_TIMEOUT_S)
+        except UnicodeDecodeError:
+            result = None
+        # Levé hors du ``except`` : l'erreur de décodage garde la sortie de ``step``.
+        if result is None:
+            msg = f"{self._url} : réponse illisible de step"
+            raise StepError(msg)
+        if result.return_code == -1:
+            msg = f"{self._url} : aucune réponse en {STEP_TIMEOUT_S} s"
+            raise StepError(msg)
+        if result.return_code:
+            msg = (
+                f"{self._url} : step a échoué (code {result.return_code}) : "
+                f"{_clean(result.stderr, token)}"
+            )
+            raise StepError(msg)
+
+
+@contextmanager
+def _scratch(work: Path) -> Iterator[Path]:
+    """Dossier ``0700`` jetable dans ``work``.
+
+    Un reste impossible à retirer est laissé à ``Slot``, qui le signale.
+    """
+    try:
+        with TemporaryDirectory(dir=work, ignore_cleanup_errors=True) as directory:
+            yield Path(directory)
+    except OSError as exc:
+        msg = f"{work} : dossier de travail inutilisable ({exc.strerror})"
+        raise StepError(msg) from exc
+
+
+def _clean(output: str, token: str) -> str:
+    """Sortie de ``step``, non fiable : sans couleur ni jeton, affichable et bornée."""
+    text = _ANSI.sub("", output)
+    # Partie par partie : la CA ou ``step`` peut n'en répéter qu'une.
+    for part in filter(None, token.split(".")):
+        text = text.replace(part, "***")
+    return _printable(text.strip())
+
+
+def _read_pair(crt: Path, key: Path) -> Pair:
+    """Relit la chaîne et la clé écrites par ``step``."""
+    return Pair(chain=_read_pem(crt), key=_read_pem(key))
+
+
+def _read_pem(path: Path) -> bytes:
+    """Contenu d'un fichier rendu par ``step`` : ni vide, ni trop gros."""
+    try:
+        with path.open("rb") as file:
+            content = file.read(MAX_PEM_BYTES + 1)
+    except OSError as exc:
+        msg = f"step n'a pas rendu {path.name} ({exc.strerror})"
+        raise StepError(msg) from exc
+    if not 0 < len(content) <= MAX_PEM_BYTES:
+        msg = f"step a rendu un fichier {path.name} vide ou trop gros"
+        raise StepError(msg)
+    return content
 
 
 def _read_private(path: Path) -> bytes:

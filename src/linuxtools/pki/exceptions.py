@@ -25,3 +25,7 @@ class SlotBusyError(SlotError):
 
 class TokenError(PkiError):
     """Jeton d'enrôlement absent, mal protégé, mal formé ou pour un autre usage."""
+
+
+class StepError(PkiError):
+    """``step`` a échoué, n'a pas répondu, ou n'a rien rendu d'exploitable."""
