@@ -168,7 +168,10 @@ def test_main_connect_transmet_le_nom_au_service(
 ) -> None:
     # Arrange
     executor = ScriptedExecutor().on(
-        "/usr/bin/openssl", stdout=fichiers.bon.read_text(), rc=1
+        "/usr/bin/openssl",
+        stdout=fichiers.bon.read_text(),
+        stderr="SSL_connect:SSLv3/TLS write finished\n",
+        rc=1,
     )
 
     # Act
