@@ -3,7 +3,9 @@
 import contextlib
 import os
 import select
+import socket
 import subprocess
+import threading
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,12 +14,19 @@ from pathlib import Path
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 
 from linuxtools.commands.runner import LinuxCommandExecutor
-from linuxtools.pki import Authority, Expected, Usage, check, fetch_presented
+from linuxtools.pki import (
+    Authority,
+    Expected,
+    FetchError,
+    Usage,
+    check,
+    fetch_presented,
+)
 from linuxtools.pki.certificate import OPENSSL, PUBLIC_BUNDLES
 from tests.unit.pki.conftest import Issued, make_ca, make_leaf
 
@@ -161,3 +170,110 @@ def test_fetch_presented_ignore_un_certificat_cache_dans_un_nom(
     # Assert : seul le certificat réellement présenté est jugé
     assert x509.load_pem_x509_certificates(pem) == [certificat]
     assert not check(pem, pki.attendu).accepted
+
+
+def _enregistrement(type_: int, corps: bytes) -> bytes:
+    """Enregistrement TLS 1.2."""
+    return bytes([type_]) + b"\x03\x03" + len(corps).to_bytes(2, "big") + corps
+
+
+def _message(type_: int, corps: bytes) -> bytes:
+    """Message de poignée de main."""
+    return bytes([type_]) + len(corps).to_bytes(3, "big") + corps
+
+
+def _rejeu(certificat: Issued, *, signature_fausse: bool) -> bytes:
+    """Réponses TLS 1.2 d'un serveur qui montre un certificat sans sa clé."""
+    der = certificat.cert.public_bytes(serialization.Encoding.DER)
+    liste = len(der).to_bytes(3, "big") + der
+    salut = (
+        b"\x03\x03"
+        + b"R" * 32
+        + b"\0"  # version, aléa, session vide
+        + b"\xc0\x2b\0"  # ECDHE-ECDSA-AES128-GCM, sans compression
+        + b"\0\x05\xff\x01\0\x01\0"  # extension de renégociation
+    )
+    reponse = _enregistrement(22, _message(2, salut)) + _enregistrement(
+        22, _message(11, len(liste).to_bytes(3, "big") + liste)
+    )
+    if signature_fausse:
+        point = certificat.cert.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint,
+        )
+        echange = (
+            b"\x03\0\x17"
+            + bytes([len(point)])
+            + point  # courbe P-256
+            + b"\x04\x03\0\x08\x30\x06\x02\x01\x01\x02\x01\x01"
+        )
+        reponse += _enregistrement(22, _message(12, echange))
+        reponse += _enregistrement(22, _message(14, b""))
+    return reponse
+
+
+def _rejeu_rsa(racine: Issued) -> bytes:
+    """Échange de clé RSA : le service n'a rien à signer, il montre et attend."""
+    cle = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    nom = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "npm")])
+    der = (
+        x509.CertificateBuilder()
+        .subject_name(nom)
+        .issuer_name(racine.cert.subject)
+        .public_key(cle.public_key())
+        .serial_number(9)
+        .not_valid_before(_DEBUT)
+        .not_valid_after(_FIN)
+        .sign(racine.key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.DER)
+    )
+    liste = len(der).to_bytes(3, "big") + der
+    # TLS_RSA_WITH_AES_128_GCM_SHA256, extension de renégociation
+    salut = b"\x03\x03" + b"R" * 32 + b"\0\0\x9c\0\0\x05\xff\x01\0\x01\0"
+    return (
+        _enregistrement(22, _message(2, salut))
+        + _enregistrement(22, _message(11, len(liste).to_bytes(3, "big") + liste))
+        + _enregistrement(22, _message(14, b""))
+    )
+
+
+@contextlib.contextmanager
+def _imposteur(reponse: bytes) -> Iterator[int]:
+    """Serveur brut sur 127.0.0.1 : envoie ``reponse``, attend la suite, ferme."""
+    with socket.socket() as ecoute:
+        ecoute.bind(("127.0.0.1", 0))
+        ecoute.listen()
+        ecoute.settimeout(10)
+
+        def repondre() -> None:
+            client, _ = ecoute.accept()
+            with client:
+                client.settimeout(2)
+                client.recv(9000)
+                client.sendall(reponse)
+                with contextlib.suppress(OSError):
+                    client.shutdown(socket.SHUT_WR)
+                    client.recv(9000)
+
+        fil = threading.Thread(target=repondre, daemon=True)
+        fil.start()
+        try:
+            yield ecoute.getsockname()[1]
+        finally:
+            fil.join(10)
+
+
+@_AVEC_OPENSSL
+@pytest.mark.parametrize("attaque", ["coupé", "signature", "échange RSA"])
+def test_fetch_presented_refuse_un_certificat_rejoue_sans_sa_cle(
+    pki: Pki, attaque: str
+) -> None:
+    # Arrange : un certificat public, montré par un service sans sa clé
+    if attaque == "échange RSA":
+        reponse = _rejeu_rsa(pki.racine)
+    else:
+        reponse = _rejeu(pki.feuille, signature_fausse=attaque == "signature")
+
+    # Act / Assert
+    with _imposteur(reponse) as port, pytest.raises(FetchError, match="prouvé"):
+        _lire(port)

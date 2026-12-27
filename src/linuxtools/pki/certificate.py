@@ -34,6 +34,10 @@ MAX_PEM_BYTES = 256 * 1024
 OPENSSL = "/usr/bin/openssl"
 FETCH_TIMEOUT_S = 10
 _MAX_PORT = 65535
+# Ligne de ``s_client -state`` écrite seulement après que le service a prouvé
+# posséder la clé. La ligne doit être entière : la sortie d'erreur porte aussi les
+# noms des certificats.
+_KEY_PROOF = "SSL_connect:SSLv3/TLS write finished"
 # Bloc PEM dont les marqueurs occupent une ligne entière. ``s_client`` affiche
 # aussi les noms des certificats, que le service choisit et où le lecteur PEM
 # trouverait un bloc au milieu d'une ligne. ``re.MULTILINE`` ne coupe que sur ``\n``.
@@ -489,7 +493,8 @@ def fetch_presented(
 
     Raises:
         ValueError: Hôte, port ou nom invalide.
-        FetchError: Service injoignable, muet ou sans certificat.
+        FetchError: Service injoignable, muet, sans certificat, ou qui ne prouve
+            pas posséder la clé du certificat qu'il montre.
     """
     target = _connect_host(host)
     if not 1 <= port <= _MAX_PORT:
@@ -503,6 +508,10 @@ def fetch_presented(
         "-servername",
         _dns_name(server_name),
         "-showcerts",
+        "-state",
+        # Sans l'échange de clé RSA (TLS 1.2), où le service ne signe rien.
+        "-cipher",
+        "DEFAULT:!kRSA",
     ]
     failure = f"aucun certificat reçu de {target}:{port}"
     try:
@@ -513,4 +522,12 @@ def fetch_presented(
     blocks = _PEM_BLOCK.findall(result.stdout)
     if not blocks:
         raise FetchError(failure)
+    # ``split("\n")`` : ``splitlines`` couperait aussi sur d'autres caractères,
+    # qu'un nom hostile peut contenir.
+    if _KEY_PROOF not in result.stderr.split("\n"):
+        msg = (
+            "le service n'a pas prouvé posséder la clé de son certificat : "
+            f"{target}:{port}"
+        )
+        raise FetchError(msg)
     return "".join(f"{block}\n" for block in blocks).encode()

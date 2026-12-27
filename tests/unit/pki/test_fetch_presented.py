@@ -33,12 +33,17 @@ def test_fetch_presented_refuse_un_hote_ou_un_port_invalide(
 
 
 _BLOC = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+# Ligne d'état de ``s_client -state`` : la clé du service est prouvée.
+_PREUVE = "SSL_connect:SSLv3/TLS write finished"
+_ETATS = f"depth=0 CN=npm\nSSL_connect:SSLv3/TLS read server hello\n{_PREUVE}\n"
 _SORTIE = f"CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN=npm\n{_BLOC}---\n"
 
 
 def test_fetch_presented_rend_la_chaine_malgre_le_code_1() -> None:
     # Arrange : un service mTLS montre son certificat puis rompt la connexion
-    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=_SORTIE, rc=1)
+    executor = ScriptedExecutor().on(
+        "/usr/bin/openssl", stdout=_SORTIE, stderr=_ETATS, rc=1
+    )
 
     # Act
     pem = fetch_presented("127.0.0.1", 8443, server_name="NPM", executor=executor)
@@ -54,6 +59,9 @@ def test_fetch_presented_rend_la_chaine_malgre_le_code_1() -> None:
         "-servername",
         "npm",
         "-showcerts",
+        "-state",
+        "-cipher",
+        "DEFAULT:!kRSA",
     )
     assert appel.stdin == ""
     assert appel.timeout == 10
@@ -65,7 +73,7 @@ def test_fetch_presented_rend_la_chaine_malgre_le_code_1() -> None:
 )
 def test_fetch_presented_ipv6_entre_crochets(hote: str, cible: str) -> None:
     # Arrange
-    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=_SORTIE)
+    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=_SORTIE, stderr=_ETATS)
 
     # Act
     fetch_presented(hote, 443, server_name="npm", executor=executor)
@@ -119,7 +127,7 @@ def test_fetch_presented_ne_rend_que_les_blocs_en_lignes_entieres(
     # Arrange
     piege = f" 0 s:O=x{separateur}{_CACHE.format(separateur)}"
     sortie = f"{piege}\n{_BLOC}   i:O={_CACHE.format(separateur)}\n"
-    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=sortie)
+    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=sortie, stderr=_ETATS)
 
     # Act
     pem = fetch_presented("npm", 443, server_name="npm", executor=executor)
@@ -136,3 +144,30 @@ def test_fetch_presented_sans_bloc_entier_leve_fetch_error() -> None:
     # Act / Assert
     with pytest.raises(FetchError, match="aucun certificat reçu"):
         fetch_presented("npm", 443, server_name="npm", executor=executor)
+
+
+@pytest.mark.parametrize(
+    "etats",
+    [
+        "",
+        "SSL_connect:SSLv3/TLS read server certificate\nSSL_connect:error in error\n",
+        f"depth=0 O={_PREUVE}\n",
+        f"depth=0 O={_PREUVE}",
+        f"{_PREUVE} (nom)\n",
+        f"depth=0 O=x\u2028{_PREUVE}\n",
+        f"depth=0 O=x\x85{_PREUVE}\x85\n",
+    ],
+    ids=["vide", "erreur", "dans-un-nom", "sans-fin", "suivie", "u2028", "x85"],
+)
+def test_fetch_presented_sans_preuve_de_la_cle_leve_fetch_error(etats: str) -> None:
+    # Arrange : le certificat est montré, la poignée de main ne prouve rien
+    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=_SORTIE, stderr=etats)
+
+    # Act
+    with pytest.raises(FetchError) as info:
+        fetch_presented("npm", 443, server_name="npm", executor=executor)
+
+    # Assert : rien de la sortie d'openssl dans le message
+    assert str(info.value) == (
+        "le service n'a pas prouvé posséder la clé de son certificat : npm:443"
+    )
