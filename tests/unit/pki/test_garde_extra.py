@@ -83,6 +83,7 @@ def test_import_expose_l_api_publique() -> None:
         "Usage",
         "Verdict",
         "check",
+        "fetch_presented",
     ]
 
     # Act

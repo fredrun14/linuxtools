@@ -1,5 +1,6 @@
 """Attente, contrôle et lecture de certificats X.509."""
 
+import ipaddress
 import re
 import warnings
 from collections.abc import Callable, Sequence
@@ -22,13 +23,17 @@ from cryptography.x509.verification import (
     VerificationError,
 )
 
-from linuxtools.pki.exceptions import AuthorityError
+from linuxtools.commands.base import CommandExecutor
+from linuxtools.pki.exceptions import AuthorityError, FetchError
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
 _MAX_NAME = 253
 _MAX_SHOWN = 200
 MAX_PEM_BYTES = 256 * 1024
+OPENSSL = "/usr/bin/openssl"
+FETCH_TIMEOUT_S = 10
+_MAX_PORT = 65535
 PUBLIC_BUNDLES = (
     Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian, Fedora récente
     Path("/etc/ssl/certs/ca-bundle.crt"),  # Fedora
@@ -443,3 +448,61 @@ def check(pem: bytes, expected: Expected, *, now: datetime | None = None) -> Ver
         return _UNREADABLE
     found = (test(leaf, chain, expected, instant) for test in _CHECKS)
     return Verdict(tuple(item for item in found if item), serial, expires)
+
+
+def _connect_host(host: str) -> str:
+    """Écrit l'hôte pour ``-connect`` : adresse IP ou nom DNS.
+
+    Raises:
+        ValueError: Hôte invalide ; une adresse à zone (``%``) est refusée.
+    """
+    if "%" not in host:
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return _dns_name(host)
+        return f"[{address}]" if isinstance(address, ipaddress.IPv6Address) else host
+    msg = f"hôte invalide : {host!r}"
+    raise ValueError(msg)
+
+
+def fetch_presented(
+    host: str, port: int, *, server_name: str, executor: CommandExecutor
+) -> bytes:
+    """Récupère la chaîne présentée par un service TLS, sans la juger.
+
+    Args:
+        host: Nom DNS ou adresse IP à joindre.
+        port: Port TCP, de 1 à 65535.
+        server_name: Nom demandé au service (SNI) ; NPM choisit son certificat avec.
+        executor: Lance ``openssl``.
+
+    Returns:
+        Sortie PEM non fiable, à passer à ``check``.
+
+    Raises:
+        ValueError: Hôte, port ou nom invalide.
+        FetchError: Service injoignable, muet ou sans certificat.
+    """
+    target = _connect_host(host)
+    if not 1 <= port <= _MAX_PORT:
+        msg = f"port invalide : {port}"
+        raise ValueError(msg)
+    command = [
+        OPENSSL,
+        "s_client",
+        "-connect",
+        f"{target}:{port}",
+        "-servername",
+        _dns_name(server_name),
+        "-showcerts",
+    ]
+    failure = f"aucun certificat reçu de {target}:{port}"
+    try:
+        result = executor.run(command, stdin="", timeout=FETCH_TIMEOUT_S)
+    except UnicodeDecodeError as exc:
+        raise FetchError(failure) from exc
+    # Code retour ignoré : un service mTLS rend 1 en montrant son certificat.
+    if "BEGIN CERTIFICATE" not in result.stdout:
+        raise FetchError(failure)
+    return result.stdout.encode()

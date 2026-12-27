@@ -21,6 +21,7 @@ from linuxtools.pki.certificate import (
     Usage,
     Verdict,
     check,
+    fetch_presented,
 )
 from linuxtools.pki.exceptions import AuthorityError, FetchError, PkiError
 
@@ -35,4 +36,5 @@ __all__ = [
     "Usage",
     "Verdict",
     "check",
+    "fetch_presented",
 ]
