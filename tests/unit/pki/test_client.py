@@ -748,8 +748,15 @@ class UnreadableReload(FakeStep):
         ),
         pytest.param(
             lambda leaf: FakeStep(leaf, reload_code=-1),
-            "code -1) : aucun détail",
+            "rechargement en échec : aucune réponse en 30 s, ou lancement impossible",
             id="delai",
+        ),
+        pytest.param(
+            lambda leaf: FakeStep(
+                leaf, reload_code=-1, reload_stderr="[Errno 2] introuvable\n"
+            ),
+            "ou lancement impossible ([Errno 2] introuvable)",
+            id="lancement",
         ),
         pytest.param(UnreadableReload, "sortie illisible", id="sortie"),
     ],

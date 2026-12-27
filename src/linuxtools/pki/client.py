@@ -478,6 +478,13 @@ def _reload(
         return "rechargement en échec : sortie illisible de la commande"
     if result.return_code:
         detail = _printable(" ".join(result.stderr.split()))
+        # -1 : délai dépassé, mais aussi lancement impossible, que le détail dit.
+        if result.return_code == -1:
+            cause = (
+                f"rechargement en échec : aucune réponse en {RELOAD_TIMEOUT_S} s, "
+                "ou lancement impossible"
+            )
+            return f"{cause} ({detail})" if detail else cause
         return (
             f"rechargement en échec (code {result.return_code}) : "
             f"{detail or 'aucun détail'}"
