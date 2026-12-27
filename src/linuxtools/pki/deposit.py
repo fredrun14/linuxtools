@@ -266,6 +266,9 @@ def _lock(dir_fd: int, path: Path) -> None:
     except BlockingIOError as exc:
         msg = f"{path} : une autre opération est en cours sur cet emplacement"
         raise SlotBusyError(msg) from exc
+    except OSError as exc:
+        msg = f"{path} : verrou impossible ({exc.strerror})"
+        raise SlotError(msg) from exc
 
 
 def _check_in_place(dir_fd: int, path: Path) -> None:

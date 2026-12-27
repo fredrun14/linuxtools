@@ -1,6 +1,7 @@
 """Dépôt d'une clé et de son certificat dans un emplacement protégé."""
 
 import errno
+import fcntl
 import os
 import pwd
 import shutil
@@ -804,3 +805,22 @@ def test_work_dir_present_malgre_un_fichier_introuvable_est_signale(
         quitter()
 
     assert "nouvelle paire" not in str(info.value)
+
+
+def test_open_verrou_impossible(dossier: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un verrou refusé par le système n'est pas un emplacement occupé."""
+
+    def sans_verrou(*_args: object) -> None:
+        raise OSError(errno.ENOLCK, "Plus de verrou disponible")
+
+    monkeypatch.setattr(fcntl, "flock", sans_verrou)
+    avant = _descripteurs()
+
+    with (
+        pytest.raises(SlotError, match=r"verrou impossible \(Plus de verrou") as info,
+        Slot.open(dossier / "paire.pem", MOI),
+    ):
+        pass
+
+    assert not isinstance(info.value, SlotBusyError)
+    assert _descripteurs() == avant
