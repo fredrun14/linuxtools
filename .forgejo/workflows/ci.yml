@@ -107,6 +107,12 @@ jobs:
           keepassxc-cli --help | grep -q attachment-export
           gpg --version
 
+      - name: Installer step et step-ca (versions et sommes fixées)
+        run: |
+          set -euo pipefail
+          tests/integration/fetch_step.sh "${RUNNER_TEMP}/step"
+          echo "LINUXTOOLS_STEP_DIR=${RUNNER_TEMP}/step" >> "${GITHUB_ENV}"
+
       - name: Run integration tests
         run: uv run pytest tests/integration/ -v -m integration --no-cov
 
