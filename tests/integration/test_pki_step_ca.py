@@ -554,6 +554,17 @@ def test_simulation_ne_demande_rien_a_la_ca(
     assert _paths(ca.requests()[start:]) == set()
     assert _files(folder) == before
 
+    # Ni jeton ni clé dans les sorties simulées.
+    console = capfd.readouterr()
+    output = f"{console.out}\n{console.err}\n{outcome.message}"
+    # Les deux simulations ont bien écrit leur ligne : contrôle non vide.
+    assert console.err.count("pki npm : simulation") == 2
+    assert "CA joignable" in outcome.message
+    secrets = token.split(".")
+    secrets += [line.decode() for line in _key_lines(site.pem.read_bytes())]
+    for value in secrets:
+        assert value not in output
+
 
 class _Recorder(Logger):
     """Garde toutes les lignes, quel que soit leur niveau."""
