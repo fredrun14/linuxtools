@@ -994,3 +994,44 @@ def test_open_fichier_impossible_a_examiner(
         Slot.open(dossier / "paire.pem", MOI),
     ):
         pass
+
+
+def _illisible(*_args: object, **_kwargs: object) -> bool:
+    """Volume en panne : ni retrait, ni examen (avant 3.14, `exists` le relance)."""
+    raise OSError(errno.EIO, "Erreur d'entrée/sortie")
+
+
+def _tomber_en_panne(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "rmtree", _illisible)
+    monkeypatch.setattr(Path, "exists", _illisible)
+
+
+def test_nettoyage_sur_volume_en_panne_laisse_remonter_une_interruption(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C garde son type, avec la note, même si le dossier est inexaminable."""
+
+    def interrompre() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.work_dir()
+            _tomber_en_panne(monkeypatch)
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt) as info:
+        interrompre()
+
+    assert str(dossier / ".paire.pem.work") in "\n".join(info.value.__notes__)
+
+
+def test_nettoyage_sur_volume_en_panne_dit_que_la_nouvelle_paire_est_en_place(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Après un dépôt réussi : une `SlotError` complète, pas une `OSError` brute."""
+
+    def deposer() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.replace(CLE, CHAINE)
+            _tomber_en_panne(monkeypatch)
+
+    with pytest.raises(SlotError, match="la nouvelle paire est en place"):
+        deposer()

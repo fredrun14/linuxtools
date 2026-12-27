@@ -104,9 +104,11 @@ class Slot:
             shutil.rmtree(self._work)
         except OSError as exc:
             # Déjà retiré : rien ne reste. Un « introuvable » venu d'ailleurs alors
-            # que le dossier est là reste signalé.
-            gone = not self._work.exists(follow_symlinks=False)
-            if isinstance(exc, FileNotFoundError) and gone:
+            # que le dossier est là reste signalé. Le dossier n'est examiné que dans ce
+            # cas : avant Python 3.14, `exists` relance les autres erreurs.
+            if isinstance(exc, FileNotFoundError) and not self._work.exists(
+                follow_symlinks=False
+            ):
                 return None
             done = "la nouvelle paire est en place ; " if self._replaced else ""
             return (
