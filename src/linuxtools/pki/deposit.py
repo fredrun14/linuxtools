@@ -35,6 +35,8 @@ class Slot:
         self._account = account
         # Renseigné par work_dir : seul un dossier créé ici est retiré à la sortie.
         self._work: Path | None = None
+        # Posé dès que la nouvelle paire a pris la place de l'ancienne.
+        self._replaced = False
         # Posé à la sortie : sans le verrou, plus aucun accès à l'emplacement.
         self._closed = False
 
@@ -90,18 +92,24 @@ class Slot:
             self._work = work
         return self._work
 
-    def _remove_work_dir(self) -> None:
-        """Retire le dossier de travail créé dans ce contexte."""
+    def _remove_work_dir(self) -> str | None:
+        """Retire le dossier de travail ; rend l'avertissement s'il reste en place."""
         if self._work is None:
-            return
+            return None
         try:
             shutil.rmtree(self._work)
         except OSError as exc:
-            msg = (
-                f"Dossier de travail non supprimé ({exc.strerror or exc}), à retirer "
-                f"à la main : {self._work} (une clé peut y rester)"
+            # Déjà retiré : rien ne reste. Un « introuvable » venu d'ailleurs alors
+            # que le dossier est là reste signalé.
+            gone = not self._work.exists(follow_symlinks=False)
+            if isinstance(exc, FileNotFoundError) and gone:
+                return None
+            done = "la nouvelle paire est en place ; " if self._replaced else ""
+            return (
+                f"{done}dossier de travail non supprimé ({exc.strerror or exc}), à "
+                f"retirer à la main : {self._work} (une clé peut y rester)"
             )
-            raise SlotError(msg) from exc
+        return None
 
     def replace(self, key: bytes, chain: bytes) -> None:
         """Pose la clé et sa chaîne en un seul remplacement.
@@ -134,6 +142,7 @@ class Slot:
             finally:
                 os.close(fd)
             staged.replace(self._path)
+            self._replaced = True
         except (OSError, SlotError) as exc:
             reason = getattr(exc, "strerror", None) or exc
             msg = f"{self._path} : dépôt impossible ({reason}) ; "
@@ -162,7 +171,10 @@ class Slot:
 
         Raises:
             SlotBusyError: Une autre opération est en cours.
-            SlotError: Chemin non protégé, ou compte impossible à servir.
+            SlotError: Chemin non protégé, ou compte impossible à servir ; ou, à la
+                sortie, dossier de travail non supprimé. Si le contexte se quitte
+                déjà sur une exception, celle-ci remonte inchangée et le dossier
+                resté est ajouté en note (``__notes__``), à afficher par l'appelant.
         """
         if not path.is_absolute() or ".." in path.parts or not path.name:
             msg = f"{path} : il faut un fichier en chemin absolu, sans « .. »"
@@ -174,12 +186,17 @@ class Slot:
             _check_in_place(dir_fd, path)
             slot = cls(path, dir_fd, account)
             try:
-                yield slot
-            finally:
                 try:
-                    slot._remove_work_dir()
-                finally:
-                    slot._closed = True
+                    yield slot
+                except BaseException as exc:
+                    # L'erreur en cours prime, interruption comprise.
+                    if warning := slot._remove_work_dir():
+                        exc.add_note(warning)
+                    raise
+                if warning := slot._remove_work_dir():
+                    raise SlotError(warning)
+            finally:
+                slot._closed = True
         finally:
             os.close(dir_fd)
 

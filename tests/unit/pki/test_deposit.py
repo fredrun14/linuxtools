@@ -713,3 +713,94 @@ def test_slot_refuse_tout_usage_meme_si_le_nettoyage_echoue(
 
     with pytest.raises(SlotError, match="emplacement refermé"):
         slot.read()
+
+
+def _rmtree_refuse(*_args: object, **_kwargs: object) -> None:
+    raise PermissionError(errno.EACCES, "Permission non accordée")
+
+
+def test_nettoyage_en_echec_apres_un_depot_dit_que_la_nouvelle_paire_est_en_place(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Le dépôt a réussi : l'erreur de nettoyage ne laisse pas croire l'inverse."""
+
+    def deposer() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.replace(CLE, CHAINE)
+            monkeypatch.setattr(shutil, "rmtree", _rmtree_refuse)
+
+    with pytest.raises(SlotError) as info:
+        deposer()
+
+    assert "la nouvelle paire est en place" in str(info.value)
+    assert f"à retirer à la main : {dossier / '.paire.pem.work'}" in str(info.value)
+
+
+def test_nettoyage_en_echec_laisse_remonter_l_erreur_du_depot(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L'échec du dépôt prime ; le dossier resté est ajouté en note."""
+    chemin = dossier / "paire.pem"
+    chemin.write_bytes(ANCIENNE)
+    _panne(monkeypatch, os, "fchown", 1)
+
+    def deposer() -> None:
+        with Slot.open(chemin, MOI) as slot:
+            slot.work_dir()
+            monkeypatch.setattr(shutil, "rmtree", _rmtree_refuse)
+            slot.replace(CLE, CHAINE)
+
+    with pytest.raises(SlotError) as info:
+        deposer()
+
+    assert "dépôt impossible (Plus de place)" in str(info.value)
+    notes = "\n".join(info.value.__notes__)
+    assert str(dossier / ".paire.pem.work") in notes
+    assert "nouvelle paire" not in str(info.value) + notes
+
+
+def test_nettoyage_en_echec_laisse_remonter_une_interruption(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C reste un Ctrl-C, avec le dossier resté en note."""
+    interruption = KeyboardInterrupt("arrêt demandé")
+
+    def interrompre() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.work_dir()
+            monkeypatch.setattr(shutil, "rmtree", _rmtree_refuse)
+            raise interruption
+
+    with pytest.raises(KeyboardInterrupt) as info:
+        interrompre()
+
+    assert info.value is interruption
+    assert str(info.value) == "arrêt demandé"
+    assert str(dossier / ".paire.pem.work") in "\n".join(info.value.__notes__)
+
+
+def test_work_dir_deja_retire_n_est_pas_signale(dossier: Path) -> None:
+    """Rien ne reste : aucune alerte."""
+    with Slot.open(dossier / "paire.pem", MOI) as slot:
+        shutil.rmtree(slot.work_dir())
+
+    assert list(dossier.iterdir()) == []
+
+
+def test_work_dir_present_malgre_un_fichier_introuvable_est_signale(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """« Introuvable » n'est ignoré que si c'est le dossier lui-même."""
+
+    def introuvable(*_args: object, **_kwargs: object) -> None:
+        raise FileNotFoundError(errno.ENOENT, "Fichier absent")
+
+    def quitter() -> None:
+        with Slot.open(dossier / "paire.pem", MOI) as slot:
+            slot.work_dir()
+            monkeypatch.setattr(shutil, "rmtree", introuvable)
+
+    with pytest.raises(SlotError, match="à retirer à la main") as info:
+        quitter()
+
+    assert "nouvelle paire" not in str(info.value)
