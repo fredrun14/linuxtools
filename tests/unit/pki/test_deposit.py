@@ -3,8 +3,10 @@
 import errno
 import os
 import pwd
+import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -292,3 +294,107 @@ def test_open_refuse_sans_laisser_de_descripteur(
         pass
 
     assert _descripteurs() == avant
+
+
+@pytest.fixture
+def sans_umask() -> Iterator[None]:
+    """Umask nul : seuls les droits demandés par le code protègent les fichiers."""
+    ancien = os.umask(0)
+    try:
+        yield
+    finally:
+        os.umask(ancien)
+
+
+@pytest.mark.usefixtures("sans_umask")
+def test_work_dir_cree_un_dossier_prive(dossier: Path) -> None:
+    """Voisin du fichier, donc sur le même système de fichiers, et en `0700`."""
+    with Slot.open(dossier / "paire.pem", MOI) as slot:
+        travail = slot.work_dir()
+
+        assert travail == dossier / ".paire.pem.work"
+        assert stat.S_IMODE(travail.stat().st_mode) == 0o700
+
+
+def _reste(dossier: Path) -> Path:
+    """Dossier de travail laissé par un arrêt brutal, avec une clé dedans."""
+    reste = dossier / ".paire.pem.work"
+    reste.mkdir()
+    reste.chmod(0o755)
+    (reste / "ancienne.key").write_bytes(b"reste")
+    return reste
+
+
+def test_work_dir_remplace_un_reste(dossier: Path) -> None:
+    """Un reste est vidé avant réemploi, droits compris."""
+    reste = _reste(dossier)
+
+    with Slot.open(dossier / "paire.pem", MOI) as slot:
+        travail = slot.work_dir()
+
+        assert travail == reste
+        assert list(travail.iterdir()) == []
+        assert stat.S_IMODE(travail.stat().st_mode) == 0o700
+
+
+def test_work_dir_rend_le_meme_dossier(dossier: Path) -> None:
+    """Un second appel ne vide pas ce que le premier a reçu."""
+    with Slot.open(dossier / "paire.pem", MOI) as slot:
+        (slot.work_dir() / "nouvelle.key").write_bytes(b"clef")
+
+        assert (slot.work_dir() / "nouvelle.key").read_bytes() == b"clef"
+
+
+@pytest.mark.parametrize("fin", [None, KeyError], ids=["normale", "exception"])
+def test_work_dir_retire_a_la_sortie(
+    dossier: Path, fin: type[Exception] | None
+) -> None:
+    """Le dossier de travail ne survit pas au contexte, quelle qu'en soit l'issue."""
+    attente = pytest.raises(fin) if fin else nullcontext()
+
+    with attente, Slot.open(dossier / "paire.pem", MOI) as slot:
+        (slot.work_dir() / "nouvelle.key").write_bytes(b"clef")
+        if fin:
+            raise fin
+
+    assert list(dossier.iterdir()) == []
+
+
+def test_work_dir_refuse_un_lien(dossier: Path) -> None:
+    """Un lien à la place du dossier est refusé ; sa cible reste intacte."""
+    cible = dossier / "cible"
+    cible.mkdir()
+    (cible / "precieux").write_bytes(b"intact")
+    lien = dossier / ".paire.pem.work"
+    lien.symlink_to(cible)
+
+    with (
+        Slot.open(dossier / "paire.pem", MOI) as slot,
+        pytest.raises(SlotError, match="dossier de travail impossible"),
+    ):
+        slot.work_dir()
+
+    assert (cible / "precieux").read_bytes() == b"intact"
+    assert lien.is_symlink()
+
+
+def test_work_dir_non_retire_est_signale(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un dossier non retiré est nommé ; le verrou est rendu quand même."""
+    chemin = dossier / "paire.pem"
+
+    def refus(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission non accordée")
+
+    def deposer_sans_pouvoir_nettoyer() -> None:
+        with Slot.open(chemin, MOI) as slot:
+            slot.work_dir()
+            monkeypatch.setattr(shutil, "rmtree", refus)
+
+    with pytest.raises(SlotError, match=r"à retirer à la main : .*\.paire\.pem\.work"):
+        deposer_sans_pouvoir_nettoyer()
+
+    monkeypatch.undo()
+    with Slot.open(chemin, MOI) as libre:
+        assert libre.read() is None

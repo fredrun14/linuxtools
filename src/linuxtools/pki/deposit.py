@@ -3,9 +3,10 @@
 import fcntl
 import os
 import pwd
+import shutil
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Self
 
@@ -30,6 +31,8 @@ class Slot:
         """Réservé à ``open``, qui a contrôlé et verrouillé l'emplacement."""
         self._path = path
         self._dir_fd = dir_fd
+        # Renseigné par work_dir : seul un dossier créé ici est retiré à la sortie.
+        self._work: Path | None = None
 
     def read(self) -> bytes | None:
         """Contenu en place, non jugé ; None si l'emplacement est libre.
@@ -51,6 +54,41 @@ class Slot:
             return None
         except OSError as exc:
             msg = f"{self._path} : lecture impossible ({exc.strerror})"
+            raise SlotError(msg) from exc
+
+    def work_dir(self) -> Path:
+        """Dossier ``0700`` voisin du fichier, vidé de tout reste, retiré à la sortie.
+
+        Un second appel dans le même contexte rend le même dossier.
+
+        Raises:
+            SlotError: Dossier impossible à créer ou à vider.
+        """
+        if self._work is None:
+            work = self._path.parent / f".{self._path.name}.work"
+            try:
+                # rmtree refuse un lien : rien n'est supprimé à travers lui.
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(work)
+                work.mkdir(mode=0o700)
+            except OSError as exc:
+                reason = exc.strerror or exc
+                msg = f"{work} : dossier de travail impossible à préparer ({reason})"
+                raise SlotError(msg) from exc
+            self._work = work
+        return self._work
+
+    def _remove_work_dir(self) -> None:
+        """Retire le dossier de travail créé dans ce contexte."""
+        if self._work is None:
+            return
+        try:
+            shutil.rmtree(self._work)
+        except OSError as exc:
+            msg = (
+                f"Dossier de travail non supprimé ({exc.strerror or exc}), à retirer "
+                f"à la main : {self._work} (une clé peut y rester)"
+            )
             raise SlotError(msg) from exc
 
     @classmethod
@@ -77,7 +115,11 @@ class Slot:
         try:
             _lock(dir_fd, path)
             _check_in_place(dir_fd, path)
-            yield cls(path, dir_fd)
+            slot = cls(path, dir_fd)
+            try:
+                yield slot
+            finally:
+                slot._remove_work_dir()
         finally:
             os.close(dir_fd)
 
