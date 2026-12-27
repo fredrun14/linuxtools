@@ -19,7 +19,14 @@ from cryptography.hazmat.primitives import hashes
 from linuxtools.commands.base import CommandExecutor, CommandResult
 from linuxtools.logging.base import Logger
 from linuxtools.pki.certificate import MAX_PEM_BYTES
-from linuxtools.pki.client import PkiConfig, Status, enroll, load_config
+from linuxtools.pki.client import (
+    PkiConfig,
+    Status,
+    enroll,
+    load_config,
+    renew,
+)
+from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import ConfigError
 from linuxtools.pki.step import Token
 from tests.unit.pki.conftest import CLIENT, SERVER, Issued, make_ca, make_leaf
@@ -258,6 +265,7 @@ class FakeStep(CommandExecutor):
         self.chain = issued.pem if chain is None else chain
         self.code, self.stderr = code, stderr
         self.commands: list[list[str]] = []
+        self.presented: tuple[bytes, bytes] | None = None
 
     @property
     def verbs(self) -> list[str]:
@@ -283,6 +291,15 @@ class FakeStep(CommandExecutor):
         outputs: list[str] = []
         if command[6] == "certificate":
             outputs = command[8:10]
+        elif command[6] == "rekey":
+            self.presented = (
+                Path(command[7]).read_bytes(),
+                Path(command[8]).read_bytes(),
+            )
+            outputs = [
+                command[command.index(option) + 1]
+                for option in ("--out-cert", "--out-key")
+            ]
         if not self.code and outputs:
             Path(outputs[0]).write_bytes(self.chain)
             Path(outputs[1]).write_bytes(self.key)
@@ -807,3 +824,272 @@ def test_rechargement_non_note_est_signale(config: PkiConfig, root: Issued) -> N
     assert outcome.status is Status.RELOAD_FAILED
     assert "rechargé, mais non noté" in outcome.message
     assert len(executor.reloads) == 1
+
+
+# Entré dans sa marge : 4 jours écoulés sur 7.
+OLD = timedelta(days=4)
+
+
+def _in_place(config: PkiConfig, leaf: Issued) -> bytes:
+    """Dépose la paire comme ``Slot`` : la clé, puis la chaîne."""
+    return _write(config.pem, leaf.key_pem + leaf.pem, 0o600).read_bytes()
+
+
+def test_renew_dans_la_marge_change_cle_et_certificat(
+    config: PkiConfig, root: Issued
+) -> None:
+    """La paire en place est présentée à ``step`` en deux fichiers, puis remplacée."""
+    # Arrange
+    old, new = _leaf(root, age=OLD), _leaf(root)
+    _in_place(config, old)
+    executor = FakeStep(new)
+
+    # Act
+    outcome = renew(replace(config, reload=RELOAD), executor, MagicMock())
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED
+    assert executor.verbs == ["rekey"]
+    assert executor.presented == (old.pem, old.key_pem)
+    assert config.pem.read_bytes() == new.key_pem + new.pem
+    assert outcome.serial == format(new.cert.serial_number, "x")
+    assert len(executor.reloads) == 1
+    assert _witness(config).read_text(encoding="ascii") == _noted(new)
+    assert sorted(p.name for p in config.pem.parent.iterdir()) == [
+        ".npm.pem.reloaded",
+        "npm.pem",
+    ]
+
+
+def test_renew_hors_marge_ne_touche_a_rien(
+    config: PkiConfig, site: Path, root: Issued
+) -> None:
+    """Une seconde avant la marge, rien n'est écrit ; à la borne, on renouvelle."""
+    # Arrange : la moitié des 168 h tombe à peu près maintenant
+    old = _leaf(root, age=WEEK / 2)
+    _in_place(config, old)
+    due = old.cert.not_valid_before_utc + WEEK / 2
+    before = _tree(site)
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    early = renew(config, executor, MagicMock(), now=due - timedelta(seconds=1))
+
+    # Assert
+    assert early.status is Status.UP_TO_DATE
+    assert early
+    assert f"{due:%Y-%m-%d %H:%M} UTC" in early.message
+    assert early.serial == format(old.cert.serial_number, "x")
+    assert executor.commands == []
+    assert _tree(site) == before
+
+    # Act : à la borne exacte
+    on_time = renew(config, executor, MagicMock(), now=due)
+
+    # Assert
+    assert on_time.status is Status.DEPOSITED
+
+
+@pytest.mark.parametrize(
+    ("content", "cause"),
+    [
+        pytest.param(lambda _root: None, "aucune paire", id="absente"),
+        pytest.param(
+            lambda root: _pair(_leaf(root, age=WEEK + timedelta(days=1))),
+            "expiré",
+            id="expiree",
+        ),
+        pytest.param(
+            lambda root: _pair(_leaf(root, "autre")), "mauvais nom", id="autre-nom"
+        ),
+        pytest.param(
+            lambda _root: _pair(_leaf(make_ca("Intruse"))),
+            "autre autorité",
+            id="autre-ca",
+        ),
+        pytest.param(
+            lambda root: _leaf(root).key_pem + _leaf(root).pem,
+            "ne correspond pas",
+            id="autre-cle",
+        ),
+        pytest.param(
+            lambda root: _leaf(root).key_pem,
+            "certificat illisible",
+            id="sans-certificat",
+        ),
+    ],
+)
+def test_renew_paire_inutilisable_n_appelle_pas_step(
+    config: PkiConfig,
+    root: Issued,
+    content: Callable[[Issued], bytes | None],
+    cause: str,
+) -> None:
+    """Un humain doit réenrôler : la CA n'est pas contactée."""
+    # Arrange
+    pem = content(root)
+    if pem is not None:
+        _write(config.pem, pem, 0o600)
+    executor = FakeStep(_leaf(root))
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = renew(config, executor, logger)
+
+    # Assert
+    assert outcome.status is Status.UNUSABLE
+    assert not outcome
+    assert cause in outcome.message
+    assert "enroll" in outcome.message
+    assert ("--replace" in outcome.message) is (pem is not None)
+    assert outcome.serial is None
+    assert executor.commands == []
+    assert logger.mock_calls[0][0] == "log_error"
+
+
+def _pair(leaf: Issued) -> bytes:
+    return leaf.key_pem + leaf.pem
+
+
+@pytest.mark.parametrize("code", [1, -1], ids=["refus", "ca-muette"])
+def test_renew_en_echec_garde_la_paire(
+    config: PkiConfig, root: Issued, code: int
+) -> None:
+    """Rien n'est touché ; le résultat dit combien de temps il reste."""
+    # Arrange
+    old = _leaf(root, age=OLD)
+    before = _in_place(config, old)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = renew(config, FakeStep(_leaf(root), code=code), logger)
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert config.pem.read_bytes() == before
+    assert outcome.serial == format(old.cert.serial_number, "x")
+    assert outcome.expires == old.cert.not_valid_after_utc
+    assert [p.name for p in config.pem.parent.iterdir()] == ["npm.pem"]
+    (call,) = logger.mock_calls
+    assert call[0] == "log_error"
+    assert f"série {old.cert.serial_number:x}" in call[1][0]
+    secrets = old.key_pem.decode().splitlines()[1:-1]
+    assert [secret for secret in secrets if secret in _logged(logger)] == []
+
+
+@pytest.mark.parametrize(
+    ("forge", "cause"),
+    [
+        pytest.param(
+            lambda root: FakeStep(_leaf(root), key=_leaf(root).key_pem),
+            "ne correspond pas",
+            id="autre-cle",
+        ),
+        pytest.param(
+            lambda root: FakeStep(_leaf(root, "autre")), "mauvais nom", id="autre-nom"
+        ),
+        pytest.param(
+            lambda root: FakeStep(
+                _leaf(root, lifetime=WEEK + timedelta(minutes=5, seconds=1))
+            ),
+            "durée trop longue",
+            id="duree",
+        ),
+    ],
+)
+def test_renew_ne_depose_pas_un_certificat_refuse(
+    config: PkiConfig, root: Issued, forge: Forge, cause: str
+) -> None:
+    """La réponse de la CA est jugée ; la durée est celle du certificat en place."""
+    # Arrange : la durée demandée par le TOML, plus longue, ne compte pas
+    before = _in_place(config, _leaf(root, age=OLD))
+
+    # Act
+    outcome = renew(
+        replace(config, duration=timedelta(hours=9999)), forge(root), MagicMock()
+    )
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert cause in outcome.message
+    assert config.pem.read_bytes() == before
+
+
+def test_renew_ignore_une_duree_baissee_dans_le_toml(
+    config: PkiConfig, root: Issued
+) -> None:
+    """``rekey`` garde l'ancienne durée : la baisser ne bloque pas."""
+    _in_place(config, _leaf(root, age=OLD))
+
+    outcome = renew(
+        replace(config, duration=timedelta(hours=1)),
+        FakeStep(_leaf(root)),
+        MagicMock(),
+    )
+
+    assert outcome.status is Status.DEPOSITED
+
+
+def test_renew_retente_le_rechargement_manque(config: PkiConfig, root: Issued) -> None:
+    """Dû tant qu'il n'a pas réussi, même hors marge ; plus ensuite."""
+    # Arrange
+    leaf = _leaf(root)
+    _in_place(config, leaf)
+    config = replace(config, reload=RELOAD)
+    failing, working = FakeStep(leaf, reload_code=1), FakeStep(leaf)
+
+    # Act
+    failed = renew(config, failing, MagicMock())
+    retried = renew(config, working, MagicMock())
+    quiet = renew(config, working, MagicMock())
+
+    # Assert
+    assert failed.status is Status.RELOAD_FAILED
+    assert (retried.status, quiet.status) == (Status.UP_TO_DATE, Status.UP_TO_DATE)
+    assert "rechargé" in retried.message
+    assert (len(failing.reloads), len(working.reloads)) == (1, 1)
+    assert failing.verbs == working.verbs == []
+    assert _witness(config).read_text(encoding="ascii") == _noted(leaf)
+
+
+def test_renew_occupe_echoue_sans_rien_toucher(config: PkiConfig, root: Issued) -> None:
+    """Une autre opération tient l'emplacement : la paire n'est pas examinée."""
+    # Arrange
+    before = _in_place(config, _leaf(root, age=OLD))
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    with Slot.open(config.pem, MOI):
+        outcome = renew(config, executor, MagicMock())
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert "une autre opération" in outcome.message
+    assert outcome.serial is None
+    assert executor.commands == []
+    assert config.pem.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("age", "verbs"),
+    [(OLD, ["health"]), (timedelta(minutes=1), [])],
+    ids=["dans-la-marge", "rechargement-du"],
+)
+def test_renew_en_simulation_n_ecrit_rien(
+    config: PkiConfig, site: Path, root: Issued, age: timedelta, verbs: list[str]
+) -> None:
+    """Mêmes jugements ; ni dossier de travail, ni demande, ni rechargement."""
+    # Arrange
+    _in_place(config, _leaf(root, age=age))
+    before = _tree(site)
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    outcome = renew(replace(config, reload=RELOAD), executor, MagicMock(), dry_run=True)
+
+    # Assert
+    assert outcome.status is Status.SIMULATED
+    assert outcome
+    assert executor.verbs == verbs
+    assert executor.reloads == []
+    assert _tree(site) == before

@@ -477,3 +477,103 @@ def _log(logger: Logger, name: str, outcome: Outcome) -> None:
         )
     write = logger.log_info if outcome else logger.log_error
     write(line)
+
+
+def renew(
+    config: PkiConfig,
+    executor: CommandExecutor,
+    logger: Logger,
+    *,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> Outcome:
+    """Renouvelle le certificat d'un composant s'il est entré dans sa marge.
+
+    Une paire en place refusée rend ``UNUSABLE`` sans contacter la CA. En cas
+    d'échec, la paire en place n'est pas touchée.
+
+    Args:
+        config: Réglages du composant ; ``duration`` ne sert qu'à l'enrôlement.
+        executor: Lance ``step`` et la commande de rechargement.
+        logger: Reçoit une ligne par opération, sans secret.
+        dry_run: Contrôle tout, interroge la CA, mais n'écrit ni ne demande rien.
+        now: Instant du contrôle, avec fuseau ; maintenant par défaut.
+
+    Returns:
+        ``DEPOSITED``, ``UP_TO_DATE``, ``SIMULATED``, ``UNUSABLE``,
+        ``RELOAD_FAILED`` ou ``FAILED``.
+    """
+    in_place = _InPlace()
+    try:
+        outcome = _renew(config, executor, in_place, dry_run=dry_run, now=now)
+    # Capté hors du contexte de ``Slot`` : ses notes sont alors posées.
+    except PkiError as error:
+        outcome = _failure(error, in_place)
+    _log(logger, config.name, outcome)
+    return outcome
+
+
+def _renew(
+    config: PkiConfig,
+    executor: CommandExecutor,
+    in_place: _InPlace,
+    *,
+    dry_run: bool,
+    now: datetime | None,
+) -> Outcome:
+    """Déroulé de ``renew`` ; les échecs remontent en ``PkiError``."""
+    ca, expected = _authority(config, executor)
+    with Slot.open(config.pem, config.owner) as slot:
+        content = slot.read()
+        if content is None:
+            msg = f"aucune paire dans {config.pem} ; enrôler avec enroll"
+            return Outcome(Status.UNUSABLE, msg)
+        current = _split(content)
+        instant = now or datetime.now(UTC)
+        try:
+            certificate = _accept(current, expected, None, instant)
+        except PkiError as exc:
+            msg = f"{exc} ; réenrôler avec enroll --replace"
+            return Outcome(Status.UNUSABLE, msg)
+        in_place.certificate = certificate
+        start = certificate.not_valid_before_utc
+        lifetime = certificate.not_valid_after_utc - start
+        due = start + lifetime * config.renew_after
+        if instant < due:
+            return _not_due(config, certificate, executor, due, dry_run=dry_run)
+        if dry_run:
+            ca.health()
+            msg = "renouvellement dû, CA joignable ; rien demandé ni écrit"
+            return _outcome(Status.SIMULATED, msg, certificate)
+        pair = ca.rekey(current, slot.work_dir())
+        # Jugé après l'émission : le nouveau certificat peut commencer à l'instant.
+        new = _accept(pair, expected, lifetime, now or datetime.now(UTC))
+        _deposit(slot, pair, new, in_place)
+        return _deposited(config, new, executor)
+
+
+def _split(content: bytes) -> Pair:
+    """Sépare la clé de la chaîne, dans l'ordre où ``Slot`` les écrit."""
+    key, marker, rest = content.partition(b"-----BEGIN CERTIFICATE-----")
+    return Pair(chain=marker + rest, key=key)
+
+
+def _not_due(
+    config: PkiConfig,
+    certificate: x509.Certificate,
+    executor: CommandExecutor,
+    due: datetime,
+    *,
+    dry_run: bool,
+) -> Outcome:
+    """Hors marge : rien à renouveler, mais un rechargement manqué est retenté."""
+    message = f"prochain renouvellement à partir du {due:%Y-%m-%d %H:%M} UTC"
+    if not _reload_due(config, certificate):
+        return _outcome(Status.UP_TO_DATE, message, certificate)
+    if dry_run:
+        message = f"rechargement à retenter, non lancé ; {message}"
+        return _outcome(Status.SIMULATED, message, certificate)
+    if cause := _reload(config, certificate, executor):
+        return _outcome(Status.RELOAD_FAILED, cause, certificate)
+    message = f"service rechargé ; {message}"
+    return _outcome(Status.UP_TO_DATE, message, certificate)

@@ -1,4 +1,4 @@
-"""Certificats X.509 : contrôle, dépôt, obtention par ``step`` (extra ``pki``)."""
+"""Certificats X.509 : contrôle, dépôt, enrôlement et renouvellement (extra ``pki``)."""
 
 try:
     # Sonde de la seule dépendance externe de l'extra : un import interne en
@@ -29,6 +29,7 @@ from linuxtools.pki.client import (
     Status,
     enroll,
     load_config,
+    renew,
 )
 from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import (
@@ -69,4 +70,5 @@ __all__ = [
     "enroll",
     "fetch_presented",
     "load_config",
+    "renew",
 ]
