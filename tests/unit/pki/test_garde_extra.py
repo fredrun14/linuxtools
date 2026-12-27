@@ -72,7 +72,14 @@ def test_import_linuxtools_sans_extra() -> None:
 def test_import_expose_l_api_publique() -> None:
     """`__all__` liste exactement l'API publique, écrite ici à la main."""
     # Arrange
-    attendu = ["AuthorityError", "FetchError", "PkiError"]
+    attendu = [
+        "Authority",
+        "AuthorityError",
+        "Expected",
+        "FetchError",
+        "PkiError",
+        "Usage",
+    ]
 
     # Act
     module = importlib.import_module("linuxtools.pki")
