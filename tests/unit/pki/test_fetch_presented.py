@@ -32,10 +32,8 @@ def test_fetch_presented_refuse_un_hote_ou_un_port_invalide(
     assert executor.calls == []
 
 
-_SORTIE = (
-    "CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN=npm\n"
-    "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-)
+_BLOC = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+_SORTIE = f"CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN=npm\n{_BLOC}---\n"
 
 
 def test_fetch_presented_rend_la_chaine_malgre_le_code_1() -> None:
@@ -46,7 +44,7 @@ def test_fetch_presented_rend_la_chaine_malgre_le_code_1() -> None:
     pem = fetch_presented("127.0.0.1", 8443, server_name="NPM", executor=executor)
 
     # Assert
-    assert pem == _SORTIE.encode()
+    assert pem == _BLOC.encode()
     (appel,) = executor.calls
     assert appel.argv == (
         "/usr/bin/openssl",
@@ -105,3 +103,36 @@ def test_fetch_presented_sortie_non_utf8_leve_fetch_error() -> None:
     # Assert
     assert str(info.value) == "aucun certificat reçu de npm:443"
     assert isinstance(info.value.__cause__, UnicodeDecodeError)
+
+
+# Nom de certificat hostile : un faux bloc dont les « lignes » sont séparées par
+# des caractères que ``str.splitlines`` prendrait pour des fins de ligne.
+_CACHE = "-----BEGIN CERTIFICATE-----{0}AAAA{0}-----END CERTIFICATE-----{0}"
+
+
+@pytest.mark.parametrize(
+    "separateur", ["", " ", "\u2028", "\x85"], ids=["rien", "espace", "u2028", "x85"]
+)
+def test_fetch_presented_ne_rend_que_les_blocs_en_lignes_entieres(
+    separateur: str,
+) -> None:
+    # Arrange
+    piege = f" 0 s:O=x{separateur}{_CACHE.format(separateur)}"
+    sortie = f"{piege}\n{_BLOC}   i:O={_CACHE.format(separateur)}\n"
+    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=sortie)
+
+    # Act
+    pem = fetch_presented("npm", 443, server_name="npm", executor=executor)
+
+    # Assert
+    assert pem == _BLOC.encode()
+
+
+def test_fetch_presented_sans_bloc_entier_leve_fetch_error() -> None:
+    # Arrange : les marqueurs ne sont présents que dans un nom
+    sortie = f" 0 s:O={_CACHE.format(' ')}\n"
+    executor = ScriptedExecutor().on("/usr/bin/openssl", stdout=sortie)
+
+    # Act / Assert
+    with pytest.raises(FetchError, match="aucun certificat reçu"):
+        fetch_presented("npm", 443, server_name="npm", executor=executor)

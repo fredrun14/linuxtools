@@ -34,6 +34,13 @@ MAX_PEM_BYTES = 256 * 1024
 OPENSSL = "/usr/bin/openssl"
 FETCH_TIMEOUT_S = 10
 _MAX_PORT = 65535
+# Bloc PEM dont les marqueurs occupent une ligne entière. ``s_client`` affiche
+# aussi les noms des certificats, que le service choisit et où le lecteur PEM
+# trouverait un bloc au milieu d'une ligne. ``re.MULTILINE`` ne coupe que sur ``\n``.
+_PEM_BLOCK = re.compile(
+    r"^-----BEGIN CERTIFICATE-----$.*?^-----END CERTIFICATE-----$",
+    re.MULTILINE | re.DOTALL,
+)
 PUBLIC_BUNDLES = (
     Path("/etc/ssl/certs/ca-certificates.crt"),  # Debian, Fedora récente
     Path("/etc/ssl/certs/ca-bundle.crt"),  # Fedora
@@ -478,7 +485,7 @@ def fetch_presented(
         executor: Lance ``openssl``.
 
     Returns:
-        Sortie PEM non fiable, à passer à ``check``.
+        Blocs PEM présentés, non fiables, à passer à ``check``.
 
     Raises:
         ValueError: Hôte, port ou nom invalide.
@@ -503,6 +510,7 @@ def fetch_presented(
     except UnicodeDecodeError as exc:
         raise FetchError(failure) from exc
     # Code retour ignoré : un service mTLS rend 1 en montrant son certificat.
-    if "BEGIN CERTIFICATE" not in result.stdout:
+    blocks = _PEM_BLOCK.findall(result.stdout)
+    if not blocks:
         raise FetchError(failure)
-    return result.stdout.encode()
+    return "".join(f"{block}\n" for block in blocks).encode()
