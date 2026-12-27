@@ -17,9 +17,7 @@ from linuxtools.pki import deposit
 from linuxtools.pki.certificate import MAX_PEM_BYTES
 from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import SlotBusyError, SlotError
-
-# Compte courant : le seul qu'un test sans root peut servir.
-MOI = pwd.getpwuid(os.geteuid()).pw_name
+from tests.unit.pki.conftest import MOI
 
 
 @pytest.fixture
@@ -948,17 +946,17 @@ def test_open_refuse_un_octet_nul(dossier: Path, fichier: str, compte: str) -> N
         pass
 
 
-# 255 octets par nom, moins les 10 du temporaire « .<nom>.<8 caractères> ».
+# 255 octets par nom, moins les 20 du témoin « .<nom>.reloaded » et de son temporaire.
 @pytest.mark.parametrize(
     "nom",
     [
-        pytest.param("a" * 242 + ".pem", id="ascii-246"),
-        pytest.param("é" * 121 + ".pem", id="accents-246"),
+        pytest.param("a" * 232 + ".pem", id="ascii-236"),
+        pytest.param("é" * 116 + ".pem", id="accents-236"),
     ],
 )
 def test_open_refuse_un_nom_trop_long(dossier: Path, nom: str) -> None:
     """Un nom que le dépôt ne pourrait pas servir est refusé dès l'ouverture."""
-    assert len(nom.encode()) == 246
+    assert len(nom.encode()) == 236
 
     with (
         pytest.raises(SlotError, match="nom de fichier trop long"),
@@ -970,13 +968,13 @@ def test_open_refuse_un_nom_trop_long(dossier: Path, nom: str) -> None:
 @pytest.mark.parametrize(
     "nom",
     [
-        pytest.param("a" * 241 + ".pem", id="ascii-245"),
-        pytest.param("é" * 120 + "a.pem", id="accents-245"),
+        pytest.param("a" * 231 + ".pem", id="ascii-235"),
+        pytest.param("é" * 115 + "a.pem", id="accents-235"),
     ],
 )
 def test_replace_depose_le_plus_long_nom_admis(dossier: Path, nom: str) -> None:
     """À la borne, le dossier de travail et le temporaire tiennent encore."""
-    assert len(nom.encode()) == 245
+    assert len(nom.encode()) == 235
 
     with Slot.open(dossier / nom, MOI) as slot:
         slot.replace(CLE, CHAINE)
