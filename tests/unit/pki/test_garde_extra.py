@@ -76,9 +76,11 @@ def test_import_expose_l_api_publique() -> None:
         "Authority",
         "AuthorityError",
         "Cause",
+        "ConfigError",
         "Expected",
         "FetchError",
         "Pair",
+        "PkiConfig",
         "PkiError",
         "Refusal",
         "Slot",
@@ -92,6 +94,7 @@ def test_import_expose_l_api_publique() -> None:
         "Verdict",
         "check",
         "fetch_presented",
+        "load_config",
     ]
 
     # Act

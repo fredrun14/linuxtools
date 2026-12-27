@@ -29,3 +29,7 @@ class TokenError(PkiError):
 
 class StepError(PkiError):
     """``step`` a échoué, n'a pas répondu, ou n'a rien rendu d'exploitable."""
+
+
+class ConfigError(PkiError):
+    """Configuration d'un composant illisible, mal protégée ou invalide."""

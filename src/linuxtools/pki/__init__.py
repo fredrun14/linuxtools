@@ -23,9 +23,11 @@ from linuxtools.pki.certificate import (
     check,
     fetch_presented,
 )
+from linuxtools.pki.client import PkiConfig, load_config
 from linuxtools.pki.deposit import Slot
 from linuxtools.pki.exceptions import (
     AuthorityError,
+    ConfigError,
     FetchError,
     PkiError,
     SlotBusyError,
@@ -39,9 +41,11 @@ __all__ = [
     "Authority",
     "AuthorityError",
     "Cause",
+    "ConfigError",
     "Expected",
     "FetchError",
     "Pair",
+    "PkiConfig",
     "PkiError",
     "Refusal",
     "Slot",
@@ -55,4 +59,5 @@ __all__ = [
     "Verdict",
     "check",
     "fetch_presented",
+    "load_config",
 ]
