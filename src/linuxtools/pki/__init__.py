@@ -30,7 +30,9 @@ from linuxtools.pki.exceptions import (
     PkiError,
     SlotBusyError,
     SlotError,
+    TokenError,
 )
+from linuxtools.pki.step import Token
 
 __all__ = [
     "Authority",
@@ -43,6 +45,8 @@ __all__ = [
     "Slot",
     "SlotBusyError",
     "SlotError",
+    "Token",
+    "TokenError",
     "Usage",
     "Verdict",
     "check",

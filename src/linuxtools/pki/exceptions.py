@@ -21,3 +21,7 @@ class SlotError(PkiError):
 
 class SlotBusyError(SlotError):
     """Une autre opération est en cours sur cet emplacement."""
+
+
+class TokenError(PkiError):
+    """Jeton d'enrôlement absent, mal protégé, mal formé ou pour un autre usage."""
