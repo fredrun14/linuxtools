@@ -579,7 +579,7 @@ def test_jeton_et_cle_n_apparaissent_nulle_part_a_l_enrolement(
     pair = _ca(root_file, recorder).enroll(token, timedelta(hours=1), work)
 
     # Assert
-    assert "refus ***.***.***?***" in str(info.value)
+    assert "refus ***.***.*** ***" in str(info.value)
     assert "[31m" not in str(info.value)
     journal = str(logger.method_calls)
     assert "certificate" in journal
@@ -767,3 +767,69 @@ def test_stepca_ne_recopie_pas_une_adresse_avec_mot_de_passe(
         StepCa(url, root_file, FakeExecutor(), step=STEP)
 
     assert "secret-factice" not in _chain_of(info.value)
+
+
+# Sorties d'erreur relevées avec ``step`` 0.31.1.
+_CA_LINE = "✔ CA: https://localhost:19443\n"
+_HINT = "Re-run with STEPDEBUG=1 for more info.\n"
+_TOO_LONG = (
+    "The request was forbidden by the certificate authority: requested duration of "
+    "720h1m0s is more than the authorized maximum certificate duration of 168h1m0s."
+)
+_UNAUTHORIZED = (
+    "The request lacked necessary authorization to be completed. Please see the "
+    "certificate authority logs for more info."
+)
+_BAD_ROOT = (
+    "client GET https://localhost:19443/health failed: tls: failed to verify "
+    "certificate: x509: certificate signed by unknown authority"
+)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "shown"),
+    [
+        pytest.param(f"{_CA_LINE}{_TOO_LONG}\n{_HINT}", _TOO_LONG, id="duree"),
+        pytest.param(
+            f"{_CA_LINE}{_UNAUTHORIZED}\n{_HINT}", _UNAUTHORIZED, id="non-autorise"
+        ),
+        pytest.param(f"{_BAD_ROOT}\n", _BAD_ROOT, id="racine"),
+        pytest.param("première\n\nseconde\n", "première seconde", id="jointes"),
+        pytest.param(f"{_CA_LINE}{_HINT}", "aucun détail", id="rien-d-utile"),
+        pytest.param("", "aucun détail", id="vide"),
+    ],
+)
+def test_message_de_step_garde_la_cause(
+    root_file: Path, stderr: str, shown: str
+) -> None:
+    """Sans les lignes d'habillage, la cause tient dans le message."""
+    ca = _ca(root_file, FakeExecutor(code=1, stderr=stderr))
+
+    with pytest.raises(StepError) as info:
+        ca.health()
+
+    assert str(info.value) == f"{URL} : step a échoué (code 1) : {shown}"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "suffix"),
+    [
+        pytest.param(
+            "[Errno 2] No such file or directory: '/usr/bin/env'",
+            " ([Errno 2] No such file or directory: '/usr/bin/env')",
+            id="lancement-impossible",
+        ),
+        pytest.param("", "", id="muet"),
+        pytest.param(_CA_LINE, "", id="habillage-seul"),
+    ],
+)
+def test_message_du_code_moins_un_joint_la_cause(
+    root_file: Path, stderr: str, suffix: str
+) -> None:
+    """Le code -1 couvre aussi un lancement impossible : sa cause est jointe."""
+    ca = _ca(root_file, FakeExecutor(code=-1, stderr=stderr))
+
+    with pytest.raises(StepError) as info:
+        ca.health()
+
+    assert str(info.value) == f"{URL} : aucune réponse en 30 s{suffix}"

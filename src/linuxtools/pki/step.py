@@ -33,6 +33,8 @@ _JWT = re.compile(r"[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 # Séquences de couleur que ``step`` écrit même hors d'un terminal.
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# Lignes d'habillage de ``step`` : elles repousseraient la cause hors du message.
+_NOISE = ("✔", "Re-run with STEPDEBUG")
 _UNREADABLE = "jeton illisible : ce n'est pas un jeton d'enrôlement de step"
 
 
@@ -280,15 +282,18 @@ class StepCa:
         if result is None:
             msg = f"{self._url} : réponse illisible de step"
             raise StepError(msg)
+        if not result.return_code:
+            return
+        cause = _clean(result.stderr, token)
+        # -1 : délai dépassé, mais aussi lancement impossible, que la cause dit.
         if result.return_code == -1:
             msg = f"{self._url} : aucune réponse en {STEP_TIMEOUT_S} s"
-            raise StepError(msg)
-        if result.return_code:
-            msg = (
-                f"{self._url} : step a échoué (code {result.return_code}) : "
-                f"{_clean(result.stderr, token)}"
-            )
-            raise StepError(msg)
+            raise StepError(f"{msg} ({cause})" if cause else msg)
+        msg = (
+            f"{self._url} : step a échoué (code {result.return_code}) : "
+            f"{cause or 'aucun détail'}"
+        )
+        raise StepError(msg)
 
 
 @contextmanager
@@ -306,12 +311,18 @@ def _scratch(work: Path) -> Iterator[Path]:
 
 
 def _clean(output: str, token: str) -> str:
-    """Sortie de ``step``, non fiable : sans couleur ni jeton, affichable et bornée."""
+    """Sortie de ``step``, non fiable, mise en forme pour un message.
+
+    Sans couleur, ni jeton, ni habillage ; une seule ligne, affichable et bornée.
+    """
     text = _ANSI.sub("", output)
     # Partie par partie : la CA ou ``step`` peut n'en répéter qu'une.
     for part in filter(None, token.split(".")):
         text = text.replace(part, "***")
-    return _printable(text.strip())
+    lines = (line.strip() for line in text.splitlines())
+    return _printable(
+        " ".join(line for line in lines if line and not line.startswith(_NOISE))
+    )
 
 
 def _read_pair(crt: Path, key: Path) -> Pair:
