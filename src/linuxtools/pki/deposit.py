@@ -1,0 +1,157 @@
+"""Dépôt d'une clé et de son certificat dans un emplacement protégé."""
+
+import fcntl
+import os
+import pwd
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Self
+
+from linuxtools.pki.certificate import MAX_PEM_BYTES
+from linuxtools.pki.exceptions import SlotBusyError, SlotError
+
+# Un niveau du chemin : un dossier, jamais un lien.
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Droits d'écriture du groupe et des autres. Une ACL qui donne l'écriture à un
+# compte apparaît dans les droits du groupe (masque ACL) : elle est vue ici.
+_OPEN_TO_OTHERS = stat.S_IWGRP | stat.S_IWOTH
+
+
+class Slot:
+    """Emplacement protégé d'une clé et de son certificat, dans un seul PEM.
+
+    S'obtient par ``Slot.open``, jamais directement. Un dossier par composant :
+    le verrou porte sur le dossier.
+    """
+
+    def __init__(self, path: Path, dir_fd: int) -> None:
+        """Réservé à ``open``, qui a contrôlé et verrouillé l'emplacement."""
+        self._path = path
+        self._dir_fd = dir_fd
+
+    def read(self) -> bytes | None:
+        """Contenu en place, non jugé ; None si l'emplacement est libre.
+
+        Returns:
+            Au plus ``MAX_PEM_BYTES + 1`` octets : un contenu trop gros reste
+            reconnaissable, sans être chargé en entier.
+
+        Raises:
+            SlotError: Fichier en place impossible à lire.
+        """
+        try:
+            fd = os.open(
+                self._path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self._dir_fd
+            )
+            with os.fdopen(fd, "rb") as file:
+                return file.read(MAX_PEM_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            msg = f"{self._path} : lecture impossible ({exc.strerror})"
+            raise SlotError(msg) from exc
+
+    @classmethod
+    @contextmanager
+    def open(cls, path: Path, owner: str) -> Iterator[Self]:
+        """Contrôle l'emplacement et le verrouille ; n'écrit rien.
+
+        Args:
+            path: Fichier PEM, en chemin absolu ; son dossier doit exister.
+            owner: Compte qui lira le fichier.
+
+        Yields:
+            L'emplacement, verrouillé jusqu'à la sortie du contexte.
+
+        Raises:
+            SlotBusyError: Une autre opération est en cours.
+            SlotError: Chemin non protégé, ou compte impossible à servir.
+        """
+        if not path.is_absolute() or ".." in path.parts or not path.name:
+            msg = f"{path} : il faut un fichier en chemin absolu, sans « .. »"
+            raise SlotError(msg)
+        _check_account(owner)
+        dir_fd = _open_protected(path.parent)
+        try:
+            _lock(dir_fd, path)
+            _check_in_place(dir_fd, path)
+            yield cls(path, dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
+def _check_account(owner: str) -> None:
+    """Refuse un compte auquel le fichier ne pourrait pas être donné."""
+    try:
+        account = pwd.getpwnam(owner)
+    except KeyError as exc:
+        msg = f"{owner} : compte inconnu"
+        raise SlotError(msg) from exc
+    euid = os.geteuid()
+    if euid not in (0, account.pw_uid):
+        msg = f"{owner} : seul root peut donner le fichier à un autre compte"
+        raise SlotError(msg)
+
+
+def _open_protected(directory: Path) -> int:
+    """Ouvre le dossier après contrôle de chaque niveau, depuis la racine."""
+    # Chaque niveau est ouvert depuis le précédent et aucun n'est modifiable par
+    # un autre compte que root (ou le compte courant) : le chemin contrôlé reste
+    # donc sûr ensuite, et peut être repris tel quel.
+    level = Path(directory.anchor)
+    try:
+        fd = os.open(level, _DIR_FLAGS)
+        try:
+            for name in directory.parts[1:]:
+                _check_level(fd, level, last=False)
+                level /= name
+                child = os.open(name, _DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            _check_level(fd, level, last=True)
+        except BaseException:
+            os.close(fd)
+            raise
+    except OSError as exc:
+        msg = f"{level} : dossier absent, illisible ou lien ({exc.strerror})"
+        raise SlotError(msg) from exc
+    return fd
+
+
+def _check_level(fd: int, level: Path, *, last: bool) -> None:
+    """Refuse un niveau qu'un autre compte pourrait modifier."""
+    info = os.fstat(fd)
+    if info.st_uid not in (0, os.geteuid()):
+        msg = f"{level} : appartient à un autre compte"
+        raise SlotError(msg)
+    # Seule exception : un parent de root avec le bit « sticky », comme /tmp,
+    # où nul ne renomme ni ne retire l'entrée d'un autre.
+    sticky = not last and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+    if info.st_mode & _OPEN_TO_OTHERS and not sticky:
+        msg = f"{level} : ouvert en écriture au groupe ou aux autres"
+        raise SlotError(msg)
+
+
+def _lock(dir_fd: int, path: Path) -> None:
+    """Verrouille le dossier sans attendre ; la fermeture rend le verrou."""
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        msg = f"{path} : une autre opération est en cours sur cet emplacement"
+        raise SlotBusyError(msg) from exc
+
+
+def _check_in_place(dir_fd: int, path: Path) -> None:
+    """Refuse, à la place du fichier, autre chose qu'un fichier ordinaire."""
+    try:
+        mode = os.lstat(path.name, dir_fd=dir_fd).st_mode
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        msg = f"{path} : fichier impossible à examiner ({exc.strerror})"
+        raise SlotError(msg) from exc
+    if not stat.S_ISREG(mode):
+        msg = f"{path} : pas un fichier ordinaire"
+        raise SlotError(msg)

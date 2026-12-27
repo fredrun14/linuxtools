@@ -1,4 +1,4 @@
-"""Contrôle de certificats X.509 (extra ``pki``)."""
+"""Contrôle et dépôt de certificats X.509 (extra ``pki``)."""
 
 try:
     # Sonde de la seule dépendance externe de l'extra : un import interne en
@@ -23,7 +23,14 @@ from linuxtools.pki.certificate import (
     check,
     fetch_presented,
 )
-from linuxtools.pki.exceptions import AuthorityError, FetchError, PkiError
+from linuxtools.pki.deposit import Slot
+from linuxtools.pki.exceptions import (
+    AuthorityError,
+    FetchError,
+    PkiError,
+    SlotBusyError,
+    SlotError,
+)
 
 __all__ = [
     "Authority",
@@ -33,6 +40,9 @@ __all__ = [
     "FetchError",
     "PkiError",
     "Refusal",
+    "Slot",
+    "SlotBusyError",
+    "SlotError",
     "Usage",
     "Verdict",
     "check",
