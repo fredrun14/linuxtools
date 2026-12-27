@@ -8,6 +8,7 @@ Chaque test lance sa propre CA jetable sur ``127.0.0.1``, clés et journal dans
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import time
@@ -21,6 +22,7 @@ import pytest
 from cryptography import x509
 
 from linuxtools.commands.runner import LinuxCommandExecutor
+from linuxtools.logging.base import Logger
 from linuxtools.logging.stderr_logger import StderrLogger
 from linuxtools.pki import (
     Authority,
@@ -495,3 +497,128 @@ def test_renew_expire_demande_un_reenrolement(ca: StepServer, site: PkiConfig) -
     assert outcome.status is Status.UNUSABLE, outcome.message
     assert site.pem.read_bytes() == before
     assert "path=/rekey" not in ca.requests()
+
+
+def _paths(journal: str) -> set[str]:
+    """Chemins des requêtes lues dans un extrait du journal de la CA."""
+    return set(re.findall(r"path=(\S+)", journal))
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    """Contenu d'un dossier de poste ; un sous-dossier fait échouer la lecture."""
+    return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+def test_simulation_ne_demande_rien_a_la_ca(
+    ca: StepServer, site: PkiConfig, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    token = ca.token()
+    toml, secret = _cli_files(site, token)
+    folder = site.pem.parent
+    before, start = _files(folder), len(ca.requests())
+
+    # Act : enrôlement simulé
+    code = main(["enroll", toml, "--token-file", secret, "--dry-run"])
+
+    # Assert
+    assert code == 0, capfd.readouterr().err
+    assert _paths(ca.requests()[start:]) == {"/health"}
+    assert _files(folder) == before
+
+    # Le jeton n'a pas servi : il enrôle ensuite pour de vrai.
+    assert _enroll(site, token).status is Status.DEPOSITED
+
+    # Act : renouvellement simulé, dans la marge
+    before, start = _files(folder), len(ca.requests())
+    outcome = renew(
+        site,
+        LinuxCommandExecutor(dry_run=True),
+        StderrLogger(),
+        dry_run=True,
+        now=datetime.now(UTC) + timedelta(hours=100),
+    )
+
+    # Assert
+    assert outcome.status is Status.SIMULATED, outcome.message
+    assert _paths(ca.requests()[start:]) == {"/health"}
+    assert _files(folder) == before
+
+    # Act : la commande, hors marge
+    start = len(ca.requests())
+    code = main(["renew", toml, "--dry-run"])
+
+    # Assert
+    assert code == 0, capfd.readouterr().err
+    assert _paths(ca.requests()[start:]) == set()
+    assert _files(folder) == before
+
+
+class _Recorder(Logger):
+    """Garde toutes les lignes, quel que soit leur niveau."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def log_info(self, message: str) -> None:
+        self.lines.append(message)
+
+    def log_warning(self, message: str) -> None:
+        self.lines.append(message)
+
+    def log_error(self, message: str) -> None:
+        self.lines.append(message)
+
+
+# Le journal de la CA contient le jeton (``ott=``) : il est hors de ce contrôle,
+# sa protection relève de l'hébergement de la CA.
+def test_ni_jeton_ni_cle_ne_sortent(
+    tmp_path: Path,
+    ca: StepServer,
+    site: PkiConfig,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # Arrange
+    token = ca.token()
+    toml, secret = _cli_files(site, token)
+    recorder = _Recorder()
+    executor = LinuxCommandExecutor(logger=recorder)
+    loaded = Token.parse(token, site.name)
+
+    # Act : enrôlement, rejeu, renouvellement, puis la commande
+    first = enroll(site, loaded, executor, recorder)
+    old = site.pem.read_bytes()
+    replay = enroll(_config(tmp_path / "second", ca), loaded, executor, recorder)
+    later = datetime.now(UTC) + timedelta(hours=100)
+    renewed = renew(site, executor, recorder, now=later)
+    refused = main(
+        ["enroll", toml, "--token-file", secret, "--replace"], executor=executor
+    )
+    idle = main(["renew", toml], executor=executor)
+
+    # Assert
+    assert [item.status for item in (first, replay, renewed)] == [
+        Status.DEPOSITED,
+        Status.FAILED,
+        Status.DEPOSITED,
+    ]
+    assert (refused, idle) == (1, 0)
+    console = capfd.readouterr()
+    output = "\n".join(
+        [
+            *recorder.lines,
+            *(item.message for item in (first, replay, renewed)),
+            repr(loaded),
+            console.out,
+            console.err,
+        ]
+    )
+    # Les lignes des commandes et de la console sont bien là : contrôle non vide.
+    assert "certificate npm" in output
+    assert "ca rekey" in output
+    assert "pki npm" in console.err
+    secrets = token.split(".")
+    for content in (old, site.pem.read_bytes()):
+        secrets += [line.decode() for line in _key_lines(content)]
+    for value in secrets:
+        assert value not in output
