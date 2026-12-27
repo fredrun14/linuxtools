@@ -4238,11 +4238,14 @@ linuxtools-pki renew /etc/npm-client/pki.toml
 
 - **Alerte** : surveiller **tout code non nul**, pas seulement 1 et 3.
 - **Jeton** : jamais en argument. Un argument qui en contient un est refusé sans être recopié.
+  Son fichier est en `0600` et appartient au compte qui lance la commande.
 - **`enroll`** refuse d'écraser une paire sans `--replace`. Si le certificat est refusé ou le
   dépôt échoue après l'émission, le jeton est consommé : en créer un autre.
 - **`renew`** garde la durée du certificat en place : après un changement de `duration`,
   refaire `enroll --replace`. Un certificat reçu avec la même clé publique, ou expirant avant
   celui en place, est refusé : la paire reste.
+- **Maximum de la CA** : l'abaisser ne raccourcit pas les certificats que `renew` obtient ;
+  il faut `enroll --replace`.
 - **`--dry-run`** contrôle et interroge la CA sans rien demander ni écrire ; le jeton reste
   utilisable.
 - **Rechargement** : la commande (chemin absolu, sans shell) doit rendre la main sous 30 s.
@@ -4253,6 +4256,32 @@ linuxtools-pki renew /etc/npm-client/pki.toml
   pour les autres, dossiers parents compris.
 
 ### Depuis Python
+
+Préférer `enroll` et `renew`, qui contrôlent la clé et la durée avant de déposer :
+
+```python
+from pathlib import Path
+
+from linuxtools.commands import LinuxCommandExecutor
+from linuxtools.logging import StderrLogger
+from linuxtools.pki import Token, enroll, load_config, renew
+
+config = load_config(Path("/etc/npm-client/pki.toml"))
+executor = LinuxCommandExecutor()
+
+# Premier certificat ; « replace=True » pour remplacer la paire en place
+token = Token.load(Path("/root/jeton"), config.name)
+outcome = enroll(config, token, executor, StderrLogger())
+
+# Ensuite, régulièrement
+outcome = renew(config, executor, StderrLogger())
+if not outcome:  # « outcome.status » dit l'issue, « outcome.message » la cause
+    raise SystemExit(1)
+```
+
+Un exécuteur en simulation (`dry_run=True`) exige aussi `dry_run=True` à `enroll` et `renew`.
+
+Contrôler un certificat :
 
 ```python
 from pathlib import Path
