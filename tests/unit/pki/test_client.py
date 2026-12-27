@@ -1219,3 +1219,35 @@ def test_rechargement_est_note_au_plus_long_nom_admis(
 
     # Assert
     assert outcome.status is Status.DEPOSITED, outcome.message
+
+
+@pytest.mark.parametrize("operation", ["enroll", "renew"])
+def test_rechargement_en_echec_reste_dit_si_le_dossier_de_travail_reste(
+    config: PkiConfig,
+    root: Issued,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    """L'échec de sortie de ``Slot`` ne remplace pas la cause du rechargement."""
+    # Arrange
+    config = replace(config, reload=RELOAD)
+    leaf = _leaf(root)
+    executor = FakeStep(leaf, reload_code=1, reload_stderr="unité inconnue\n")
+    if operation == "renew":
+        _in_place(config, _leaf(root, age=OLD))
+    _keep_work_dir(config, monkeypatch)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    if operation == "enroll":
+        outcome = enroll(config, _token(root), executor, logger)
+    else:
+        outcome = renew(config, executor, logger)
+
+    # Assert
+    cause = "rechargement en échec (code 1) : unité inconnue"
+    assert outcome.status is Status.FAILED
+    assert "dossier de travail non supprimé" in outcome.message
+    assert cause in outcome.message
+    assert outcome.serial == format(leaf.cert.serial_number, "x")
+    assert cause in logger.mock_calls[0][1][0]

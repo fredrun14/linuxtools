@@ -269,9 +269,16 @@ class Outcome:
 
 @dataclass
 class _InPlace:
-    """Certificat accepté dont la paire est en place : dit dans un échec."""
+    """Ce qu'un échec survenu après coup doit encore dire.
+
+    Attributes:
+        certificate: Certificat accepté dont la paire est en place.
+        reload_cause: Échec du rechargement, qu'une erreur à la sortie de
+            ``Slot`` ferait perdre avec le résultat.
+    """
 
     certificate: x509.Certificate | None = None
+    reload_cause: str | None = None
 
 
 def enroll(  # noqa: PLR0913 - quatre objets reçus et deux options nommées
@@ -288,7 +295,9 @@ def enroll(  # noqa: PLR0913 - quatre objets reçus et deux options nommées
     Args:
         config: Réglages du composant.
         token: Jeton d'enrôlement, consommé dès que la CA l'a reçu.
-        executor: Lance ``step`` et la commande de rechargement.
+        executor: Lance ``step`` et la commande de rechargement. Un exécuteur en
+            simulation est interdit sans ``dry_run=True`` : ``step`` ne serait pas
+            lancé et le jeton serait dit peut-être consommé.
         logger: Reçoit une ligne par opération, sans secret.
         replace: Remplace la paire en place, s'il y en a une.
         dry_run: Contrôle tout, interroge la CA, mais n'écrit ni ne demande rien.
@@ -341,7 +350,7 @@ def _enroll(  # noqa: PLR0913 - mêmes paramètres que ``enroll``
                 raise
             msg = f"{exc} ; le jeton est consommé : en créer un autre"
             raise PkiError(msg) from exc
-        return _deposited(config, certificate, executor)
+        return _deposited(config, certificate, executor, in_place)
 
 
 def _authority(config: PkiConfig, executor: CommandExecutor) -> tuple[StepCa, Expected]:
@@ -436,13 +445,17 @@ def _deposit(
 
 
 def _deposited(
-    config: PkiConfig, certificate: x509.Certificate, executor: CommandExecutor
+    config: PkiConfig,
+    certificate: x509.Certificate,
+    executor: CommandExecutor,
+    in_place: _InPlace,
 ) -> Outcome:
     """Recharge le service, s'il y a lieu, après un dépôt."""
     message = f"paire déposée dans {config.pem}"
     if _reload_due(config, certificate):
         cause = _reload(config, certificate, executor)
         if cause:
+            in_place.reload_cause = cause
             return _outcome(Status.RELOAD_FAILED, f"{message} ; {cause}", certificate)
     return _outcome(Status.DEPOSITED, message, certificate)
 
@@ -510,8 +523,11 @@ def _outcome(
 
 
 def _failure(error: PkiError, in_place: _InPlace) -> Outcome:
-    """Échec : la cause, puis les notes ajoutées à la sortie de ``Slot``."""
-    message = " ; ".join([str(error), *getattr(error, "__notes__", [])])
+    """Échec : la cause, les notes ajoutées par ``Slot``, puis le rechargement."""
+    causes = [str(error), *getattr(error, "__notes__", [])]
+    if in_place.reload_cause:
+        causes.append(in_place.reload_cause)
+    message = " ; ".join(causes)
     return _outcome(Status.FAILED, message, in_place.certificate)
 
 
@@ -542,7 +558,9 @@ def renew(
 
     Args:
         config: Réglages du composant ; ``duration`` ne sert qu'à l'enrôlement.
-        executor: Lance ``step`` et la commande de rechargement.
+        executor: Lance ``step`` et la commande de rechargement. Un exécuteur en
+            simulation est interdit sans ``dry_run=True`` : un rechargement dû
+            serait noté fait et dit réussi sans avoir été lancé.
         logger: Reçoit une ligne par opération, sans secret.
         dry_run: Contrôle tout, interroge la CA, mais n'écrit ni ne demande rien.
         now: Instant du contrôle, avec fuseau ; maintenant par défaut.
@@ -602,7 +620,7 @@ def _renew(
         # Jugé après l'émission : le nouveau certificat peut commencer à l'instant.
         new = _accept(pair, expected, lifetime, now or datetime.now(UTC))
         _deposit(slot, pair, new, in_place)
-        return _deposited(config, new, executor)
+        return _deposited(config, new, executor, in_place)
 
 
 def _split(content: bytes) -> Pair:
