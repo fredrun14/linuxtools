@@ -5,6 +5,7 @@ Chaque test lance sa propre CA jetable sur ``127.0.0.1``, clés et journal dans
 ``LINUXTOOLS_STEP_DIR`` (``tests/integration/fetch_step.sh``).
 """
 
+import base64
 import json
 import os
 import pwd
@@ -274,8 +275,10 @@ def test_enroll_donne_un_certificat_client_accepte(
     # Limite : chercher la clé chez la CA prouve l'absence de trace dans ses
     # fichiers et son journal, pas l'absence d'envoi.
     stored = [path.read_bytes() for path in ca.home.rglob("*") if path.is_file()]
-    for line in _key_lines(content):
-        assert not any(line in data for data in stored)
+    lines = _key_lines(content)
+    # En base64, ligne par ligne, puis décodée (DER).
+    for form in (*lines, base64.b64decode(b"".join(lines))):
+        assert not any(form in data for data in stored)
 
 
 def test_renew_ne_change_la_paire_que_dans_la_marge(
