@@ -13,3 +13,11 @@ class AuthorityError(PkiError):
 
 class FetchError(PkiError):
     """Aucun certificat obtenu du service interrogé."""
+
+
+class SlotError(PkiError):
+    """Emplacement refusé, ou dépôt impossible."""
+
+
+class SlotBusyError(SlotError):
+    """Une autre opération est en cours sur cet emplacement."""
