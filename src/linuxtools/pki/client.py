@@ -11,15 +11,17 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 
 from linuxtools.commands.base import CommandExecutor
+from linuxtools.filesystem.atomic import write_bytes_atomic
 from linuxtools.logging.base import Logger
 from linuxtools.pki.certificate import (
     Authority,
     Expected,
     Usage,
     _dns_name,
+    _printable,
     check,
 )
 from linuxtools.pki.deposit import _OPEN_TO_OTHERS, Slot, _open_protected
@@ -33,6 +35,7 @@ _OPTIONAL = ("duration", "renew_after", "reload", "step")
 _HOURS = re.compile(r"([1-9][0-9]{0,3})h")
 # La CA accorde un peu plus que demandé (168 h 01 pour 168 h).
 _DURATION_MARGIN = timedelta(minutes=5)
+RELOAD_TIMEOUT_S = 30
 
 
 @dataclass(frozen=True)
@@ -309,8 +312,7 @@ def _enroll(  # noqa: PLR0913 - mêmes paramètres que ``enroll``
             msg = f"{exc} ; le jeton est consommé : en créer un autre"
             raise PkiError(msg) from exc
         _deposit(slot, pair, certificate, in_place)
-        message = f"paire déposée dans {config.pem}"
-        return _outcome(Status.DEPOSITED, message, certificate)
+        return _deposited(config, certificate, executor)
 
 
 def _authority(config: PkiConfig, executor: CommandExecutor) -> tuple[StepCa, Expected]:
@@ -391,6 +393,63 @@ def _deposit(
             in_place.certificate = certificate
         raise
     in_place.certificate = certificate
+
+
+def _deposited(
+    config: PkiConfig, certificate: x509.Certificate, executor: CommandExecutor
+) -> Outcome:
+    """Recharge le service, s'il y a lieu, après un dépôt."""
+    message = f"paire déposée dans {config.pem}"
+    if _reload_due(config, certificate):
+        cause = _reload(config, certificate, executor)
+        if cause:
+            return _outcome(Status.RELOAD_FAILED, f"{message} ; {cause}", certificate)
+    return _outcome(Status.DEPOSITED, message, certificate)
+
+
+def _witness(config: PkiConfig) -> Path:
+    """Témoin du dernier certificat pris en compte, à côté de la paire."""
+    return config.pem.with_name(f".{config.pem.name}.reloaded")
+
+
+def _fingerprint(certificate: x509.Certificate) -> bytes:
+    """Contenu du témoin : empreinte SHA-256 du certificat."""
+    return f"{certificate.fingerprint(hashes.SHA256()).hex()}\n".encode()
+
+
+def _reload_due(config: PkiConfig, certificate: x509.Certificate) -> bool:
+    """Vrai si une commande est déclarée et n'a pas réussi pour ce certificat."""
+    if not config.reload:
+        return False
+    try:
+        noted = _witness(config).read_bytes()
+    except OSError:
+        return True
+    return noted != _fingerprint(certificate)
+
+
+def _reload(
+    config: PkiConfig, certificate: x509.Certificate, executor: CommandExecutor
+) -> str | None:
+    """Lance la commande et note le certificat rechargé ; rend la cause d'un échec."""
+    try:
+        result = executor.run([*config.reload], stdin="", timeout=RELOAD_TIMEOUT_S)
+    except UnicodeDecodeError:
+        return "rechargement en échec : sortie illisible de la commande"
+    if result.return_code:
+        detail = _printable(" ".join(result.stderr.split()))
+        return (
+            f"rechargement en échec (code {result.return_code}) : "
+            f"{detail or 'aucun détail'}"
+        )
+    try:
+        write_bytes_atomic(_witness(config), _fingerprint(certificate))
+    except OSError as exc:
+        return (
+            f"service rechargé, mais non noté ({exc.strerror}) : la commande sera "
+            "relancée"
+        )
+    return None
 
 
 def _outcome(

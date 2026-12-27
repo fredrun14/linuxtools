@@ -249,7 +249,11 @@ class FakeStep(CommandExecutor):
         chain: bytes | None = None,
         code: int = 0,
         stderr: str = "",
+        reload_code: int = 0,
+        reload_stderr: str = "",
     ) -> None:
+        self.reload_code, self.reload_stderr = reload_code, reload_stderr
+        self.reloads: list[tuple[list[str], str | None, int | None]] = []
         self.key = issued.key_pem if key is None else key
         self.chain = issued.pem if chain is None else chain
         self.code, self.stderr = code, stderr
@@ -271,6 +275,11 @@ class FakeStep(CommandExecutor):
         stdin: str | None = None,
     ) -> CommandResult:
         self.commands.append(command)
+        if command[0] != "/usr/bin/env":
+            self.reloads.append((command, stdin, timeout))
+            code = self.reload_code
+            stderr = self.reload_stderr
+            return CommandResult(tuple(command), code, "", stderr, code == 0, 0.0)
         outputs: list[str] = []
         if command[6] == "certificate":
             outputs = command[8:10]
@@ -679,3 +688,122 @@ def test_resultat_journalise_nom_serie_expiration(
     (call,) = logger.mock_calls
     assert call[0] == "log_error"
     assert f"npm : {Status.FAILED}" in call[1][0]
+
+
+RELOAD = ("/usr/bin/systemctl", "reload", "nginx")
+
+
+def _witness(config: PkiConfig) -> Path:
+    return config.pem.parent / ".npm.pem.reloaded"
+
+
+def _noted(leaf: Issued) -> str:
+    """Empreinte attendue dans le témoin."""
+    return f"{leaf.cert.fingerprint(hashes.SHA256()).hex()}\n"
+
+
+class UnreadableReload(FakeStep):
+    """La commande de rechargement écrit une sortie qui n'est pas du texte."""
+
+    def run(
+        self,
+        command: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: int | None = None,
+        *,
+        probe: bool = False,
+        stdin: str | None = None,
+    ) -> CommandResult:
+        if command[0] != "/usr/bin/env":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "octet refusé")
+        return super().run(command, env, cwd, timeout, probe=probe, stdin=stdin)
+
+
+@pytest.mark.parametrize(
+    ("forge", "cause"),
+    [
+        pytest.param(
+            lambda leaf: FakeStep(
+                leaf, reload_code=1, reload_stderr="unité\n\x1binconnue\n"
+            ),
+            "code 1) : unité ?inconnue",
+            id="code-1",
+        ),
+        pytest.param(
+            lambda leaf: FakeStep(leaf, reload_code=-1),
+            "code -1) : aucun détail",
+            id="delai",
+        ),
+        pytest.param(UnreadableReload, "sortie illisible", id="sortie"),
+    ],
+)
+def test_rechargement_en_echec_est_signale(
+    config: PkiConfig, root: Issued, forge: Forge, cause: str
+) -> None:
+    """La paire est déposée, l'échec est dit et le témoin reste absent."""
+    # Arrange
+    leaf = _leaf(root)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = enroll(replace(config, reload=RELOAD), _token(root), forge(leaf), logger)
+
+    # Assert
+    assert outcome.status is Status.RELOAD_FAILED
+    assert not outcome
+    assert cause in outcome.message
+    assert outcome.serial == format(leaf.cert.serial_number, "x")
+    assert config.pem.read_bytes() == leaf.key_pem + leaf.pem
+    assert not _witness(config).exists()
+    assert logger.mock_calls[0][0] == "log_error"
+
+
+@pytest.mark.parametrize("before", [None, "ancienne empreinte\n"])
+def test_rechargement_reussi_est_note(
+    config: PkiConfig, root: Issued, before: str | None
+) -> None:
+    """Commande lancée sans shell, avec un délai ; l'empreinte est notée."""
+    # Arrange : sans témoin, puis avec celui d'un certificat précédent
+    if before:
+        _witness(config).write_text(before, encoding="ascii")
+    leaf = _leaf(root)
+    executor = FakeStep(leaf)
+
+    # Act
+    outcome = enroll(
+        replace(config, reload=RELOAD), _token(root), executor, MagicMock()
+    )
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED
+    assert executor.reloads == [(list(RELOAD), "", 30)]
+    assert _witness(config).read_text(encoding="ascii") == _noted(leaf)
+
+
+def test_sans_commande_rien_n_est_lance(config: PkiConfig, root: Issued) -> None:
+    """Aucun rechargement déclaré : ni commande ni témoin."""
+    executor = FakeStep(_leaf(root))
+
+    outcome = enroll(config, _token(root), executor, MagicMock())
+
+    assert outcome.status is Status.DEPOSITED
+    assert executor.reloads == []
+    assert not _witness(config).exists()
+
+
+def test_rechargement_non_note_est_signale(config: PkiConfig, root: Issued) -> None:
+    """Service rechargé mais témoin impossible à écrire : la commande repassera."""
+    # Arrange : un dossier occupe la place du témoin
+    _witness(config).mkdir()
+    executor = FakeStep(_leaf(root))
+
+    # Act
+    outcome = enroll(
+        replace(config, reload=RELOAD), _token(root), executor, MagicMock()
+    )
+
+    # Assert
+    assert outcome.status is Status.RELOAD_FAILED
+    assert "rechargé, mais non noté" in outcome.message
+    assert len(executor.reloads) == 1
