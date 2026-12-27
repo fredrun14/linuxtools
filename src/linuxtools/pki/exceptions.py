@@ -1,0 +1,15 @@
+"""Exceptions du module pki."""
+
+from linuxtools.errors.exceptions import ApplicationError
+
+
+class PkiError(ApplicationError):
+    """Exception de base des erreurs du module pki."""
+
+
+class AuthorityError(PkiError):
+    """Autorité attendue absente, illisible ou qui n'est pas une CA."""
+
+
+class FetchError(PkiError):
+    """Aucun certificat obtenu du service interrogé."""

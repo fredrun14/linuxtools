@@ -1,0 +1,22 @@
+"""Contrôle de certificats X.509 (extra ``pki``)."""
+
+try:
+    # Sonde de la seule dépendance externe de l'extra : un import interne en
+    # échec ne doit pas être présenté comme un extra manquant.
+    import cryptography  # noqa: F401 - sonde de présence de l'extra
+except ModuleNotFoundError as exc:
+    msg = (
+        f"Le module « {exc.name} » est absent : l'extra « pki » est requis. "
+        "Venv : pip install 'linuxtools[pki]' ; commande installée par "
+        'uv tool : uv tool install "linuxtools[pki] @ '
+        'git+https://git.ricfasohel.fr/fred/linuxtools.git@vX.Y.Z"'
+    )
+    raise ModuleNotFoundError(msg, name=exc.name) from exc
+
+from linuxtools.pki.exceptions import AuthorityError, FetchError, PkiError
+
+__all__ = [
+    "AuthorityError",
+    "FetchError",
+    "PkiError",
+]

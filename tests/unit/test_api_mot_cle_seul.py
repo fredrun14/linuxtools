@@ -68,10 +68,18 @@ _PAQUET = "linuxtools"
 
 # Extras optionnels dont l'absence est tolérée (noms d'import) : requests
 # (extra ``http``), pydantic (``validation``), dotenv et keyring
-# (``credentials``), Cryptodome et argon2 (``keepass``). Tout autre import tiers
-# manquant est une faute, pas un extra.
+# (``credentials``), Cryptodome et argon2 (``keepass``), cryptography (``pki``).
+# Tout autre import tiers manquant est une faute, pas un extra.
 _EXTRAS_CONNUS = frozenset(
-    {"requests", "pydantic", "dotenv", "keyring", "Cryptodome", "argon2"}
+    {
+        "requests",
+        "pydantic",
+        "dotenv",
+        "keyring",
+        "Cryptodome",
+        "argon2",
+        "cryptography",
+    }
 )
 
 
