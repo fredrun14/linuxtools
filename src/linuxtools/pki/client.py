@@ -387,9 +387,20 @@ def _accept(
         if longest is not None and lifetime > longest + _DURATION_MARGIN:
             causes.append(f"durée trop longue : {lifetime} pour {longest} au plus")
     if certificate is None or causes:
-        msg = f"certificat refusé : {' ; '.join(causes)}"
+        refused = "certificat refusé"
+        # Lisible : sa série permet de le retrouver chez la CA.
+        if certificate is not None:
+            refused += f" ({_identity(certificate)})"
+        msg = f"{refused} : {' ; '.join(causes)}"
         raise PkiError(msg)
     return certificate
+
+
+def _identity(certificate: x509.Certificate) -> str:
+    """Série et expiration d'un certificat, pour un message."""
+    expires = certificate.not_valid_after_utc
+    serial = format(certificate.serial_number, "x")
+    return f"série {serial}, expire le {expires:%Y-%m-%d %H:%M} UTC"
 
 
 def _key_cause(key: bytes, certificate: x509.Certificate) -> str | None:
@@ -494,12 +505,13 @@ def _failure(error: PkiError, in_place: _InPlace) -> Outcome:
     return _outcome(Status.FAILED, message, in_place.certificate)
 
 
-def _log(logger: Logger, name: str, outcome: Outcome) -> None:
-    """Écrit la ligne de l'opération."""
+def _log(logger: Logger, name: str, outcome: Outcome, label: str = "") -> None:
+    """Écrit la ligne de l'opération ; ``label`` introduit la série."""
     line = f"pki {name} : {outcome.status} ; {outcome.message}"
     if outcome.serial is not None:
         line += (
-            f" ; série {outcome.serial}, expire le {outcome.expires:%Y-%m-%d %H:%M} UTC"
+            f" ; {label}série {outcome.serial}, "
+            f"expire le {outcome.expires:%Y-%m-%d %H:%M} UTC"
         )
     write = logger.log_info if outcome else logger.log_error
     write(line)
@@ -538,7 +550,9 @@ def renew(
     # Capté hors du contexte de ``Slot`` : ses notes sont alors posées.
     except PkiError as error:
         outcome = _failure(error, in_place)
-    _log(logger, config.name, outcome)
+    # En échec, le message peut nommer un autre certificat, refusé.
+    label = "en place : " if outcome.status is Status.FAILED else ""
+    _log(logger, config.name, outcome, label)
     return outcome
 
 

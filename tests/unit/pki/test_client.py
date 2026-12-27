@@ -1131,3 +1131,67 @@ def test_pki_config_accepte_les_durees_bornes(config: PkiConfig, hours: int) -> 
     duration = timedelta(hours=hours)
 
     assert replace(config, duration=duration).duration == duration
+
+
+def _identity(leaf: Issued) -> str:
+    """Série et expiration telles qu'un refus les écrit."""
+    return (
+        f"série {leaf.cert.serial_number:x}, "
+        f"expire le {leaf.cert.not_valid_after_utc:%Y-%m-%d %H:%M} UTC"
+    )
+
+
+def test_enroll_refuse_dit_la_serie_du_certificat_recu(
+    config: PkiConfig, root: Issued
+) -> None:
+    """Le certificat refusé après émission est identifiable dans le journal."""
+    # Arrange
+    leaf = _leaf(root, "autre")
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = enroll(config, _token(root), FakeStep(leaf), logger)
+
+    # Assert
+    assert f"certificat refusé ({_identity(leaf)}) : mauvais nom" in outcome.message
+    assert outcome.serial is None
+    (call,) = logger.mock_calls
+    assert call[0] == "log_error"
+    assert _identity(leaf) in call[1][0]
+    secrets = leaf.key_pem.decode().splitlines()[1:-1]
+    assert [secret for secret in secrets if secret in _logged(logger)] == []
+
+
+def test_renew_paire_refusee_dit_sa_serie(config: PkiConfig, root: Issued) -> None:
+    """``UNUSABLE`` : le certificat en place mais refusé est identifié."""
+    # Arrange
+    leaf = _leaf(root, age=WEEK + timedelta(days=1))
+    _in_place(config, leaf)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = renew(config, FakeStep(_leaf(root)), logger)
+
+    # Assert
+    assert outcome.status is Status.UNUSABLE
+    assert f"certificat refusé ({_identity(leaf)}) : expiré" in outcome.message
+    assert _identity(leaf) in logger.mock_calls[0][1][0]
+
+
+def test_renew_refuse_distingue_le_certificat_en_place(
+    config: PkiConfig, root: Issued
+) -> None:
+    """La ligne nomme le certificat refusé, puis celui qui reste en place."""
+    # Arrange
+    old, new = _leaf(root, age=OLD), _leaf(root, "autre")
+    _in_place(config, old)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    renew(config, FakeStep(new), logger)
+
+    # Assert
+    (call,) = logger.mock_calls
+    line = call[1][0]
+    assert f"certificat refusé ({_identity(new)})" in line
+    assert line.endswith(f" ; en place : {_identity(old)}")
