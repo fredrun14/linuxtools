@@ -35,6 +35,14 @@ class Slot:
         self._account = account
         # Renseigné par work_dir : seul un dossier créé ici est retiré à la sortie.
         self._work: Path | None = None
+        # Posé à la sortie : sans le verrou, plus aucun accès à l'emplacement.
+        self._closed = False
+
+    def _check_open(self) -> None:
+        """Refuse tout usage une fois le contexte quitté."""
+        if self._closed:
+            msg = f"{self._path} : emplacement refermé, à rouvrir par Slot.open"
+            raise SlotError(msg)
 
     def read(self) -> bytes | None:
         """Contenu en place, non jugé ; None si l'emplacement est libre.
@@ -44,8 +52,9 @@ class Slot:
             reconnaissable, sans être chargé en entier.
 
         Raises:
-            SlotError: Fichier en place impossible à lire.
+            SlotError: Emplacement refermé, ou fichier en place impossible à lire.
         """
+        self._check_open()
         try:
             fd = os.open(
                 self._path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self._dir_fd
@@ -64,8 +73,9 @@ class Slot:
         Un second appel dans le même contexte rend le même dossier.
 
         Raises:
-            SlotError: Dossier impossible à créer ou à vider.
+            SlotError: Emplacement refermé, ou dossier impossible à créer ou à vider.
         """
+        self._check_open()
         if self._work is None:
             work = self._path.parent / f".{self._path.name}.work"
             try:
@@ -104,8 +114,10 @@ class Slot:
             chain: Certificat, puis intermédiaires, en PEM.
 
         Raises:
-            SlotError: Dépôt impossible ; le message dit quelle paire est en place.
+            SlotError: Emplacement refermé, ou dépôt impossible ; le message dit
+                alors quelle paire est en place.
         """
+        self._check_open()
         content = _ending_with_newline(key) + _ending_with_newline(chain)
         try:
             # Écrit à l'écart puis déplacé : un ancien fichier trop ouvert ne
@@ -164,7 +176,10 @@ class Slot:
             try:
                 yield slot
             finally:
-                slot._remove_work_dir()
+                try:
+                    slot._remove_work_dir()
+                finally:
+                    slot._closed = True
         finally:
             os.close(dir_fd)
 

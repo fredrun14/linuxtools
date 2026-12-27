@@ -667,3 +667,49 @@ def test_replace_n_herite_pas_d_un_fichier_du_dossier_de_travail(
     assert stat.S_IMODE(chemin.stat().st_mode) == 0o600
     assert chemin.read_bytes() == CLE + CHAINE
     assert cible.read_bytes() == b"intact"
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        pytest.param(lambda slot: slot.read(), id="read"),
+        pytest.param(lambda slot: slot.work_dir(), id="work_dir"),
+        pytest.param(lambda slot: slot.replace(CLE, CHAINE), id="replace"),
+    ],
+)
+def test_slot_refuse_tout_usage_apres_la_sortie(
+    dossier: Path, usage: Callable[[Slot], object]
+) -> None:
+    """Sans verrou, ni lecture ni écriture : l'emplacement est peut-être à un autre."""
+    chemin = dossier / "paire.pem"
+    with Slot.open(chemin, MOI) as ancien:
+        ancien.work_dir()
+
+    with Slot.open(chemin, MOI) as suivant:
+        travail = suivant.work_dir()
+        (travail / "nouvelle.key").write_bytes(b"clef")
+
+        with pytest.raises(SlotError, match="emplacement refermé"):
+            usage(ancien)
+
+        assert (travail / "nouvelle.key").read_bytes() == b"clef"
+        assert not chemin.exists()
+
+
+def test_slot_refuse_tout_usage_meme_si_le_nettoyage_echoue(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L'état fermé est posé aussi quand le dossier de travail reste en place."""
+
+    def refus(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission non accordée")
+
+    contexte = Slot.open(dossier / "paire.pem", MOI)
+    slot = contexte.__enter__()
+    slot.work_dir()
+    monkeypatch.setattr(shutil, "rmtree", refus)
+    with pytest.raises(SlotError, match="à retirer à la main"):
+        contexte.__exit__(None, None, None)
+
+    with pytest.raises(SlotError, match="emplacement refermé"):
+        slot.read()
