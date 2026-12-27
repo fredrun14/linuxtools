@@ -19,6 +19,10 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 # Droits d'écriture du groupe et des autres. Une ACL qui donne l'écriture à un
 # compte apparaît dans les droits du groupe (masque ACL) : elle est vue ici.
 _OPEN_TO_OTHERS = stat.S_IWGRP | stat.S_IWOTH
+# Nom de fichier : 255 octets au plus (NAME_MAX), moins les 10 que lui ajoute le
+# temporaire de write_bytes_atomic (« .<nom>. » et 8 caractères). Le dossier de
+# travail « .<nom>.work » n'en ajoute que 6.
+_MAX_NAME_BYTES = 255 - 10
 
 
 class Slot:
@@ -181,6 +185,11 @@ class Slot:
             raise SlotError(msg)
         if "\0" in str(path) or "\0" in owner:
             msg = f"{str(path)!r}, {owner!r} : octet NUL interdit"
+            raise SlotError(msg)
+        if len(os.fsencode(path.name)) > _MAX_NAME_BYTES:
+            msg = (
+                f"{path} : nom de fichier trop long ({_MAX_NAME_BYTES} octets au plus)"
+            )
             raise SlotError(msg)
         account = _check_account(owner)
         dir_fd = _open_protected(path.parent)

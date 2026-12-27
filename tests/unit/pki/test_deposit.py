@@ -114,7 +114,7 @@ def _sans_nom(_dossier: Path) -> Path:
         (_dossier_absent, "absent"),
         (_fichier_dossier, "paire.pem : pas un fichier ordinaire"),
         (_fichier_tube, "paire.pem : pas un fichier ordinaire"),
-        (_nom_trop_long, "fichier impossible à examiner"),
+        (_nom_trop_long, "nom de fichier trop long"),
     ],
 )
 def test_open_refuse_un_chemin_non_protege(
@@ -936,5 +936,58 @@ def test_open_refuse_un_octet_nul(dossier: Path, fichier: str, compte: str) -> N
     with (
         pytest.raises(SlotError, match="octet NUL"),
         Slot.open(dossier / fichier, compte),
+    ):
+        pass
+
+
+# 255 octets par nom, moins les 10 du temporaire « .<nom>.<8 caractères> ».
+@pytest.mark.parametrize(
+    "nom",
+    [
+        pytest.param("a" * 242 + ".pem", id="ascii-246"),
+        pytest.param("é" * 121 + ".pem", id="accents-246"),
+    ],
+)
+def test_open_refuse_un_nom_trop_long(dossier: Path, nom: str) -> None:
+    """Un nom que le dépôt ne pourrait pas servir est refusé dès l'ouverture."""
+    assert len(nom.encode()) == 246
+
+    with (
+        pytest.raises(SlotError, match="nom de fichier trop long"),
+        Slot.open(dossier / nom, MOI),
+    ):
+        pass
+
+
+@pytest.mark.parametrize(
+    "nom",
+    [
+        pytest.param("a" * 241 + ".pem", id="ascii-245"),
+        pytest.param("é" * 120 + "a.pem", id="accents-245"),
+    ],
+)
+def test_replace_depose_le_plus_long_nom_admis(dossier: Path, nom: str) -> None:
+    """À la borne, le dossier de travail et le temporaire tiennent encore."""
+    assert len(nom.encode()) == 245
+
+    with Slot.open(dossier / nom, MOI) as slot:
+        slot.replace(CLE, CHAINE)
+
+    assert (dossier / nom).read_bytes() == CLE + CHAINE
+
+
+def test_open_fichier_impossible_a_examiner(
+    dossier: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un fichier qu'on ne peut pas examiner n'est pas un emplacement libre."""
+
+    def refus(*_args: object, **_kwargs: object) -> os.stat_result:
+        raise PermissionError(errno.EACCES, "Permission non accordée")
+
+    monkeypatch.setattr(os, "lstat", refus)
+
+    with (
+        pytest.raises(SlotError, match="fichier impossible à examiner"),
+        Slot.open(dossier / "paire.pem", MOI),
     ):
         pass
