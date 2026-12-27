@@ -651,3 +651,34 @@ def test_rekey_en_echec_ne_laisse_rien(
     assert "jeton" not in str(info.value)
     assert "cle-en-cours" not in _chain_of(info.value)
     assert list(work.iterdir()) == []
+
+
+def test_health_interroge_aussi_en_simulation(tmp_path: Path, root_file: Path) -> None:
+    """La lecture a lieu même quand l'exécuteur simule ; rien n'est écrit."""
+    # Arrange : le faux ``step`` note ce qu'il reçoit
+    seen = tmp_path / "vu"
+    step = _script(tmp_path / "step", f'echo "$STEPPATH $*" > {seen}')
+
+    # Act
+    _ca(root_file, LinuxCommandExecutor(dry_run=True), step).health()
+
+    # Assert
+    assert seen.read_text(encoding="utf-8") == (
+        f"/nonexistent ca health --ca-url {URL} --root {root_file}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [(1, "step a échoué .* certificat refusé"), (-1, "aucune réponse en 30 s")],
+)
+def test_health_en_echec_leve_step_error(
+    root_file: Path, code: int, reason: str
+) -> None:
+    """Refus ou silence de la CA ; le message ne parle pas de jeton."""
+    ca = _ca(root_file, FakeExecutor(code=code, stderr="certificat refusé\n"))
+
+    with pytest.raises(StepError, match=reason) as info:
+        ca.health()
+
+    assert "jeton" not in str(info.value)

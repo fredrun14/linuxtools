@@ -204,13 +204,30 @@ class StepCa:
             )
             return _read_pair(new_crt, new_key)
 
-    def _run(self, steppath: Path, arguments: list[str], *, token: str = "") -> None:
+    def health(self) -> None:
+        """Vérifie que la CA répond et que son identité est la bonne ; n'écrit rien.
+
+        Raises:
+            StepError: CA injoignable, muette, ou d'une autre racine.
+        """
+        # La simulation ne crée aucun dossier : des réglages qui n'existent pas.
+        self._run(Path("/nonexistent"), ["health"], probe=True)
+
+    def _run(
+        self,
+        steppath: Path,
+        arguments: list[str],
+        *,
+        token: str = "",
+        probe: bool = False,
+    ) -> None:
         """Lance ``step ca`` sans aucune variable héritée.
 
         Args:
             steppath: Dossier de réglages de ``step``.
             arguments: Sous-commande de ``step ca`` et ses arguments.
             token: Jeton à masquer dans la sortie d'erreur.
+            probe: Lecture seule, faite aussi quand l'exécuteur simule.
 
         Raises:
             StepError: Code retour non nul, délai dépassé ou sortie illisible.
@@ -228,7 +245,9 @@ class StepCa:
             str(self._root),
         ]
         try:
-            result = self._executor.run(command, stdin="", timeout=STEP_TIMEOUT_S)
+            result = self._executor.run(
+                command, stdin="", timeout=STEP_TIMEOUT_S, probe=probe
+            )
         except UnicodeDecodeError:
             result = None
         # Levé hors du ``except`` : l'erreur de décodage garde la sortie de ``step``.
