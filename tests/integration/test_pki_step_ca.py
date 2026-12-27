@@ -411,6 +411,8 @@ def test_enroll_n_envoie_pas_le_jeton_a_une_fausse_ca(
         journal = server.requests()
         assert "path=/health" in journal, "journal sans requête : contrôle vide"
         assert "path=/sign" not in journal
+    # ``step`` a bien joint la fausse CA ; un jeton étranger l'arrête avant.
+    assert ("path=/root/" in fake_ca.requests()) is not foreign_token
     for part in token.split("."):
         assert part not in fake_ca.requests()
     assert outcome.status is Status.FAILED, outcome.message
