@@ -398,25 +398,24 @@ def test_enroll_refuse_un_jeton_pour_un_autre_nom(
 def test_enroll_n_envoie_pas_le_jeton_a_une_fausse_ca(
     tmp_path: Path, ca: StepServer, fake_ca: StepServer, foreign_token: bool
 ) -> None:
-    # Arrange : la racine du poste reste celle de la vraie CA. Le jeton de la
-    # seconde CA est présenté à la vraie adresse, seule à pouvoir le recevoir.
-    url = ca.url if foreign_token else fake_ca.url
-    config = _config(tmp_path / "site", ca, url=url)
+    # Arrange : la racine du poste reste celle de la vraie CA, l'adresse est celle
+    # de la seconde. Avec son propre jeton, seul ``check_token`` empêche l'envoi.
+    config = _config(tmp_path / "site", ca, url=fake_ca.url)
     token = (fake_ca if foreign_token else ca).token()
 
     # Act
     outcome = _enroll(config, token)
 
     # Assert
-    assert outcome.status is Status.FAILED, outcome.message
-    assert not config.pem.exists()
-    assert ("autre CA" in outcome.message) is foreign_token
     for server in (ca, fake_ca):
         journal = server.requests()
         assert "path=/health" in journal, "journal sans requête : contrôle vide"
         assert "path=/sign" not in journal
     for part in token.split("."):
         assert part not in fake_ca.requests()
+    assert outcome.status is Status.FAILED, outcome.message
+    assert not config.pem.exists()
+    assert ("autre CA" in outcome.message) is foreign_token
 
 
 def test_enroll_refuse_une_ca_sans_modele_client(
