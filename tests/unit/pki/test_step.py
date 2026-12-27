@@ -296,9 +296,9 @@ class FakeExecutor(CommandExecutor):
         )
 
     def _write(self, command: list[str]) -> None:
-        if command[5] == "certificate":
-            outputs = command[7], command[8]
-        elif command[5] == "rekey":
+        if command[6] == "certificate":
+            outputs = command[8], command[9]
+        elif command[6] == "rekey":
             outputs = (
                 command[command.index("--out-cert") + 1],
                 command[command.index("--out-key") + 1],
@@ -363,12 +363,11 @@ def test_enroll_autre_racine_ne_lance_pas_step(root_file: Path, work: Path) -> N
 
 
 def test_enroll_rend_la_paire_creee_par_step(
-    root_file: Path, work: Path, token: Token, monkeypatch: pytest.MonkeyPatch
+    root_file: Path, work: Path, token: Token
 ) -> None:
     """Commande exacte, environnement vidé, ``stdin`` vide et délai borné."""
     # Arrange
     executor = FakeExecutor()
-    monkeypatch.setenv("STEP_TOKEN", "herite")
 
     # Act
     pair = _ca(root_file, executor).enroll(token, timedelta(hours=168), work)
@@ -384,6 +383,7 @@ def test_enroll_rend_la_paire_creee_par_step(
         "/usr/bin/env",
         "-i",
         f"STEPPATH={steppath}",
+        f"HOME={steppath}",
         "/usr/bin/step",
         "ca",
         "certificate",
@@ -609,6 +609,7 @@ def test_rekey_rend_la_nouvelle_paire(root_file: Path, work: Path) -> None:
         "/usr/bin/env",
         "-i",
         f"STEPPATH={steppath}",
+        f"HOME={steppath}",
         "/usr/bin/step",
         "ca",
         "rekey",
@@ -671,18 +672,25 @@ def test_rekey_en_echec_ne_laisse_rien(
     assert list(work.iterdir()) == []
 
 
-def test_health_interroge_aussi_en_simulation(tmp_path: Path, root_file: Path) -> None:
-    """La lecture a lieu même quand l'exécuteur simule ; rien n'est écrit."""
-    # Arrange : le faux ``step`` note ce qu'il reçoit
+def test_health_interroge_aussi_en_simulation(
+    tmp_path: Path, root_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La lecture a lieu même en simulation, sans aucune variable ``STEP_*`` héritée."""
+    # Arrange : le faux ``step`` note ce qu'il reçoit et son environnement
     seen = tmp_path / "vu"
-    step = _script(tmp_path / "step", f'echo "$STEPPATH $*" > {seen}')
+    step = _script(
+        tmp_path / "step",
+        f'echo "$STEPPATH $HOME ${{STEP_TOKEN-absent}} $*" > {seen}',
+    )
+    monkeypatch.setenv("STEP_TOKEN", "herite")
 
     # Act
     _ca(root_file, LinuxCommandExecutor(dry_run=True), step).health()
 
     # Assert
     assert seen.read_text(encoding="utf-8") == (
-        f"/nonexistent ca health --ca-url {URL} --root {root_file}\n"
+        "/nonexistent /nonexistent absent "
+        f"ca health --ca-url {URL} --root {root_file}\n"
     )
 
 

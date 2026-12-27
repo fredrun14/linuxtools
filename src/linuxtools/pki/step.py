@@ -229,6 +229,9 @@ class StepCa:
     ) -> None:
         """Lance ``step ca`` sans aucune variable héritée.
 
+        ``HOME`` est fixé au dossier de réglages : sans lui, ``step`` refuse tout
+        si le compte n'est pas dans ``/etc/passwd``.
+
         Args:
             steppath: Dossier de réglages de ``step``.
             arguments: Sous-commande de ``step ca`` et ses arguments.
@@ -242,6 +245,7 @@ class StepCa:
             "/usr/bin/env",
             "-i",
             f"STEPPATH={steppath}",
+            f"HOME={steppath}",
             str(self._step),
             "ca",
             *arguments,
