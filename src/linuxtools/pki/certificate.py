@@ -371,7 +371,10 @@ def _check_authority(
     )
     try:
         builder.build_client_verifier().verify(leaf, list(chain))
-    # Toute erreur sur un contenu hostile vaut refus, jamais acceptation.
+    # Capture défensive : les erreurs de lecture, attendues de la seule étape de
+    # décodage, sont aussi rattrapées ici. Un intermédiaire hostile n'a produit
+    # que des ``VerificationError`` aux essais ; toute autre erreur sur son
+    # contenu vaudrait refus, jamais acceptation.
     except (VerificationError, *_PARSE_ERRORS):
         found = f"émetteur {_printable(leaf.issuer.rfc4514_string())}"
         return Refusal(Cause.AUTHORITY, expected.authority.label, found)
@@ -434,7 +437,8 @@ _UNREADABLE = Verdict(
 def check(pem: bytes, expected: Expected, *, now: datetime | None = None) -> Verdict:
     """Juge le premier certificat d'un PEM ; les suivants servent d'intermédiaires.
 
-    Ne dit rien d'une éventuelle révocation.
+    Ne dit rien d'une éventuelle révocation. L'extension ``KeyUsage`` de la
+    feuille n'est pas jugée.
 
     Args:
         pem: Contenu PEM, non fiable.
