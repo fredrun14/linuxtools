@@ -47,6 +47,7 @@ linuxtools-keepassxc = "linuxtools.keepassxc.cli:main"
 linuxtools-keepassxc-askpass = "linuxtools.keepassxc.cli:askpass"
 linuxtools-chain     = "linuxtools.chain.__main__:main"
 linuxtools-gpgkeys  = "linuxtools.gpgkeys.workstation:main"
+linuxtools-pki      = "linuxtools.pki.cli:main"
 
 # =============================================================================
 # DÉPENDANCES OPTIONNELLES
@@ -73,6 +74,11 @@ conformity = [
 keepass = [
     "pycryptodomex>=3.23",
     "argon2-cffi>=23.1",
+]
+# Module `linuxtools.pki` (contrôle de certificats X.509). Borne basse : versions
+# antérieures vulnérables dans la vérification de chaîne (PYSEC-2026-3553, -3554).
+pki = [
+    "cryptography>=50.0.0",
 ]
 
 # =============================================================================

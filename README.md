@@ -41,6 +41,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - [Module keepass](#-module-keepass)
 - [Module keepassxc](#-module-keepassxc)
 - [Module gpgkeys](#️-module-gpgkeys)
+- [Module pki](#-module-pki)
 - [Exemple Complet](#-exemple-complet)
 - [Tests](#-tests)
 - [Troubleshooting](#-troubleshooting)
@@ -66,6 +67,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
 - **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`), clé SSH à l'agent (`ssh-add`, clé en mot de passe ou en pièce jointe KeePassXC) ou presse-papiers effacé après délai
+- **🪪 Certificats** — module `pki` (extra) : contrôle du nom, de l'autorité, de l'usage et des dates d'un certificat X.509, lu dans un fichier ou présenté par un service TLS
 - **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -106,6 +108,7 @@ pip install -e ".[credentials]"  # python-dotenv + keyring
 pip install -e ".[deploy]"       # platformdirs (ScriptPaths, CLI installer)
 pip install -e ".[conformity]"   # PyYAML (outil de mainteneur check-conformity)
 pip install -e ".[keepass]"      # pycryptodomex + argon2-cffi (modules keepass, keepassxc)
+pip install -e ".[pki]"          # cryptography (module pki)
 pip install -e ".[http]"         # requests (linuxtools.webapi, network.router, updates)
 pip install -e . --group dev        # outils de développement (pip >= 25.1) ; avec uv : uv sync
 ```
@@ -123,10 +126,11 @@ pip install "git+https://github.com/user/linuxtools.git[validation,credentials]"
 
 ### Commandes en ligne (`uv tool`)
 
-Quatre commandes s'installent dans `~/.local/bin/`, sans `python -m` ni venv à
+Cinq commandes s'installent dans `~/.local/bin/`, sans `python -m` ni venv à
 activer : `linuxtools-keepassxc` (exige l'extra `keepass`), son aide
 `linuxtools-keepassxc-askpass` (lancée par `ssh-add`, jamais à la main : voir *Clé
-SSH*), `linuxtools-chain` et `linuxtools-gpgkeys` (voir *Module gpgkeys*).
+SSH*), `linuxtools-pki` (exige l'extra `pki`, voir *Module pki*), `linuxtools-chain` et
+`linuxtools-gpgkeys` (voir *Module gpgkeys*).
 
 ```bash
 # Installer un tag
@@ -140,7 +144,7 @@ uv tool install "linuxtools[keepass] @ git+https://git.ricfasohel.fr/fred/linuxt
 uv tool uninstall linuxtools
 ```
 
-Sans l'extra `keepass`, `linuxtools-chain` et `linuxtools-gpgkeys` fonctionnent. `linuxtools-keepassxc` et
+Sans extra, `linuxtools-chain` et `linuxtools-gpgkeys` fonctionnent. `linuxtools-keepassxc` et
 `linuxtools-chain` restent équivalentes à `python -m linuxtools.keepassxc` et
 `python -m linuxtools.chain` ; l'aide askpass n'a pas d'équivalent `python -m`.
 
@@ -443,6 +447,10 @@ linuxtools/
 │   │   ├── spec.py              # Outcome, NoProbe, FingerprintProbe, Dnf5Probe, NotifiedJob
 │   │   ├── runtime.py           # hook stdlib seule, copié sur le poste (jamais importé)
 │   │   └── installer.py         # NotifiedJobInstaller
+│   ├── pki/
+│   │   ├── certificate.py       # Expected, Authority, check, fetch_presented
+│   │   ├── cli.py               # linuxtools-pki
+│   │   └── exceptions.py        # PkiError et dérivées
 │   └── keepassxc/
 │       ├── client.py            # KeePassXC (base dédiée aux scripts)
 │       ├── cli.py               # linuxtools-keepassxc (python -m linuxtools.keepassxc), linuxtools-keepassxc-askpass
@@ -4164,6 +4172,68 @@ sed 's/^:-----BEGIN/-----BEGIN/' "$GNUPGHOME/revocation.rev" | gpg --import
 ```
 
 La révocation est définitive une fois la clé publique diffusée.
+
+---
+
+## 🪪 Module `pki`
+
+Dit si un certificat est le bon : nom, autorité, usage et dates. **État actuel : seul le
+contrôle est livré** ; ni CA ni `step` ne sont nécessaires. Exige l'extra `pki`, et
+`/usr/bin/openssl` pour interroger un service.
+
+### En ligne de commande
+
+```bash
+# Certificat servi par un service, signé par une autorité publique
+linuxtools-pki check --connect git.exemple.fr:443 --name git.exemple.fr --usage server --public
+
+# Certificat client dans un fichier, signé par la CA privée
+linuxtools-pki check --file npm.pem --name npm --usage client --root racine.crt
+```
+
+Un refus donne toutes ses causes :
+
+```
+refusé : mauvais nom (attendu : autre.exemple.fr ; trouvé : *.exemple.fr, exemple.fr)
+```
+
+Codes de retour : 0 accepté, 1 refusé ou contrôle impossible, 2 usage.
+
+### Depuis Python
+
+```python
+from pathlib import Path
+
+from linuxtools.commands import LinuxCommandExecutor
+from linuxtools.pki import Authority, Expected, Usage, check, fetch_presented
+
+pem = fetch_presented(
+    "192.168.1.10", 443, server_name="git.exemple.fr", executor=LinuxCommandExecutor()
+)
+verdict = check(pem, Expected("git.exemple.fr", Usage.SERVER, Authority.public()))
+if not verdict:
+    for refusal in verdict.refusals:
+        print(refusal.cause, refusal.expected, refusal.found)
+
+# CA privée, désignée par sa racine
+expected = Expected("npm", Usage.CLIENT, Authority.private(Path("racine.crt")))
+verdict = check(Path("npm.pem").read_bytes(), expected)
+```
+
+### Règles
+
+- **Serveur** : un nom DNS du certificat couvre le nom attendu ; un joker ne couvre qu'un
+  niveau. Le `CN` seul ne suffit pas.
+- **Client** : un seul nom, de type DNS, identique au `CN` ; usage client et aucun autre.
+- **Autorité** : toujours précisée, publique ou privée, jamais les deux.
+- **Service interrogé** : il doit prouver qu'il possède la clé de son certificat, sinon
+  rien n'est jugé. `--name` est aussi le nom demandé au service (SNI).
+
+### Limites
+
+- La révocation et l'extension `KeyUsage` du certificat contrôlé ne sont pas vérifiées.
+- `--connect` ne prend en charge ni l'échange de clé RSA de TLS 1.2, ni une adresse IPv6
+  avec zone (`%eth0`).
 
 ---
 
