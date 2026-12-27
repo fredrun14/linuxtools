@@ -4,6 +4,7 @@ import contextlib
 import os
 import select
 import socket
+import ssl
 import subprocess
 import threading
 import warnings
@@ -285,3 +286,65 @@ def test_fetch_presented_refuse_un_certificat_rejoue_sans_sa_cle(
     # Act / Assert
     with _imposteur(reponse) as port, pytest.raises(FetchError, match=refus):
         _lire(port)
+
+
+@contextlib.contextmanager
+def _bavard(dossier: Path, presente: Issued, donnees: bytes) -> Iterator[int]:
+    """Serveur TLS 1.2 qui prouve sa clé, puis envoie ``donnees`` avec ``Finished``."""
+    (dossier / "cert.pem").write_bytes(presente.pem)
+    (dossier / "cle.pem").write_bytes(presente.key_pem)
+    contexte = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    contexte.maximum_version = ssl.TLSVersion.TLSv1_2
+    contexte.load_cert_chain(dossier / "cert.pem", dossier / "cle.pem")
+    with socket.socket() as ecoute:
+        ecoute.bind(("127.0.0.1", 0))
+        ecoute.listen()
+        ecoute.settimeout(10)
+
+        def repondre() -> None:
+            client, _ = ecoute.accept()
+            with client:
+                client.settimeout(10)
+                entree, sortie = ssl.MemoryBIO(), ssl.MemoryBIO()
+                tls = contexte.wrap_bio(entree, sortie, server_side=True)
+                while True:
+                    try:
+                        tls.do_handshake()
+                        break
+                    except ssl.SSLWantReadError:
+                        client.sendall(sortie.read())
+                        entree.write(client.recv(9000))
+                # Le dernier message de la poignée attend encore dans ``sortie`` :
+                # il part avec les données, que ``s_client`` lit donc sûrement.
+                tls.write(donnees)
+                client.sendall(sortie.read())
+                with contextlib.suppress(OSError):
+                    client.recv(9000)
+
+        fil = threading.Thread(target=repondre, daemon=True)
+        fil.start()
+        try:
+            yield ecoute.getsockname()[1]
+        finally:
+            fil.join(10)
+
+
+@_AVEC_OPENSSL
+def test_fetch_presented_juge_le_service_et_non_ses_donnees(
+    tmp_path: Path, pki: Pki
+) -> None:
+    # Arrange : le service a sa propre clé, puis envoie le certificat d'un autre
+    propre = make_leaf(
+        make_ca("Attaquant", not_before=_DEBUT, not_after=_FIN),
+        "attaquant",
+        not_before=_DEBUT,
+        not_after=_FIN,
+    )
+
+    # Act
+    with _bavard(tmp_path, propre, pki.feuille.pem) as port:
+        pem = _lire(port)
+
+    # Assert : le certificat envoyé est bien arrivé, mais après le sien
+    assert x509.load_pem_x509_certificates(pem) == [propre.cert, pki.feuille.cert]
+    assert not check(pem, pki.attendu).accepted
