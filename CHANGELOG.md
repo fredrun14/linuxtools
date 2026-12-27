@@ -39,7 +39,8 @@
   interrompu (T19-T25, T27-T29).
 - fix(pki): durcissements issus de la revue, avant toute version publiée : valeurs de
   `PkiConfig` validées, jeton refusé en argument, certificat refusé identifié, messages
-  d'échec complets ; nom du fichier PEM limité à 235 octets (F01, F02, F04-F09, F11).
+  d'échec complets ; nom du fichier PEM limité à 235 octets ; `renew` refuse une clé
+  inchangée ou une expiration qui recule (F01, F02, F04-F11).
 
 
 ## [6.5.0] - 2026-12-20

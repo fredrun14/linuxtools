@@ -58,8 +58,9 @@ def _build(
     extensions: Sequence[tuple[x509.ExtensionType, bool]],
     not_before: datetime,
     not_after: datetime,
+    key: ec.EllipticCurvePrivateKey | None = None,
 ) -> Issued:
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = key or ec.generate_private_key(ec.SECP256R1())
     signer = issuer.key if issuer else key
     builder = (
         x509.CertificateBuilder()
@@ -129,6 +130,7 @@ def make_leaf(
     not_before: datetime = NOW - timedelta(days=10),
     not_after: datetime = NOW + timedelta(days=10),
     extra: Sequence[tuple[x509.ExtensionType, bool]] = (),
+    key: ec.EllipticCurvePrivateKey | None = None,
 ) -> Issued:
     """Certificat de composant ; par défaut un seul nom DNS égal au ``CN``."""
     if cns is None:
@@ -143,7 +145,7 @@ def make_leaf(
         extensions.append((x509.SubjectAlternativeName(names), False))
     if usages is not None:
         extensions.append((x509.ExtendedKeyUsage(usages), False))
-    return _build(_subject(cns), issuer, extensions, not_before, not_after)
+    return _build(_subject(cns), issuer, extensions, not_before, not_after, key)
 
 
 def make_bare(cn: str = "sans extension") -> Issued:

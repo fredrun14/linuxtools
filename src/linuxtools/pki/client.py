@@ -412,6 +412,26 @@ def _accept(
     return certificate
 
 
+def _check_successor(old: x509.Certificate, new: x509.Certificate) -> None:
+    """Refuse un successeur qui garde la clé ou expire avant le certificat en place.
+
+    Raises:
+        PkiError: Certificat refusé, avec toutes les causes.
+    """
+    causes = []
+    if new.public_key() == old.public_key():
+        causes.append("clé publique inchangée")
+    # Strictement : les dates sont à la seconde, l'égalité est admise.
+    if new.not_valid_after_utc < old.not_valid_after_utc:
+        causes.append(
+            "expiration antérieure à celle en place "
+            f"({old.not_valid_after_utc:%Y-%m-%d %H:%M:%S} UTC)"
+        )
+    if causes:
+        msg = f"certificat refusé ({_identity(new)}) : {' ; '.join(causes)}"
+        raise PkiError(msg)
+
+
 def _identity(certificate: x509.Certificate) -> str:
     """Série et expiration d'un certificat, pour un message."""
     expires = certificate.not_valid_after_utc
@@ -557,10 +577,12 @@ def renew(
 ) -> Outcome:
     """Renouvelle le certificat d'un composant s'il est entré dans sa marge.
 
-    Une paire en place refusée rend ``UNUSABLE`` sans contacter la CA. Un échec
-    avant le remplacement ne touche pas à la paire en place. Après lui (dossier non
-    synchronisé ou dossier de travail resté, rechargement en échec), la nouvelle
-    paire est en place : la série rendue est la sienne.
+    Une paire en place refusée rend ``UNUSABLE`` sans contacter la CA. Un certificat
+    reçu qui garde la clé publique en place, ou expire avant lui (égalité admise),
+    n'est pas déposé : ``FAILED``. Un échec avant le remplacement ne touche pas à la
+    paire en place. Après lui (dossier non synchronisé ou dossier de travail resté,
+    rechargement en échec), la nouvelle paire est en place : la série rendue est la
+    sienne.
 
     Args:
         config: Réglages du composant ; ``duration`` ne sert qu'à l'enrôlement.
@@ -625,6 +647,7 @@ def _renew(
         pair = ca.rekey(current, slot.work_dir())
         # Jugé après l'émission : le nouveau certificat peut commencer à l'instant.
         new = _accept(pair, expected, lifetime, now or datetime.now(UTC))
+        _check_successor(certificate, new)
         _deposit(slot, pair, new, in_place)
         return _deposited(config, new, executor, in_place)
 

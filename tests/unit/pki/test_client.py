@@ -41,6 +41,7 @@ from tests.unit.pki.conftest import (
     _toml,
     _write,
     make_ca,
+    make_leaf,
 )
 
 
@@ -928,6 +929,75 @@ def test_renew_ne_depose_pas_un_certificat_refuse(
     assert outcome.status is Status.FAILED
     assert cause in outcome.message
     assert config.pem.read_bytes() == before
+
+
+def _successor(
+    root: Issued, old: Issued, *, shift: timedelta, same_key: bool = False
+) -> Issued:
+    """Certificat de même durée que ``old``, ses dates décalées de ``shift``."""
+    return make_leaf(
+        root,
+        usages=(CLIENT,),
+        not_before=old.cert.not_valid_before_utc + shift,
+        not_after=old.cert.not_valid_after_utc + shift,
+        key=old.key if same_key else None,
+    )
+
+
+_SAME_KEY = "clé publique inchangée"
+_EARLIER = "expiration antérieure à celle en place"
+
+
+@pytest.mark.parametrize(
+    ("shift", "same_key", "causes"),
+    [
+        pytest.param(timedelta(days=1), True, [_SAME_KEY], id="meme-cle"),
+        pytest.param(timedelta(seconds=-1), False, [_EARLIER], id="expire-avant"),
+        pytest.param(timedelta(seconds=-1), True, [_SAME_KEY, _EARLIER], id="les-deux"),
+    ],
+)
+def test_renew_refuse_un_successeur_qui_n_apporte_rien(
+    config: PkiConfig,
+    root: Issued,
+    shift: timedelta,
+    same_key: bool,
+    causes: list[str],
+) -> None:
+    """Clé gardée ou expiration qui recule : rien n'est déposé ni rechargé."""
+    # Arrange
+    old = _leaf(root, age=OLD)
+    new = _successor(root, old, shift=shift, same_key=same_key)
+    before = _in_place(config, old)
+    executor = FakeStep(new)
+    logger = MagicMock(spec=Logger)
+
+    # Act
+    outcome = renew(replace(config, reload=RELOAD), executor, logger)
+
+    # Assert
+    assert outcome.status is Status.FAILED
+    assert f"certificat refusé ({_identity(new)}) : " in outcome.message
+    assert [c for c in (_SAME_KEY, _EARLIER) if c in outcome.message] == causes
+    assert config.pem.read_bytes() == before
+    assert [p.name for p in config.pem.parent.iterdir()] == ["npm.pem"]
+    assert executor.reloads == []
+    (call,) = logger.mock_calls
+    assert call[1][0].endswith(f" ; en place : {_identity(old)}")
+
+
+def test_renew_admet_une_expiration_egale(config: PkiConfig, root: Issued) -> None:
+    """Les dates sont à la seconde : une expiration égale n'est pas un recul."""
+    # Arrange
+    old = _leaf(root, age=OLD)
+    new = _successor(root, old, shift=timedelta(0))
+    _in_place(config, old)
+
+    # Act
+    outcome = renew(config, FakeStep(new), MagicMock())
+
+    # Assert
+    assert outcome.status is Status.DEPOSITED
+    assert config.pem.read_bytes() == new.key_pem + new.pem
 
 
 def test_renew_ignore_une_duree_baissee_dans_le_toml(

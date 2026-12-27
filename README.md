@@ -4241,7 +4241,8 @@ linuxtools-pki renew /etc/npm-client/pki.toml
 - **`enroll`** refuse d'écraser une paire sans `--replace`. Si le certificat est refusé ou le
   dépôt échoue après l'émission, le jeton est consommé : en créer un autre.
 - **`renew`** garde la durée du certificat en place : après un changement de `duration`,
-  refaire `enroll --replace`.
+  refaire `enroll --replace`. Un certificat reçu avec la même clé publique, ou expirant avant
+  celui en place, est refusé : la paire reste.
 - **`--dry-run`** contrôle et interroge la CA sans rien demander ni écrire ; le jeton reste
   utilisable.
 - **Rechargement** : la commande (chemin absolu, sans shell) doit rendre la main sous 30 s.
