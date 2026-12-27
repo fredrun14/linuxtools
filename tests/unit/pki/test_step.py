@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import stat
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -130,6 +131,19 @@ def test_load_lit_un_fichier_0600(tmp_path: Path) -> None:
     assert path.exists()
 
 
+def _owned_by_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fichier rapporté à root, lu par un compte ordinaire."""
+    real = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        fields = list(real(fd))
+        fields[stat.ST_UID] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+
+
 @pytest.mark.parametrize(
     ("kind", "reason"),
     [
@@ -140,6 +154,7 @@ def test_load_lit_un_fichier_0600(tmp_path: Path) -> None:
         ("dossier", "pas un fichier ordinaire"),
         ("absent", "lecture impossible"),
         ("autre-proprietaire", "appartient à un autre compte"),
+        ("proprietaire-root", "appartient à un autre compte"),
         ("trop-gros", "trop gros"),
     ],
 )
@@ -160,9 +175,12 @@ def test_load_refuse_un_fichier_mal_protege(
         path.mkdir(mode=0o700)
     elif kind == "autre-proprietaire":
         _token_file(tmp_path, _token())
-        # Ni root ni le compte courant : le fichier paraît à un tiers.
+        # Autre que le compte courant : le fichier paraît à un tiers.
         other = path.stat().st_uid + 1
         monkeypatch.setattr(os, "geteuid", lambda: other)
+    elif kind == "proprietaire-root":
+        _token_file(tmp_path, _token())
+        _owned_by_root(monkeypatch)
     elif kind == "trop-gros":
         _token_file(tmp_path, _token() + " " * 9000)
 

@@ -49,7 +49,7 @@ class Token:
 
     @classmethod
     def load(cls, path: Path, name: str) -> Self:
-        """Lit un jeton dans un fichier que nul autre compte ne peut lire.
+        """Lit un jeton dans un fichier à soi que nul autre compte ne peut lire.
 
         Raises:
             TokenError: Fichier absent ou trop ouvert, ou jeton refusé par ``parse``.
@@ -308,7 +308,7 @@ def _read_pem(path: Path) -> bytes:
 
 
 def _read_private(path: Path) -> bytes:
-    """Lit un fichier ordinaire, à soi ou à root, fermé aux autres comptes."""
+    """Lit un fichier ordinaire du compte courant, fermé aux autres comptes."""
     # ``O_NONBLOCK`` : l'ouverture d'un tube n'attend pas d'écrivain.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -316,7 +316,7 @@ def _read_private(path: Path) -> bytes:
         if not stat.S_ISREG(info.st_mode):
             msg = f"{path} : pas un fichier ordinaire"
             raise TokenError(msg)
-        if info.st_uid not in (0, os.geteuid()):
+        if info.st_uid != os.geteuid():
             msg = f"{path} : appartient à un autre compte"
             raise TokenError(msg)
         if info.st_mode & 0o077:
