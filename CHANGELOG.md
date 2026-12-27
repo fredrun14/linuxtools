@@ -11,6 +11,12 @@
 - feat(gpgkeys): briques communes à la future session live (`runtime.py`, stdlib
   seule) : trousseaux, coffres, contrôle LUKS + ext4, publication sans écrasement,
   vérification des coffres (T1-T8).
+- feat(pki): module `linuxtools.pki` (extra `pki`, `cryptography>=50.0.0`) : `check`
+  juge le nom, l'autorité, l'usage et les dates d'un certificat et donne toutes les
+  causes de refus ; `fetch_presented` lit celui d'un service TLS, qui doit prouver
+  posséder sa clé (T1-T4, T6-T16).
+- feat(pki): commande `linuxtools-pki check (--file | --connect) --name --usage
+  (--public | --root)`, codes 0, 1 et 2 (T5).
 
 ### Sécurité
 
