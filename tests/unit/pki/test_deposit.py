@@ -921,3 +921,20 @@ def test_work_dir_est_retire_sous_le_verrou(
         monkeypatch.setattr(shutil, "rmtree", rmtree_observe)
 
     assert essais == ["occupé"]
+
+
+@pytest.mark.parametrize(
+    ("fichier", "compte"),
+    [
+        pytest.param("pa\0ire.pem", MOI, id="fichier"),
+        pytest.param("com\0posant/paire.pem", MOI, id="dossier"),
+        pytest.param("paire.pem", "no\0body", id="compte"),
+    ],
+)
+def test_open_refuse_un_octet_nul(dossier: Path, fichier: str, compte: str) -> None:
+    """Un octet NUL est un refus comme un autre, pas une `ValueError`."""
+    with (
+        pytest.raises(SlotError, match="octet NUL"),
+        Slot.open(dossier / fichier, compte),
+    ):
+        pass

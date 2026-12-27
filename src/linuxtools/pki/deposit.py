@@ -179,6 +179,9 @@ class Slot:
         if not path.is_absolute() or ".." in path.parts or not path.name:
             msg = f"{path} : il faut un fichier en chemin absolu, sans « .. »"
             raise SlotError(msg)
+        if "\0" in str(path) or "\0" in owner:
+            msg = f"{str(path)!r}, {owner!r} : octet NUL interdit"
+            raise SlotError(msg)
         account = _check_account(owner)
         dir_fd = _open_protected(path.parent)
         try:
