@@ -495,7 +495,6 @@ def test_enroll_garde_la_paire_en_place(config: PkiConfig, root: Issued) -> None
         pytest.param(
             "npm", None, {"ca_url": "http://ca.lan"}, "adresse de CA", id="http"
         ),
-        pytest.param("npm", None, {"name": "*.lan"}, "nom DNS invalide", id="joker"),
         pytest.param("npm", None, {}, "ouvert en écriture", id="emplacement"),
     ],
 )
@@ -514,8 +513,6 @@ def test_enroll_refuse_avant_de_lancer_step(
         token = replace(token, name="autre")
     if reason == "ouvert en écriture":
         config.pem.parent.chmod(0o777)
-    if changes.get("name"):
-        token = replace(token, name=changes["name"])
     executor = FakeStep(_leaf(root))
 
     # Act
@@ -1093,3 +1090,44 @@ def test_renew_en_simulation_n_ecrit_rien(
     assert executor.verbs == verbs
     assert executor.reloads == []
     assert _tree(site) == before
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param({"name": "*.lan"}, "« name »", id="joker"),
+        pytest.param({"duration": timedelta()}, "« duration »", id="duree-nulle"),
+        pytest.param({"duration": timedelta(minutes=59)}, "« duration »", id="sous-1h"),
+        pytest.param(
+            {"duration": timedelta(hours=10000)}, "« duration »", id="trop-longue"
+        ),
+        pytest.param({"renew_after": 0.0}, "« renew_after »", id="marge-0"),
+        pytest.param({"renew_after": 1.0}, "« renew_after »", id="marge-1"),
+        pytest.param({"renew_after": 1.5}, "« renew_after »", id="marge-1.5"),
+        pytest.param({"renew_after": float("nan")}, "« renew_after »", id="nan"),
+        pytest.param({"renew_after": float("inf")}, "« renew_after »", id="inf"),
+        pytest.param({"reload": ("true",)}, "« reload »", id="reload-relatif"),
+        pytest.param({"reload": ("/bin/true", "")}, "« reload »", id="arg-vide"),
+        pytest.param({"reload": ("/bin/true", "a\0")}, "« reload »", id="arg-nul"),
+        pytest.param({"reload": "/bin/true"}, "« reload »", id="reload-texte"),
+    ],
+)
+def test_pki_config_refuse_une_valeur_invalide(
+    config: PkiConfig, changes: dict[str, Any], reason: str
+) -> None:
+    """Construite en Python, la configuration est jugée comme celle du TOML."""
+    with pytest.raises(ConfigError, match=reason):
+        replace(config, **changes)
+
+
+def test_pki_config_met_le_nom_en_minuscules(config: PkiConfig) -> None:
+    """Comme ``Expected`` : le jeton est comparé au nom en minuscules."""
+    assert replace(config, name="NPM").name == "npm"
+
+
+@pytest.mark.parametrize("hours", [1, 9999])
+def test_pki_config_accepte_les_durees_bornes(config: PkiConfig, hours: int) -> None:
+    """De 1 h à 9999 h, bornes comprises."""
+    duration = timedelta(hours=hours)
+
+    assert replace(config, duration=duration).duration == duration

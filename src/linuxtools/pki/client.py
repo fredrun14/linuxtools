@@ -32,7 +32,9 @@ _MAX_CONFIG_BYTES = 64 * 1024
 _REQUIRED = ("name", "pem", "owner", "ca_url", "root")
 _OPTIONAL = ("duration", "renew_after", "reload", "step")
 # Durée en heures, comme les bornes d'une CA ``step``.
-_HOURS = re.compile(r"([1-9][0-9]{0,3})h")
+_HOURS = re.compile(r"([0-9]{1,4})h")
+_MIN_DURATION = timedelta(hours=1)
+_MAX_DURATION = timedelta(hours=9999)
 # La CA accorde un peu plus que demandé (168 h 01 pour 168 h).
 _DURATION_MARGIN = timedelta(minutes=5)
 RELOAD_TIMEOUT_S = 30
@@ -52,6 +54,9 @@ class PkiConfig:
         renew_after: Part de la durée écoulée avant de renouveler.
         reload: Commande de rechargement ; vide si aucune.
         step: Chemin de ``step``.
+
+    Raises:
+        ConfigError: Valeur invalide.
     """
 
     name: str
@@ -64,6 +69,33 @@ class PkiConfig:
     reload: tuple[str, ...] = ()
     step: Path = Path("/usr/bin/step")
 
+    def __post_init__(self) -> None:
+        """Juge les valeurs et met le nom en minuscules."""
+        try:
+            name = _dns_name(self.name)
+        except ValueError as exc:
+            msg = f"clé « name » : {exc}"
+            raise ConfigError(msg) from exc
+        object.__setattr__(self, "name", name)
+        if not _MIN_DURATION <= self.duration <= _MAX_DURATION:
+            msg = "clé « duration » : durée de 1h à 9999h attendue"
+            raise ConfigError(msg)
+        # La comparaison écarte aussi ``nan`` et ``inf``.
+        if not 0 < self.renew_after < 1:
+            msg = "clé « renew_after » : nombre entre 0 et 1, exclus, attendu"
+            raise ConfigError(msg)
+        # ``object`` : une chaîne passée malgré le typage serait lue lettre à lettre.
+        command: object = self.reload
+        if not isinstance(command, tuple) or (
+            command
+            and not (
+                all(_is_text(item) for item in command)
+                and Path(command[0]).is_absolute()
+            )
+        ):
+            msg = "clé « reload » : arguments en tuple, commande en chemin absolu"
+            raise ConfigError(msg)
+
 
 def load_config(path: Path) -> PkiConfig:
     """Lit le TOML d'un composant.
@@ -74,11 +106,6 @@ def load_config(path: Path) -> PkiConfig:
     """
     table = _table(path)
     name = _text(table, "name")
-    try:
-        name = _dns_name(name)
-    except ValueError as exc:
-        msg = f"clé « name » : {exc}"
-        raise ConfigError(msg) from exc
     root = Path(_text(table, "root"))
     config = PkiConfig(
         name,
@@ -147,9 +174,8 @@ def _duration(table: dict[str, object]) -> timedelta:
 def _renew_after(table: dict[str, object]) -> float:
     """Part de la durée écoulée avant de renouveler."""
     value = table.get("renew_after", PkiConfig.renew_after)
-    # La comparaison écarte aussi ``nan``.
-    if not isinstance(value, float) or not 0 < value < 1:
-        msg = "clé « renew_after » : nombre à virgule entre 0 et 1, exclus, attendu"
+    if not isinstance(value, float):
+        msg = "clé « renew_after » : nombre à virgule attendu"
         raise ConfigError(msg)
     return value
 
@@ -159,11 +185,11 @@ def _reload_command(table: dict[str, object]) -> tuple[str, ...]:
     if "reload" not in table:
         return ()
     value = table["reload"]
+    # La liste vide est refusée ici : elle vaudrait « aucune commande ».
     if (
         not isinstance(value, list)
         or not value
-        or not all(_is_text(item) for item in value)
-        or not Path(value[0]).is_absolute()
+        or not all(isinstance(item, str) for item in value)
     ):
         msg = "clé « reload » : liste d'arguments attendue, commande en chemin absolu"
         raise ConfigError(msg)
@@ -319,7 +345,7 @@ def _authority(config: PkiConfig, executor: CommandExecutor) -> tuple[StepCa, Ex
     """CA à interroger et certificat attendu d'elle.
 
     Raises:
-        ConfigError: Réglage refusé par ``StepCa`` ou par ``Expected``.
+        ConfigError: Réglage refusé par ``StepCa``.
         AuthorityError: Racine illisible ou qui n'est pas une CA.
     """
     try:
@@ -502,6 +528,9 @@ def renew(
     Returns:
         ``DEPOSITED``, ``UP_TO_DATE``, ``SIMULATED``, ``UNUSABLE``,
         ``RELOAD_FAILED`` ou ``FAILED``.
+
+    Raises:
+        ValueError: ``now`` sans fuseau.
     """
     in_place = _InPlace()
     try:
