@@ -200,6 +200,10 @@ def _read_protected(path: Path) -> bytes:
     """Lit un fichier que seul root ou le compte courant peut modifier."""
     # ``absolute`` : le contrôle des dossiers part de la racine.
     path = path.absolute()
+    # ``os.open`` lèverait ``ValueError``.
+    if "\0" in str(path):
+        msg = f"{str(path)!r} : octet NUL interdit"
+        raise ConfigError(msg)
     try:
         dir_fd = _open_protected(path.parent)
         try:
@@ -553,8 +557,10 @@ def renew(
 ) -> Outcome:
     """Renouvelle le certificat d'un composant s'il est entré dans sa marge.
 
-    Une paire en place refusée rend ``UNUSABLE`` sans contacter la CA. En cas
-    d'échec, la paire en place n'est pas touchée.
+    Une paire en place refusée rend ``UNUSABLE`` sans contacter la CA. Un échec
+    avant le remplacement ne touche pas à la paire en place. Après lui (dossier non
+    synchronisé ou dossier de travail resté, rechargement en échec), la nouvelle
+    paire est en place : la série rendue est la sienne.
 
     Args:
         config: Réglages du composant ; ``duration`` ne sert qu'à l'enrôlement.

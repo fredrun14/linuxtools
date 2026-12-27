@@ -1251,3 +1251,10 @@ def test_rechargement_en_echec_reste_dit_si_le_dossier_de_travail_reste(
     assert cause in outcome.message
     assert outcome.serial == format(leaf.cert.serial_number, "x")
     assert cause in logger.mock_calls[0][1][0]
+
+
+@pytest.mark.parametrize("path", ["conf/npm\0.toml", "co\0nf/npm.toml"])
+def test_load_config_refuse_un_octet_nul_dans_le_chemin(site: Path, path: str) -> None:
+    """Un chemin impossible est refusé comme les autres, en ``ConfigError``."""
+    with pytest.raises(ConfigError, match="octet NUL interdit"):
+        load_config(site / path)
