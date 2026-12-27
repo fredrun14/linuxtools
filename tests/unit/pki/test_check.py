@@ -455,3 +455,14 @@ def test_check_refuse_un_intermediaire_mal_forme(root: Issued, cas: str) -> None
 
     # Assert
     assert _causes(verdict) == [Cause.AUTHORITY]
+
+
+def test_check_refuse_un_joker_sans_suffixe(root: Issued) -> None:
+    # Arrange : « *. » couvrirait tout nom d'un seul mot
+    feuille = make_leaf(root, names=[x509.DNSName("*.")])
+
+    # Act
+    verdict = check(feuille.pem, _attendu(root), now=NOW)
+
+    # Assert
+    assert _causes(verdict) == [Cause.NAME]

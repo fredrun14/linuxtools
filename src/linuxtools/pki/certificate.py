@@ -258,7 +258,9 @@ def _covers(pattern: str, name: str) -> bool:
         return False
     pattern = pattern.lower()
     if pattern.startswith("*."):
-        return name.partition(".")[2] == pattern.removeprefix("*.")
+        # Suffixe non vide : « *. » couvrirait tout nom d'un seul mot.
+        suffix = pattern.removeprefix("*.")
+        return suffix != "" and name.partition(".")[2] == suffix
     return pattern == name
 
 
