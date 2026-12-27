@@ -67,7 +67,7 @@ Fournit des classes réutilisables et extensibles pour le logging, la configurat
 - **🚨 Gestion d'erreurs** — Hiérarchie d'exceptions applicatives + chaîne de handlers (Chain of Responsibility)
 - **🔓 Bases KeePass** — module `keepass` (extra) : lecture et écriture KDBX 4 natives, écriture atomique, recherche sans XPath, historique, corbeille, références `{REF}`
 - **🔏 Secrets de scripts** — module `keepassxc` (extra) : base KeePassXC dédiée aux scripts, inscription et rotation de jetons, restitution par stdin d'une commande (`systemd-creds`, `age`, `sops`), clé SSH à l'agent (`ssh-add`, clé en mot de passe ou en pièce jointe KeePassXC) ou presse-papiers effacé après délai
-- **🪪 Certificats** — module `pki` (extra) : contrôle du nom, de l'autorité, de l'usage et des dates d'un certificat X.509, lu dans un fichier ou présenté par un service TLS ; dépôt protégé d'une clé et de son certificat
+- **🪪 Certificats** — module `pki` (extra) : contrôle du nom, de l'autorité, de l'usage et des dates d'un certificat X.509, lu dans un fichier ou présenté par un service TLS ; dépôt protégé d'une clé et de son certificat ; obtention et renouvellement auprès d'une CA privée, par `step`
 - **🔑 Secrets** — `CredentialChain` : systemd-creds → env → `.env` → keyring système (KWallet, KeePassXC, GNOME Keyring)
 - **🌐 Réseau** — Scan ARP/nmap, inventaire JSON, DHCP, DNS, rapports (table, CSV, JSON, diff)
 - **🖱️ Framework CLI** — `CliCommand` (ABC) + `CliApplication` (Command Pattern + argparse)
@@ -451,6 +451,7 @@ linuxtools/
 │   │   ├── certificate.py       # Expected, Authority, check, fetch_presented
 │   │   ├── cli.py               # linuxtools-pki
 │   │   ├── deposit.py           # Slot : dépôt clé + certificat
+│   │   ├── step.py              # Token, StepCa : échanges avec la CA par step
 │   │   └── exceptions.py        # PkiError et dérivées
 │   └── keepassxc/
 │       ├── client.py            # KeePassXC (base dédiée aux scripts)
@@ -4179,10 +4180,11 @@ La révocation est définitive une fois la clé publique diffusée.
 ## 🪪 Module `pki`
 
 Dit si un certificat est le bon (nom, autorité, usage, dates) et dépose une clé avec son
-certificat sans jamais laisser une paire dépareillée. **État actuel : le contrôle et le
-dépôt sont livrés**, le dépôt depuis Python seulement ; l'obtention et le renouvellement
-ne le sont pas. Ni CA ni `step` ne sont nécessaires. Exige l'extra `pki`, et
-`/usr/bin/openssl` pour interroger un service.
+certificat sans jamais laisser une paire dépareillée. Obtient et renouvelle un certificat
+auprès d'une CA privée `step-ca`. **État actuel** : le contrôle a sa commande ; le dépôt
+et les échanges avec la CA se font depuis Python, étape par étape, sans commande qui les
+enchaîne. Exige l'extra `pki`, `/usr/bin/openssl` pour interroger un service, et `step`
+pour parler à la CA seulement.
 
 ### En ligne de commande
 
@@ -4266,6 +4268,45 @@ with Slot.open(Path("/etc/npm-client/npm.pem"), "root") as slot:
 - Toute erreur est une `SlotError`. Si le dossier de travail ne peut pas être retiré alors
   qu'une autre erreur est en cours, celle-ci remonte et l'avertissement est dans ses notes
   (`__notes__`) : les afficher, car une clé peut rester dans ce dossier.
+
+### Obtenir et renouveler un certificat
+
+`StepCa` lance `step` et rend une `Pair` (clé et chaîne) **non jugée** : la contrôler
+avant de la déposer. La clé est créée sur place.
+
+```python
+from datetime import timedelta
+from pathlib import Path
+
+from linuxtools.commands import LinuxCommandExecutor
+from linuxtools.pki import Authority, Expected, Slot, StepCa, Token, Usage, check
+
+root = Path("/etc/npm-client/racine.crt")
+ca = StepCa(
+    "https://ca.exemple.fr", root, LinuxCommandExecutor(), step=Path("/usr/bin/step")
+)
+ca.health()  # la CA répond, et c'est la bonne
+token = Token.load(Path("/root/jeton"), "npm")
+
+with Slot.open(Path("/etc/npm-client/npm.pem"), "root") as slot:
+    pair = ca.enroll(token, timedelta(hours=168), slot.work_dir())
+    # Plus tard : pair = ca.rekey(pair, slot.work_dir()), nouvelle clé comprise
+    if check(pair.chain, Expected("npm", Usage.CLIENT, Authority.private(root))):
+        slot.replace(pair.key, pair.chain)
+```
+
+- **Jeton** : créé sur la CA pour ce seul nom, en minuscules. Son fichier est en `0600` et
+  appartient au compte qui lance la commande. Il ne sert qu'une fois, même si la CA refuse.
+  Le module ne supprime pas ce fichier.
+- **Durée** : 1 s au moins. Au-delà du maximum de la CA (24 h par défaut pour `step-ca`),
+  la demande est refusée et le jeton perdu. `rekey` garde la durée du certificat en cours.
+- **CA** : `https` seulement. Un jeton prévu pour une autre racine est refusé avant tout
+  envoi.
+- **`step`** : chemin absolu, sans `=`. Il ne reçoit aucune variable d'environnement
+  héritée, et le jeton n'apparaît ni dans ses arguments, ni dans les erreurs.
+- **Simulation** : appeler `check_token` et `health`, jamais `enroll`.
+- Erreurs : `TokenError` (jeton) et `StepError` (refus, CA injoignable ou muette, `step`
+  absent), dérivées de `PkiError`.
 
 ---
 

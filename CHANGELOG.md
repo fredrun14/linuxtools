@@ -20,6 +20,10 @@
 - feat(pki): `Slot` dépose une clé et sa chaîne dans un seul PEM en `0600`, remplacé d'un
   coup : chemin contrôlé à chaque niveau, verrou, dossier de travail privé, `SlotError` et
   `SlotBusyError` (T17-T30).
+- feat(pki): `Token` et `StepCa` obtiennent (`enroll`) et renouvellent (`rekey`) un
+  certificat auprès d'une CA privée par `step`, et vérifient qu'elle répond (`health`) :
+  jeton jamais affiché ni passé en argument, racine comparée avant tout envoi, paire
+  rendue non jugée, `TokenError` et `StepError` (T31-T45).
 
 ### Sécurité
 

@@ -75,8 +75,8 @@ keepass = [
     "pycryptodomex>=3.23",
     "argon2-cffi>=23.1",
 ]
-# Module `linuxtools.pki` (contrôle de certificats X.509). Borne basse : versions
-# antérieures vulnérables dans la vérification de chaîne (PYSEC-2026-3553, -3554).
+# Module `linuxtools.pki` (certificats X.509 : contrôle, dépôt, obtention par `step`).
+# Borne basse : versions antérieures vulnérables dans la vérification de chaîne (PYSEC-2026-3553, -3554).
 pki = [
     "cryptography>=50.0.0",
 ]
