@@ -485,3 +485,16 @@ def test_check_cn_d_emetteur_en_bit_string_est_illisible(root: Issued) -> None:
 
     # Assert
     assert _causes(verdict) == [Cause.UNREADABLE]
+
+
+def test_check_un_refus_vaut_faux(root: Issued) -> None:
+    # Arrange
+    feuille = make_leaf(root)
+
+    # Act
+    accepte = check(feuille.pem, _attendu(root), now=NOW)
+    refuse = check(feuille.pem, _attendu(root, "autre"), now=NOW)
+
+    # Assert : ``if verdict:`` n'accepte jamais un refus
+    assert bool(accepte) is True
+    assert bool(refuse) is False

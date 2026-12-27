@@ -200,7 +200,7 @@ class Refusal:
 
 @dataclass(frozen=True)
 class Verdict:
-    """Résultat d'un contrôle ; lire ``accepted``, jamais ``bool(verdict)``.
+    """Résultat d'un contrôle ; ``bool(verdict)`` vaut ``accepted``.
 
     Attributes:
         refusals: Toutes les causes de refus ; vide si accepté.
@@ -216,6 +216,10 @@ class Verdict:
     def accepted(self) -> bool:
         """Vrai si aucune cause de refus."""
         return not self.refusals
+
+    def __bool__(self) -> bool:
+        """``accepted`` : ``if verdict:`` n'accepte jamais un refus."""
+        return self.accepted
 
 
 _USAGES = {
