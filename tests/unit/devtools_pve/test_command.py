@@ -150,6 +150,20 @@ def test_execute_only_ne_traite_que_le_nom(
     ]
 
 
+@pytest.mark.parametrize("second", ["deux", "un"], ids=["autre", "identique"])
+def test_register_refuse_only_donne_deux_fois(
+    second: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parser = argparse.ArgumentParser()
+    UpgradePveCommand().register(parser.add_subparsers())
+
+    with pytest.raises(SystemExit) as caught:
+        parser.parse_args(["upgrade-pve", "--only", "un", "--only", second])
+
+    assert caught.value.code == 2
+    assert "--only ne se donne qu'une fois" in capsys.readouterr().err
+
+
 def test_execute_only_inconnu_refuse_sans_commande_distante(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

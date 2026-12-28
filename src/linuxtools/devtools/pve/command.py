@@ -8,6 +8,7 @@ l'inventaire à pve, puis met les installations à niveau dans l'ordre.
 import argparse
 import subprocess  # nosec B404 - pour ses exceptions seulement
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # Any est inévitable : argparse._SubParsersAction est une API privée
@@ -89,6 +90,22 @@ def _completed(
     return completed
 
 
+class _Once(argparse.Action):
+    """Option à une valeur, refusée si elle est répétée."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        """Retient la valeur ; sort en code 2 à la deuxième."""
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} ne se donne qu'une fois")
+        setattr(namespace, self.dest, values)
+
+
 class UpgradePveCommand(CliCommand):
     """Sous-commande ``upgrade-pve``."""
 
@@ -133,7 +150,10 @@ class UpgradePveCommand(CliCommand):
             help="Mettre à niveau les outils Python installés sur pve.",
         )
         parser.add_argument(
-            "--only", metavar="NOM", help="Ne traiter que cette installation."
+            "--only",
+            action=_Once,
+            metavar="NOM",
+            help="Ne traiter que cette installation.",
         )
         add_dry_run_argument(parser)
         parser.add_argument(
