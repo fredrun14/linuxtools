@@ -14,7 +14,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -75,7 +75,9 @@ class StepServer:
     def root(self) -> Path:
         return self.home / "certs/root_ca.crt"
 
-    def _run(self, *arguments: str) -> "subprocess.CompletedProcess[str]":
+    def _run(
+        self, *arguments: str, timeout: float = 30
+    ) -> "subprocess.CompletedProcess[str]":
         """Lance ``step`` avec pour seul environnement le dossier de la CA."""
         return subprocess.run(  # noqa: S603 - binaire vérifié, arguments du test
             [str(STEP), *arguments],
@@ -83,7 +85,7 @@ class StepServer:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
             check=False,
         )
 
@@ -143,12 +145,21 @@ class StepServer:
                 stderr=subprocess.STDOUT,
             )
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and self.process.poll() is None:
-            health = self._run(
-                "ca", "health", "--ca-url", self.url, "--root", str(self.root)
-            )
-            if health.returncode == 0:
-                return
+        while (left := deadline - time.monotonic()) > 0 and self.process.poll() is None:
+            # Sonde bornée : une CA muette ne doit ni dépasser l'échéance ni
+            # lever TimeoutExpired à la place de l'échec avec le journal.
+            with suppress(subprocess.TimeoutExpired):
+                health = self._run(
+                    "ca",
+                    "health",
+                    "--ca-url",
+                    self.url,
+                    "--root",
+                    str(self.root),
+                    timeout=min(2, left),
+                )
+                if health.returncode == 0:
+                    return
             time.sleep(0.1)
         self.stop()
         pytest.fail(f"step-ca ne répond pas : {self.requests()}")
