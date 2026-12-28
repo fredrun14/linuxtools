@@ -13,7 +13,8 @@ from linuxtools.commands.base import CommandExecutor, CommandResult
 from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.deploy.ssh_executor import SshCommandExecutor
 from linuxtools.devtools.cli import main
-from linuxtools.devtools.pve.command import UpgradePveCommand
+from linuxtools.devtools.pve.command import UpgradePveCommand, _NeutralizedLogger
+from linuxtools.logging.console_logger import ConsoleLogger
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
 _COMMIT = "b" * 40
@@ -50,6 +51,7 @@ class _Monde:
     pve: ScriptedExecutor = field(default_factory=ScriptedExecutor)
     built: list[tuple[str | None, bool]] = field(default_factory=list)
     pip: list[tuple[str, ...]] = field(default_factory=list)
+    pip_stderr: str = "pip a échoué"
 
     def __post_init__(self) -> None:
         self.local.on("git")
@@ -72,7 +74,7 @@ class _Monde:
         rc, out = 0, ""
         if argv[0].endswith("/bin/pip"):
             self.pip.append(argv)
-            return CommandResult(argv, 1, "", "pip a échoué", False, 0.0)
+            return CommandResult(argv, 1, "", self.pip_stderr, False, 0.0)
         if argv[0] == "/usr/bin/python3" and argv[-1] == "/opt":
             out = json.dumps(self.found)
         elif argv[0] == "/usr/bin/python3" and argv[-1] == "/usr/local/bin":
@@ -446,6 +448,41 @@ def test_execute_construit_la_version_neuve_sur_pve(
     assert monde.pip[0][-1] == (
         "outil @ git+https://git.ricfasohel.fr/fred/un.git@" + _COMMIT
     )
+
+
+def test_execute_neutralise_la_sortie_de_pip_au_terminal_et_au_journal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monde = _Monde(
+        commits=dict.fromkeys(_NAMES, _OLD_COMMIT),
+        pip_stderr="pip\x1b[2J échoué\r\nseconde ligne",
+    )
+    monde.pve.on("readlink", rc=1)
+    monde.pve.on("test", "-d")
+    monde.pve.on("test", "-L", rc=1)
+    for command in ("mkdir", "rm", "python3"):
+        monde.pve.on(command)
+
+    _lance(monde, tmp_path)
+
+    captured = capsys.readouterr()
+    (journal,) = (tmp_path / "logs" / "deploy").glob("deploy_pve_*.log")
+    logged = journal.read_text(encoding="utf-8")
+    attendu = "pip?[2J échoué?\nseconde ligne"
+    # erreur de l'installateur : console (stderr) et fichier
+    assert f": {attendu}" in captured.err
+    assert f": {attendu}" in logged
+    for texte in (captured.out, captured.err, logged):
+        assert "\x1b[2J" not in texte
+        assert "\r" not in texte
+
+
+def test_logger_neutralise_un_avertissement(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _NeutralizedLogger(ConsoleLogger()).log_warning("un\x07\ndeux")
+
+    assert "WARNING: un?\ndeux" in capsys.readouterr().err
 
 
 def test_make_executor_vise_le_poste_ou_l_hote() -> None:

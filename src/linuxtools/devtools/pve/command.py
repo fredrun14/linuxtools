@@ -36,6 +36,7 @@ from linuxtools.devtools.pve.report import (
     neutralize,
 )
 from linuxtools.devtools.pve.upgrade import Upgrader
+from linuxtools.logging.base import Logger
 from linuxtools.logging.file_logger import FileLogger
 
 _APP_NAME = "upgrade-pve"
@@ -53,10 +54,34 @@ class ExecutorFactory(Protocol):
         """Construit l'exécuteur du poste (``host`` None) ou d'un hôte."""
 
 
+def _printable(text: str) -> str:
+    """Neutralise un texte ligne par ligne, sauts de ligne conservés."""
+    return "\n".join(map(neutralize, text.split("\n")))
+
+
+class _NeutralizedLogger(Logger):
+    """Neutralise les messages venus de pve (sortie de pip) avant le journal."""
+
+    def __init__(self, logger: Logger) -> None:
+        """Reçoit le logger enveloppé."""
+        self._logger = logger
+
+    def log_info(self, message: str) -> None:
+        """Log un message d'information neutralisé."""
+        self._logger.log_info(_printable(message))
+
+    def log_warning(self, message: str) -> None:
+        """Log un avertissement neutralisé."""
+        self._logger.log_warning(_printable(message))
+
+    def log_error(self, message: str) -> None:
+        """Log une erreur neutralisée."""
+        self._logger.log_error(_printable(message))
+
+
 def _refuse(reason: object) -> NoReturn:
     """Affiche un refus et sort en code 2."""
-    lines = f"{_APP_NAME} : {reason}".split("\n")
-    print("\n".join(map(neutralize, lines)), file=sys.stderr)
+    print(_printable(f"{_APP_NAME} : {reason}"), file=sys.stderr)
     sys.exit(2)
 
 
@@ -227,9 +252,8 @@ class UpgradePveCommand(CliCommand):
             )
         except OSError as exc:
             _refuse(exc)
-        releaser = VenvReleaser(
-            remote, VenvInstaller(remote, journal.logger), journal.logger
-        )
+        logger = _NeutralizedLogger(journal.logger)
+        releaser = VenvReleaser(remote, VenvInstaller(remote, logger), logger)
         upgrader = Upgrader(node, releaser)
         outcomes: list[Outcome] = []
         try:
