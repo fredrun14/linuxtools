@@ -165,6 +165,66 @@ _DISTRIBUTIONS_SCRIPT = (
     "print(json.dumps([[d.metadata['Name'], d.version, "
     "d.read_text('direct_url.json')] for d in distributions()]))\n"
 )
+# Lancé par le même python : paquet puis extras déclarés. Un extra est absent
+# s'il manque une distribution que ses « Requires-Dist » ajoutent ici ; les
+# marqueurs sont évalués par le « packaging » embarqué dans le pip du venv.
+# Toute lecture impossible fait échouer le script.
+_EXTRAS_SCRIPT = r"""
+import json, re, sys
+from importlib.metadata import distributions
+
+from pip._vendor.packaging.requirements import Requirement
+
+
+def normalize(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+found = {}
+for dist in distributions():
+    found.setdefault(normalize(dist.metadata["Name"]), dist)
+
+
+def provided(dist, extra):
+    # nom écrit par le paquet, ou None s'il ne connaît pas l'extra
+    for name in dist.metadata.get_all("Provides-Extra") or []:
+        if normalize(name) == normalize(extra):
+            return name
+    return None
+
+
+def complete(dist, extra, seen):
+    if (dist.metadata["Name"], extra) in seen:
+        return True
+    seen.add((dist.metadata["Name"], extra))
+    for line in dist.requires or []:
+        wanted = Requirement(line)
+        marker = wanted.marker
+        # seules les exigences que l'extra ajoute sur cet interpréteur
+        if not marker or marker.evaluate({"extra": ""}):
+            continue
+        if not marker.evaluate({"extra": extra}):
+            continue
+        dependency = found.get(normalize(wanted.name))
+        if dependency is None:
+            return False
+        for nested in wanted.extras:
+            name = provided(dependency, nested)
+            if name and not complete(dependency, name, seen):
+                return False
+    return True
+
+
+tool = found[normalize(sys.argv[1])]
+missing, unknown = [], []
+for extra in sys.argv[2:]:
+    name = provided(tool, extra)
+    if name is None:
+        unknown.append(extra)
+    elif not complete(tool, name, set()):
+        missing.append(extra)
+print(json.dumps({"missing": missing, "unknown": unknown}))
+"""
 
 
 class NodeError(Exception):
@@ -256,6 +316,9 @@ class Installed:
     commit: str | None
     linuxtools_version: str | None
     packages: frozenset[str]
+    # extras déclarés : incomplets, ou que le paquet installé ne connaît pas
+    missing_extras: tuple[str, ...] = ()
+    unknown_extras: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,6 +458,26 @@ def _distributions(text: str) -> dict[str, tuple[str, str | None]]:
     return found
 
 
+def _extras(text: str, declared: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """Lit la sortie du script des extras : absents puis inconnus, triés.
+
+    Raises:
+        KeyError: Liste attendue absente.
+        TypeError: Type inattendu.
+        ValueError: JSON invalide ou extra non déclaré.
+    """
+    data = json.loads(text)
+    found = []
+    for key in ("missing", "unknown"):
+        names = data[key]
+        if not isinstance(names, list):
+            raise TypeError("liste attendue")
+        if not set(names) <= set(declared):
+            raise ValueError("extra non déclaré")
+        found.append(tuple(sorted(names)))
+    return tuple(found)
+
+
 class PveNode:
     """Seul point de contact avec pve en lecture et en simulation."""
 
@@ -406,18 +489,22 @@ class PveNode:
         """
         self._executor = executor
 
-    def installed(self, venv: Path, package: str) -> Installed:
+    def installed(
+        self, venv: Path, package: str, extras: Sequence[str] = ()
+    ) -> Installed:
         """Lit les versions et le commit installés dans un venv.
 
         Args:
             venv: Chemin du venv sur pve.
             package: Distribution de l'outil.
+            extras: Extras attendus de l'outil.
 
         Returns:
-            Version et commit de l'outil, version de linuxtools, paquets.
+            Version et commit de l'outil, version de linuxtools, paquets,
+            extras absents et inconnus.
 
         Raises:
-            NodeError: Venv illisible ou outil absent.
+            NodeError: Venv ou extras illisibles, ou outil absent.
         """
         result = self._executor.run(
             [str(venv / "bin" / "python"), "-I", "-c", _DISTRIBUTIONS_SCRIPT],
@@ -436,12 +523,49 @@ class PveNode:
         if tool is None:
             raise NodeError(f"{venv} : {package} n'est pas installé")
         linuxtools = found.get("linuxtools")
+        missing, unknown = self._read_extras(venv, package, extras)
         return Installed(
             version=tool[0],
             commit=commit,
             linuxtools_version=linuxtools[0] if linuxtools else None,
             packages=frozenset(found),
+            missing_extras=missing,
+            unknown_extras=unknown,
         )
+
+    def _read_extras(
+        self, venv: Path, package: str, extras: Sequence[str]
+    ) -> tuple[tuple[str, ...], ...]:
+        """Constate les extras d'un venv, sans rien lire s'il n'y en a pas.
+
+        Returns:
+            Extras absents, puis inconnus du paquet.
+
+        Raises:
+            NodeError: Lecture impossible : jamais tenue pour « présents ».
+        """
+        if not extras:
+            return (), ()
+        result = self._executor.run(
+            [
+                str(venv / "bin" / "python"),
+                "-I",
+                "-c",
+                _EXTRAS_SCRIPT,
+                package,
+                *extras,
+            ],
+            timeout=_TIMEOUT,
+            probe=True,
+        )
+        if not result.success:
+            raise NodeError(
+                f"{venv} : lecture des extras en échec (code {result.return_code})"
+            )
+        try:
+            return _extras(result.stdout, extras)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise NodeError(f"{venv} : extras : sortie illisible") from exc
 
     def starts(self, venv: Path, binary: str) -> bool:
         """Vrai si la commande d'un venv répond à ``--help``.

@@ -68,6 +68,36 @@ def _matches(installed: Installed, release: Release) -> bool:
     return _identity(installed) == _identity(release)
 
 
+def _extra_notes(
+    installation: Installation, release: Release, outcome: Outcome
+) -> Outcome:
+    """Dit ce que les versions affichées ne montrent pas des extras.
+
+    Args:
+        installation: Installation déclarée dans l'inventaire.
+        release: Version publiée de son dépôt.
+        outcome: Issue à compléter.
+
+    Returns:
+        L'issue, précédée de l'extra absent qui a motivé l'installation et de
+        l'extra que la version publiée ne connaît pas.
+    """
+    notes = []
+    before = outcome.before
+    if before and before.missing_extras and _matches(before, release):
+        names = ", ".join(before.missing_extras)
+        notes.append(f"extra déclaré, absent de l'installation : {names}")
+    # inconnu d'une autre version que la publiée : rien à en dire
+    read = outcome.after or before
+    if read and read.unknown_extras and _matches(read, release):
+        names = ", ".join(read.unknown_extras)
+        notes.append(
+            f"extra déclaré à l'inventaire, inconnu de {installation.package} "
+            f"{read.version} : {names} ; rien ne sera installé pour lui"
+        )
+    return replace(outcome, messages=(*notes, *outcome.messages))
+
+
 def _comparable(result: SimulationResult, venv: Path) -> list[str]:
     """Code et sortie d'une simulation, dates et chemin de version neutralisés."""
     version_dir = (
@@ -165,7 +195,7 @@ class Upgrader:
         """
         name = installation.name
         try:
-            before = self._node.installed(installation.venv, installation.package)
+            before = self._installed(installation)
             initial = self._node.unit_states(installation.units)
         except _UNREADABLE as exc:
             message = (
@@ -174,7 +204,30 @@ class Upgrader:
                 else f"lecture de pve impossible : {exc}"
             )
             return Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
-        if _matches(before, release):
+        outcome = self._process(installation, release, before, initial, dry_run=dry_run)
+        return _extra_notes(installation, release, outcome)
+
+    def _installed(self, installation: Installation) -> Installed:
+        """Lit ce qui est installé, extras déclarés compris."""
+        return self._node.installed(
+            installation.venv, installation.package, installation.extras
+        )
+
+    def _process(
+        self,
+        installation: Installation,
+        release: Release,
+        before: Installed,
+        initial: dict[str, UnitState],
+        *,
+        dry_run: bool,
+    ) -> Outcome:
+        """Juge, annonce ou met à niveau une installation lue.
+
+        Conforme : commit et versions publiés, et aucun extra absent.
+        """
+        name = installation.name
+        if _matches(before, release) and not before.missing_extras:
             return self._current(installation, before, initial)
         if dry_run:
             spec = _requirement(installation, release)
@@ -257,7 +310,7 @@ class Upgrader:
         def verify(version_dir: Path) -> tuple[CheckResult, ...]:
             # l'échec d'un contrôle est retenu ici, pour le compte rendu
             try:
-                self._check_versions(version_dir, installation.package, release)
+                self._check_versions(version_dir, installation, release)
                 if installation.simulations:
                     results = self._simulate(installation, version_dir)
                     found = _differences(installation, reference, results)
@@ -307,7 +360,7 @@ class Upgrader:
         """
         name, venv = installation.name, installation.venv
         try:
-            after = self._node.installed(venv, installation.package)
+            after = self._installed(installation)
         except _UNREADABLE as exc:
             messages = (*failures, f"{venv} : état inconnu : {exc}")
             return Outcome(name, Issue.ROLLBACK_FAILED, before, messages=messages)
@@ -337,9 +390,12 @@ class Upgrader:
         ]
         after = None
         try:
-            after = self._node.installed(venv, installation.package)
+            after = self._installed(installation)
             if not _matches(after, release):
                 problems.append(f"{venv} : lu {versions(after)}")
+            if after.missing_extras:
+                names = ", ".join(after.missing_extras)
+                problems.append(f"{venv} : extras absents : {names}")
             self._check_starts(venv, installation.bin)
             units = self._node.unit_states(installation.units)
             problems += _unit_problems(states, units)
@@ -365,8 +421,8 @@ class Upgrader:
     ) -> Outcome:
         """Remet la version de repli ; « restaurée » seulement après relecture.
 
-        Relus : les versions, le démarrage et les unités, comparées à leurs
-        états d'avant la bascule.
+        Relus : les versions, les extras, le démarrage et les unités, comparés
+        à leur état d'avant la bascule.
         """
         name, venv = installation.name, installation.venv
         messages: list[str] = []
@@ -378,13 +434,18 @@ class Upgrader:
         except (DeployError, OSError, subprocess.SubprocessError, UnicodeError) as exc:
             messages.append(str(exc))
         try:
-            restored = self._node.installed(venv, installation.package)
+            restored = self._installed(installation)
         except _UNREADABLE:
             messages.append(f"{venv} : état inconnu")
             return Outcome(
                 name, Issue.ROLLBACK_FAILED, before, messages=tuple(messages)
             )
-        if _identity(restored) == _identity(before):
+        # comparé à « avant » : un extra qui manquait déjà n'est pas un échec,
+        # et lui seul peut distinguer deux versions de mêmes numéros
+        if (_identity(restored), restored.missing_extras) == (
+            _identity(before),
+            before.missing_extras,
+        ):
             left, stuck = self._left_over(installation, states)
             if left:
                 messages.append(f"versions remises, mais : {' ; '.join(left)}")
@@ -435,18 +496,23 @@ class Upgrader:
             return f"{venv} -> cible inconnue"
         return f"{venv} -> {target}" if target else f"{venv} (dossier réel)"
 
-    def _check_versions(self, venv: Path, package: str, release: Release) -> None:
-        """Exige le commit et les versions publiés dans un venv.
+    def _check_versions(
+        self, venv: Path, installation: Installation, release: Release
+    ) -> None:
+        """Exige le commit, les versions publiés et les extras dans un venv.
 
         Raises:
             _CheckError: Autre chose est installé.
             NodeError: Venv illisible.
         """
-        found = self._node.installed(venv, package)
+        found = self._node.installed(venv, installation.package, installation.extras)
         if not _matches(found, release):
             raise _CheckError(
                 f"installé : {versions(found)} ; attendu : {versions(release)}"
             )
+        if found.missing_extras:
+            names = ", ".join(found.missing_extras)
+            raise _CheckError(f"extras absents après installation : {names}")
 
     def _check_starts(self, venv: Path, binary: str) -> None:
         """Exige que la commande d'un venv démarre.

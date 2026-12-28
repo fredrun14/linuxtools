@@ -48,6 +48,8 @@ class _Content:
     version: str
     commit: str | None
     linuxtools: str | None
+    missing: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
 
 
 @dataclass
@@ -189,6 +191,9 @@ class _Pve:
             self.link = self.pending
             return 0, ""
         content = self.contents[self._resolve(Path(argv[0]).parents[1])]
+        if "pip._vendor" in argv[3]:
+            found = {"missing": content.missing, "unknown": content.unknown}
+            return 0, json.dumps(found)
         url = None
         if content.commit:
             url = json.dumps({"vcs_info": {"commit_id": content.commit}})
@@ -1083,3 +1088,121 @@ def test_upgrade_retour_qui_leve_sur_une_sortie_non_utf8_relit_l_etat() -> None:
     assert outcome.issue is Issue.ROLLBACK_FAILED
     assert pve.link == _NEW
     assert any("invalid start byte" in m for m in outcome.messages)
+
+
+def _sans_extra() -> _Content:
+    """Version publiée installée, sans l'extra déclaré."""
+    return _Content("2.0", _COMMIT, "6.6.0", missing=("pki",))
+
+
+_ABSENT = "extra déclaré, absent de l'installation : pki"
+
+
+def test_upgrade_extra_absent_declenche_l_installation() -> None:
+    pve = _Pve(contents={_OLD: _sans_extra()})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert outcome.messages == (_ABSENT,)
+    assert pve.link == _NEW
+
+
+def test_upgrade_extra_absent_est_annonce_a_l_apercu() -> None:
+    pve = _Pve(contents={_OLD: _sans_extra()})
+
+    outcome = pve.upgrade(dry_run=True)
+
+    assert outcome.issue is Issue.PLANNED
+    assert outcome.messages[0] == _ABSENT
+    assert pve.writes() == []
+
+
+def test_upgrade_extra_inconnu_est_signale_sans_reinstaller() -> None:
+    pve = _Pve(contents={_OLD: _Content("2.0", _COMMIT, "6.6.0", unknown=("pki",))})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ALREADY_CURRENT
+    assert outcome.messages == (
+        (
+            "extra déclaré à l'inventaire, inconnu de outil 2.0 : pki ; "
+            "rien ne sera installé pour lui"
+        ),
+    )
+    assert pve.writes() == []
+
+
+def test_upgrade_extra_inconnu_de_la_seule_ancienne_version_n_est_pas_dit() -> None:
+    pve = _Pve(contents={_OLD: _Content("1.0", None, "6.5.0", unknown=("pki",))})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert outcome.messages == ()
+
+
+def test_upgrade_extras_illisibles_ne_sont_pas_dits_conformes() -> None:
+    pve = _a_jour()
+
+    def coupe(call: Call) -> CommandResult | None:
+        if "pip._vendor" in call.argv[3]:
+            return CommandResult(call.argv, 1, "", "", False, 0.0)
+        return pve._run(call)
+
+    pve.executor.on(str(_VENV / "bin" / "python"), handler=coupe)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "lecture des extras en échec" in outcome.messages[0]
+    assert pve.writes() == []
+
+
+def test_upgrade_extra_toujours_absent_apres_construction_ne_bascule_pas() -> None:
+    pve = _Pve(contents={_OLD: _sans_extra()}, built=_sans_extra())
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "extras absents après installation : pki" in outcome.messages
+    assert pve.link == _OLD
+
+
+def test_upgrade_extra_perdu_apres_bascule_revient_en_arriere() -> None:
+    pve = _Pve()
+    _a_la_bascule(pve, lambda: setattr(pve.built, "missing", ("pki",)))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert f"{_VENV} : extras absents : pki" in outcome.messages
+    assert pve.link == _OLD
+
+
+def test_upgrade_retour_vers_une_version_sans_l_extra_est_restauree() -> None:
+    pve = _Pve(contents={_OLD: _sans_extra()})
+    _a_la_bascule(pve, lambda: _casse_le_demarrage(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert pve.link == _OLD
+
+
+def test_upgrade_retour_manque_aux_memes_versions_n_est_pas_dit_restaure() -> None:
+    # seul l'extra distingue l'ancienne version de la neuve
+    pve = _Pve(contents={_OLD: _sans_extra()})
+
+    def effet() -> None:
+        # unité « oneshot » : son échec seul n'empêcherait pas « restaurée »
+        _fait_tomber(pve)
+        del pve.contents[_OLD]
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert pve.link == _NEW
+    assert "rebasculée" not in outcome.messages

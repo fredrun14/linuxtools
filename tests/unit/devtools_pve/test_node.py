@@ -118,6 +118,53 @@ def test_installed_signale_un_venv_inexecutable() -> None:
     assert "secret" not in str(capture.value)
 
 
+def _venv_avec_extras(sortie: str, rc: int = 0) -> ScriptedExecutor:
+    def repond(call: Call) -> CommandResult:
+        if "pip._vendor" in call.argv[3]:
+            return CommandResult(call.argv, rc, sortie, "", rc == 0, 0.0)
+        rows = json.dumps([["outil", "1.0", None]])
+        return CommandResult(call.argv, 0, rows, "", True, 0.0)
+
+    return ScriptedExecutor().on(_PYTHON, "-I", "-c", handler=repond)
+
+
+def test_installed_rend_les_extras_constates() -> None:
+    executor = _venv_avec_extras('{"missing": ["b", "a"], "unknown": ["c"]}')
+
+    lu = PveNode(executor).installed(_VENV, "outil", ("b", "a", "c"))
+
+    assert lu.missing_extras == ("a", "b")
+    assert lu.unknown_extras == ("c",)
+    assert executor.argvs()[-1][4:] == ("outil", "b", "a", "c")
+
+
+def test_installed_sans_extra_declare_ne_lit_que_les_distributions() -> None:
+    executor = _venv_avec_extras("", rc=1)
+
+    PveNode(executor).installed(_VENV, "outil")
+
+    assert len(executor.argvs()) == 1
+
+
+@pytest.mark.parametrize(
+    ("sortie", "rc"),
+    [
+        ("", 1),
+        ("pas du json", 0),
+        ("[]", 0),
+        ('{"missing": []}', 0),
+        ('{"missing": "a", "unknown": []}', 0),
+        ('{"missing": ["intrus"], "unknown": []}', 0),
+    ],
+    ids=["echec", "texte", "liste", "cle_absente", "chaine", "non_declare"],
+)
+def test_installed_extras_illisibles_ne_valent_pas_presents(
+    sortie: str, rc: int
+) -> None:
+    with pytest.raises(NodeError, match="extras"):
+        PveNode(_venv_avec_extras(sortie, rc)).installed(_VENV, "outil", ("a",))
+
+
 def test_installed_lit_un_venv_reel() -> None:
     """Le script des distributions, exécuté par le python du venv de test."""
     installed = PveNode(LinuxCommandExecutor()).installed(
