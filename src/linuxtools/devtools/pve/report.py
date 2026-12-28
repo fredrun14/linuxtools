@@ -35,8 +35,8 @@ _SUCCESSES = (Issue.UPGRADED, Issue.ALREADY_CURRENT, Issue.PLANNED)
 class Outcome:
     """Issue d'une installation et de quoi la justifier.
 
-    ``new_version`` : une version neuve peut être en cause ; faux, un échec
-    ne renvoie pas vers un chantier.
+    ``new_version`` : une version neuve est en cause (``release`` appelé) ;
+    faux, un échec ne renvoie pas vers un chantier.
     """
 
     name: str
@@ -46,7 +46,7 @@ class Outcome:
     simulated: bool = True
     messages: tuple[str, ...] = ()
     diffs: tuple[str, ...] = ()
-    new_version: bool = True
+    new_version: bool = False
 
 
 def versions(found: Installed | Release) -> str:

@@ -298,6 +298,7 @@ def test_upgrade_pve_illisible_est_non_traitee() -> None:
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is False
     assert outcome.issue is Issue.NOT_PROCESSED
     assert "systemctl show" in outcome.messages[0]
     assert pve.writes() == []
@@ -313,6 +314,7 @@ def test_upgrade_executeur_qui_leve_a_la_premiere_lecture_ne_touche_rien() -> No
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is False
     assert outcome.issue is Issue.NOT_PROCESSED
     assert outcome.messages == ("lecture de pve impossible : liaison coupée",)
     assert pve.writes() == []
@@ -323,6 +325,7 @@ def test_upgrade_simulation_avant_en_echec_ne_construit_rien() -> None:
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is False
     assert outcome.issue is Issue.NOT_PROCESSED
     assert "veille run --dry-run" in outcome.messages[0]
     assert "code 1" in outcome.messages[0]
@@ -413,6 +416,7 @@ def test_upgrade_simulation_neuve_en_echec_ne_bascule_pas() -> None:
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is True
     assert outcome.issue is Issue.NOT_PROCESSED
     assert pve.link == _OLD
     assert "cassé" in outcome.messages[0]
@@ -428,6 +432,7 @@ def test_upgrade_installation_en_echec_est_non_traitee() -> None:
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is True
     assert outcome.issue is Issue.NOT_PROCESSED
     assert pve.link == _OLD
     assert outcome.messages[0].splitlines()[-1] == "49"
@@ -706,6 +711,7 @@ def test_upgrade_controle_en_echec_apres_bascule_rebascule(
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is True
     assert outcome.issue is Issue.ROLLED_BACK
     assert pve.link == _OLD
     assert outcome.after == outcome.before
@@ -933,6 +939,7 @@ def test_upgrade_lien_illisible_avant_de_construire_abandonne() -> None:
 
     outcome = pve.upgrade()
 
+    assert outcome.new_version is False
     assert outcome.issue is Issue.NOT_PROCESSED
     assert not [a for a in pve.writes() if _verb(a) != "systemd-run"]
 

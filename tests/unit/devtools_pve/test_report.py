@@ -135,6 +135,10 @@ def test_exit_code_distingue_succes_et_echec(
 def test_closing_lines_renvoie_vers_un_chantier_apres_un_arret(
     issue: Issue, renvoi: bool
 ) -> None:
-    lignes = closing_lines([Outcome("outil", issue)])
+    lignes = closing_lines([Outcome("outil", issue, new_version=True)])
 
     assert ["ouvrir un chantier" in ligne for ligne in lignes] == [True] * renvoi
+
+
+def test_closing_lines_sans_version_neuve_en_cause_ne_renvoie_pas() -> None:
+    assert closing_lines([Outcome("outil", Issue.NOT_PROCESSED)]) == []

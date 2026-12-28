@@ -274,13 +274,7 @@ class Upgrader:
                 "rien modifié : à réparer avant de relancer",
                 *failed,
             )
-            return Outcome(
-                name,
-                Issue.NOT_PROCESSED,
-                before,
-                messages=messages,
-                new_version=False,
-            )
+            return Outcome(name, Issue.NOT_PROCESSED, before, messages=messages)
         return Outcome(name, Issue.ALREADY_CURRENT, before, messages=tuple(failed))
 
     def _switch(
@@ -336,13 +330,17 @@ class Upgrader:
                 failures = [_tail(m) for m in done.messages]
             moved = self._moved(installation, release, before, failures, built)
             if moved is not None:
-                return replace(moved, diffs=tuple(diffs))
+                return replace(moved, diffs=tuple(diffs), new_version=True)
             # bascule faite malgré l'échec annoncé : on la contrôle
             fallback = target or legacy_version(venv, built[0])
             notes.extend(failures)
         outcome = self._confirm(installation, release, before, states, fallback)
+        # seules les issues rendues après « release » renvoient vers un chantier
         return replace(
-            outcome, messages=(*notes, *outcome.messages), diffs=tuple(diffs)
+            outcome,
+            messages=(*notes, *outcome.messages),
+            diffs=tuple(diffs),
+            new_version=True,
         )
 
     def _moved(

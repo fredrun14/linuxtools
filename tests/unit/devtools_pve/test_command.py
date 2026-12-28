@@ -112,6 +112,16 @@ def _lance(monde: _Monde, dossier: Path, *options: str) -> int:
     return caught.value.code
 
 
+def _pip_en_echec(monde: _Monde, name: str) -> None:
+    """Installation à mettre à niveau, dont ``pip`` échoue pendant ``release``."""
+    monde.commits[name] = _OLD_COMMIT
+    monde.pve.on("readlink", rc=1)
+    monde.pve.on("test", "-d")
+    monde.pve.on("test", "-L", rc=1)
+    for command in ("mkdir", "rm", "python3"):
+        monde.pve.on(command)
+
+
 def test_execute_enchaine_toutes_les_installations(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -302,7 +312,7 @@ def test_execute_s_arrete_au_premier_echec(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monde = _Monde()
-    monde.pve.on("/opt/deux/bin/python", rc=1)
+    _pip_en_echec(monde, "deux")
 
     code = _lance(monde, tmp_path)
 
@@ -325,7 +335,7 @@ def test_execute_renvoie_vers_un_chantier_en_derniere_ligne(
 ) -> None:
     monde = _Monde()
     monde.found.append("/opt/autre")
-    monde.pve.on("/opt/deux/bin/python", rc=1)
+    _pip_en_echec(monde, "deux")
 
     _lance(monde, tmp_path)
 
@@ -341,6 +351,20 @@ def test_execute_version_en_service_qui_ne_demarre_pas_sans_chantier(
 ) -> None:
     monde = _Monde()
     monde.pve.on("/opt/deux/bin/outil", "--help", rc=1)
+
+    code = _lance(monde, tmp_path)
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.endswith("trois : non traitée\n  non atteinte : arrêt sur deux\n")
+    assert "ouvrir un chantier" not in out
+
+
+def test_execute_premiere_lecture_en_echec_sans_chantier(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monde = _Monde()
+    monde.pve.on("/opt/deux/bin/python", rc=1)
 
     code = _lance(monde, tmp_path)
 
@@ -369,8 +393,9 @@ def test_execute_rend_le_compte_rendu_sur_interruption(
         "  interrompue en cours de traitement : la bascule a pu avoir lieu, "
         "état à relire sur pve\n"
         "trois : non traitée\n"
-        "  non atteinte : arrêt sur deux\n" + _CHANTIER
+        "  non atteinte : arrêt sur deux\n"
     )
+    assert "ouvrir un chantier" not in captured.out
     assert captured.out.startswith("un : déjà conforme\n")
     assert captured.err == "upgrade-pve : interrompu\n"
 
