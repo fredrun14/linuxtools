@@ -67,6 +67,41 @@ def test_published_travaille_dans_un_dossier_temporaire_sans_invite() -> None:
     assert executor.calls[1].timeout == 120
 
 
+# Formes normales de la PEP 440 : ce que rendent les métadonnées installées.
+@pytest.mark.parametrize(
+    ("ecrite", "installee"),
+    [
+        ("1.0.0-rc1", "1.0.0rc1"),
+        ("1.0.0.RC.1", "1.0.0rc1"),
+        ("1.0.0-alpha", "1.0.0a0"),
+        ("1.0.0beta2", "1.0.0b2"),
+        ("1.0.0-preview-3", "1.0.0rc3"),
+        ("1.0.0-1", "1.0.0.post1"),
+        ("1.0.0rev2", "1.0.0.post2"),
+        ("1.0.0-dev", "1.0.0.dev0"),
+        ("v1.02.0", "1.2.0"),
+        ("0!1.0", "1.0"),
+        ("2!1.0", "2!1.0"),
+        ("1.0+Ubuntu-01_a", "1.0+ubuntu.1.a"),
+        ("1.0.0rc1.post2.dev3", "1.0.0rc1.post2.dev3"),
+    ],
+)
+def test_published_normalise_la_version(ecrite: str, installee: str) -> None:
+    executor = _forge(_pyproject(ecrite, f"{_PIN}v6.6.0"))
+
+    release = published("x", "x", executor)
+
+    assert release.version == installee
+
+
+def test_published_normalise_les_versions_de_linuxtools() -> None:
+    propre = published("linuxtools", "linuxtools", _forge(_pyproject("7.0.0-rc1")))
+    epinglee = published("x", "x", _forge(_pyproject("1.0", f"{_PIN}v06.06.0")))
+
+    assert (propre.version, propre.linuxtools_version) == ("7.0.0rc1", "7.0.0rc1")
+    assert epinglee.linuxtools_version == "6.6.0"
+
+
 def test_published_linuxtools_attend_sa_propre_version() -> None:
     release = published("linuxtools", "linuxtools", _forge(_pyproject("6.6.0")))
 

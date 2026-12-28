@@ -15,7 +15,23 @@ _FETCH_TIMEOUT = 120
 _MAX_DETAIL = 200
 # Commit complet : c'est lui que pip installera sur pve.
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
-_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+!_-]*")
+# Grammaire de la PEP 440 ; ``packaging`` n'est pas une dépendance d'exécution.
+_VERSION_RE = re.compile(
+    r"v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+    r"(?:[-_.]?(?P<pre>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?"
+    r"(?:-(?P<post_implicit>[0-9]+)"
+    r"|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n>[0-9]+)?)?"
+    r"(?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>[0-9]+)?)?"
+    r"(?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?",
+    re.IGNORECASE | re.ASCII,
+)
+_PRE_LABELS = {
+    "alpha": "a",
+    "beta": "b",
+    "c": "rc",
+    "pre": "rc",
+    "preview": "rc",
+}
 
 
 class ForgeError(Exception):
@@ -56,6 +72,31 @@ def _git(
     return result.stdout
 
 
+def _canonical(version: str) -> str:
+    """Forme normale PEP 440, celle des métadonnées du paquet installé.
+
+    Raises:
+        ValueError: Version hors PEP 440.
+    """
+    match = _VERSION_RE.fullmatch(version)
+    if not match:
+        raise ValueError("version hors format")
+    epoch = int(match["epoch"] or 0)
+    text = f"{epoch}!" if epoch else ""
+    text += ".".join(str(int(part)) for part in match["release"].split("."))
+    if match["pre"]:
+        label = match["pre"].lower()
+        text += f"{_PRE_LABELS.get(label, label)}{int(match['pre_n'] or 0)}"
+    if match["post"] or match["post_implicit"]:
+        text += f".post{int(match['post_implicit'] or match['post_n'] or 0)}"
+    if match["dev"]:
+        text += f".dev{int(match['dev_n'] or 0)}"
+    if match["local"]:
+        parts = re.split(r"[-_.]", match["local"].lower())
+        text += "+" + ".".join(str(int(p)) if p.isdigit() else p for p in parts)
+    return text
+
+
 def _read_pyproject(text: str) -> tuple[str, set[str]]:
     """Lit la version et les tags de linuxtools d'un ``pyproject.toml``.
 
@@ -64,9 +105,7 @@ def _read_pyproject(text: str) -> tuple[str, set[str]]:
         TypeError: Type inattendu.
         ValueError: TOML invalide ou version hors format.
     """
-    version = tomllib.loads(text)["project"]["version"]
-    if not _VERSION_RE.fullmatch(version):
-        raise ValueError("version hors format")
+    version = _canonical(tomllib.loads(text)["project"]["version"])
     return version, set(pinned_linuxtools_tags(text))
 
 
@@ -112,4 +151,4 @@ def published(repo: str, package: str, executor: CommandExecutor) -> Release:
         return Release(commit, version, version)
     if len(tags) != 1:
         raise ForgeError(f"{repo} : un seul pin linuxtools attendu, {len(tags)} lus")
-    return Release(commit, version, tags.pop().removeprefix("v"))
+    return Release(commit, version, _canonical(tags.pop()))
