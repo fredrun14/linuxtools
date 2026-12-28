@@ -16,7 +16,7 @@ from linuxtools.deploy.venv_release import VenvReleaser
 from linuxtools.devtools.pve.forge import Release
 from linuxtools.devtools.pve.inventory import Installation, Simulation
 from linuxtools.devtools.pve.node import PveNode
-from linuxtools.devtools.pve.report import Issue, Outcome
+from linuxtools.devtools.pve.report import Issue, Outcome, exit_code
 from linuxtools.devtools.pve.upgrade import Upgrader
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
@@ -1335,3 +1335,40 @@ def test_upgrade_sans_simulation_apercu_d_un_outil_sain_annonce_la_purge() -> No
     outcome = _Pve().upgrade(_SANS_SIMULATION, dry_run=True)
 
     assert outcome.messages[-1] == "purge (conserve 2 versions)"
+
+
+_RAPPEL = "veille : timer inactif avant la mise à niveau"
+
+
+@pytest.mark.parametrize(
+    ("fabrique", "issue"),
+    [(_Pve, Issue.UPGRADED), (_a_jour, Issue.ALREADY_CURRENT)],
+    ids=["a_niveau", "deja_conforme"],
+)
+def test_upgrade_timer_deja_inactif_est_rappele_sans_bloquer(
+    fabrique: Callable[[], _Pve], issue: Issue
+) -> None:
+    pve = fabrique()
+    pve.unit.timer = "inactive"
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is issue
+    assert outcome.messages == (_RAPPEL,)
+    assert exit_code([outcome]) == 0
+
+
+def test_upgrade_service_sans_timer_n_est_pas_rappele() -> None:
+    pve = _a_jour()
+    service = "Id=veille.service\nLoadState=loaded\nUnitFileState=enabled\n"
+    timer = "Id=veille.timer\nLoadState=not-found\nUnitFileState=\n"
+    pve.executor.on(
+        "systemctl",
+        "show",
+        stdout=f"{service}ActiveState=inactive\n\n{timer}ActiveState=inactive\n",
+    )
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ALREADY_CURRENT
+    assert outcome.messages == ()

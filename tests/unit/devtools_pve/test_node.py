@@ -386,6 +386,7 @@ def test_unit_states_lit_chaque_champ_du_service_et_du_timer() -> None:
             running=False,
             failed=False,
             next_run=datetime(2026, 12, 28, 18, 54, 3, 828782, tzinfo=UTC),
+            has_timer=True,
         )
     }
     assert executor.argvs() == [

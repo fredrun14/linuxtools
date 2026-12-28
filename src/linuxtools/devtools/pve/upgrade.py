@@ -163,6 +163,27 @@ def _unit_problems(
     return problems
 
 
+def _timer_notes(initial: dict[str, UnitState], outcome: Outcome) -> Outcome:
+    """Rappelle les timers inactifs avant la mise à niveau, sans rien bloquer.
+
+    Args:
+        initial: États des unités lus au début du déroulé.
+        outcome: Issue à compléter ; seules « à niveau » et « déjà conforme »
+            le sont, les autres appelant déjà une intervention.
+
+    Returns:
+        L'issue, suivie d'une ligne par timer inactif.
+    """
+    if outcome.issue not in (Issue.UPGRADED, Issue.ALREADY_CURRENT):
+        return outcome
+    notes = [
+        f"{unit} : timer inactif avant la mise à niveau"
+        for unit, state in initial.items()
+        if state.has_timer and not state.timer_active
+    ]
+    return replace(outcome, messages=(*outcome.messages, *notes))
+
+
 def _requirement(installation: Installation, release: Release) -> str:
     """Exigence pip figée au commit publié."""
     extras = ",".join(installation.extras)
@@ -219,7 +240,7 @@ class Upgrader:
             )
             return Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
         outcome = self._process(installation, release, before, initial, dry_run=dry_run)
-        return _extra_notes(installation, release, outcome)
+        return _extra_notes(installation, release, _timer_notes(initial, outcome))
 
     def _installed(self, installation: Installation) -> Installed:
         """Lit ce qui est installé, extras déclarés compris."""

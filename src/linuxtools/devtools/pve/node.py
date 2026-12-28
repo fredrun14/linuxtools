@@ -342,6 +342,8 @@ class UnitState:
     next_run: datetime | None
     # « Type=oneshot » du service : son échec dure jusqu'au passage suivant
     oneshot: bool = False
+    # faux pour un service sans timer : ``timer_active`` n'y dit alors rien
+    has_timer: bool = False
 
 
 def _blocks(text: str, count: int) -> list[dict[str, str]]:
@@ -400,7 +402,8 @@ def _state(
 ) -> UnitState:
     """Assemble l'état d'une unité à partir des blocs de ``systemctl show``."""
     # sans timer, c'est le service qui porte l'activation au démarrage
-    holder = service if timer["LoadState"] == "not-found" else timer
+    has_timer = timer["LoadState"] != "not-found"
+    holder = timer if has_timer else service
     return UnitState(
         enabled=holder["UnitFileState"],
         timer_active=timer["ActiveState"] == "active",
@@ -408,6 +411,7 @@ def _state(
         failed="failed" in (service["ActiveState"], timer["ActiveState"]),
         next_run=next_runs.get(timer["Id"]),
         oneshot=service.get("Type") == "oneshot",
+        has_timer=has_timer,
     )
 
 
