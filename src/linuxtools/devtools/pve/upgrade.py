@@ -221,7 +221,13 @@ class Upgrader:
                 "rien modifié : à réparer avant de relancer",
                 *failed,
             )
-            return Outcome(name, Issue.NOT_PROCESSED, before, messages=messages)
+            return Outcome(
+                name,
+                Issue.NOT_PROCESSED,
+                before,
+                messages=messages,
+                new_version=False,
+            )
         return Outcome(name, Issue.ALREADY_CURRENT, before, messages=tuple(failed))
 
     def _switch(

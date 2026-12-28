@@ -110,8 +110,9 @@ def _completed(
         )
     if remaining:
         message = f"non atteinte : arrêt sur {completed[-1].name}"
+        # non atteinte : seule l'installation de l'arrêt dit s'il y a un chantier
         completed += [
-            Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
+            Outcome(name, Issue.NOT_PROCESSED, messages=(message,), new_version=False)
             for name in remaining
         ]
     return completed

@@ -33,7 +33,11 @@ _SUCCESSES = (Issue.UPGRADED, Issue.ALREADY_CURRENT, Issue.PLANNED)
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """Issue d'une installation et de quoi la justifier."""
+    """Issue d'une installation et de quoi la justifier.
+
+    ``new_version`` : une version neuve peut être en cause ; faux, un échec
+    ne renvoie pas vers un chantier.
+    """
 
     name: str
     issue: Issue
@@ -42,6 +46,7 @@ class Outcome:
     simulated: bool = True
     messages: tuple[str, ...] = ()
     diffs: tuple[str, ...] = ()
+    new_version: bool = True
 
 
 def versions(found: Installed | Release) -> str:
@@ -130,6 +135,8 @@ def closing_lines(outcomes: Sequence[Outcome]) -> list[str]:
         outcomes: Issues des installations.
 
     Returns:
-        Le renvoi vers un chantier s'il y a eu arrêt, sinon rien.
+        Le renvoi vers un chantier après un arrêt où une version neuve peut
+        être en cause, sinon rien.
     """
-    return [_REFERRAL] if exit_code(outcomes) else []
+    stopped = [outcome for outcome in outcomes if outcome.new_version]
+    return [_REFERRAL] if exit_code(stopped) else []

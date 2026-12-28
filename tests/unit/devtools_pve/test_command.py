@@ -336,6 +336,20 @@ def test_execute_renvoie_vers_un_chantier_en_derniere_ligne(
     assert _CHANTIER in journal.read_text(encoding="utf-8")
 
 
+def test_execute_version_en_service_qui_ne_demarre_pas_sans_chantier(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monde = _Monde()
+    monde.pve.on("/opt/deux/bin/outil", "--help", rc=1)
+
+    code = _lance(monde, tmp_path)
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.endswith("trois : non traitée\n  non atteinte : arrêt sur deux\n")
+    assert "ouvrir un chantier" not in out
+
+
 def test_execute_rend_le_compte_rendu_sur_interruption(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
