@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -13,7 +14,15 @@ import pytest
 
 from linuxtools.commands.base import CommandResult
 from linuxtools.commands.runner import LinuxCommandExecutor
-from linuxtools.devtools.pve.node import Installed, NodeError, PveNode, UnitState
+from linuxtools.devtools.pve.inventory import Simulation
+from linuxtools.devtools.pve.node import (
+    _MASKER,
+    Installed,
+    NodeError,
+    PveNode,
+    SimulationResult,
+    UnitState,
+)
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
 _VENV = Path("/opt/outil/venv")
@@ -467,3 +476,287 @@ def test_unit_states_signale_une_commande_en_echec(commande: str) -> None:
         PveNode(executor).unit_states(["a"])
 
     assert "secret" not in str(capture.value)
+
+
+_SIMULATION = Simulation(
+    unit="veille",
+    args=("run", "--dry-run", "${HOME}"),
+    env_files=("/etc/outil/extra",),
+)
+_SHOW_SIMULATION = (
+    "User=borg\n"
+    "WorkingDirectory=!/var/lib/outil\n"
+    "EnvironmentFiles=/etc/outil/env (ignore_errors=no)\n"
+)
+
+
+def _pve_simulation(
+    show: str = _SHOW_SIMULATION, sortie: str = "masqueur:ok\nvu\n", rc: int = 0
+) -> ScriptedExecutor:
+    executor = ScriptedExecutor()
+    executor.on("systemctl", "show", stdout=show)
+    executor.on("test", "-f")
+    executor.on("systemd-run", stdout=sortie, rc=rc)
+    return executor
+
+
+def test_simulate_lance_la_commande_dans_le_contexte_de_l_unite() -> None:
+    executor = _pve_simulation(rc=2)
+
+    result = PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert result == SimulationResult(code=2, output="vu\n")
+    assert executor.argvs()[0] == (
+        "systemctl",
+        "show",
+        "veille.service",
+        "-p",
+        "User",
+        "-p",
+        "WorkingDirectory",
+        "-p",
+        "EnvironmentFiles",
+    )
+    lance = executor.argvs()[-1]
+    assert lance[:19] == (
+        "systemd-run",
+        "--wait",
+        "--pipe",
+        "--quiet",
+        "--collect",
+        "--expand-environment=no",
+        "-p",
+        "RuntimeMaxSec=180",
+        "-p",
+        "User=borg",
+        "-p",
+        "WorkingDirectory=-/var/lib/outil",
+        "-p",
+        "EnvironmentFile=/etc/outil/env",
+        "-p",
+        "EnvironmentFile=/etc/outil/extra",
+        "--",
+        "/usr/bin/python3",
+        "-I",
+    )
+    assert lance[19] == "-c"
+    assert lance[21:] == ("/opt/outil/venv/bin/outil", "run", "--dry-run", "${HOME}")
+
+
+@pytest.mark.parametrize("absent", ["/etc/outil/env", "/etc/outil/extra"])
+def test_simulate_nomme_le_fichier_env_absent(absent: str) -> None:
+    executor = _pve_simulation()
+    executor.on("test", "-f", absent, rc=1)
+
+    result = PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert result == SimulationResult(code=-1, output="", missing_env_file=absent)
+    assert not [a for a in executor.argvs() if a[0] == "systemd-run"]
+
+
+def test_simulate_n_exige_pas_un_fichier_facultatif() -> None:
+    show = "User=\nWorkingDirectory=\nEnvironmentFiles=/etc/a (ignore_errors=yes)\n"
+    executor = _pve_simulation(show)
+    executor.on("test", "-f", rc=1)
+    simulation = Simulation(unit="veille", args=(), env_files=("-/etc/b",))
+
+    PveNode(executor).simulate(simulation, _VENV, "outil")
+
+    lance = executor.argvs()[-1]
+    assert lance[6:13] == (
+        "-p",
+        "RuntimeMaxSec=180",
+        "-p",
+        "EnvironmentFile=-/etc/a",
+        "-p",
+        "EnvironmentFile=-/etc/b",
+        "--",
+    )
+    assert not [a for a in executor.argvs() if a[0] == "test"]
+
+
+@pytest.mark.parametrize("code", [2, 255])
+def test_simulate_ne_prend_pas_un_test_en_echec_pour_un_fichier_absent(
+    code: int,
+) -> None:
+    executor = _pve_simulation()
+    executor.on("test", "-f", rc=code, stderr="secret")
+
+    with pytest.raises(NodeError, match=rf"/etc/outil/env : .*code {code}") as capture:
+        PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert "secret" not in str(capture.value)
+
+
+@pytest.mark.parametrize(
+    ("sortie", "code"),
+    [("", 217), ("", 1), ("secret", 0), ("secret\nmasqueur:ok\n", 0), ("", 255)],
+    ids=["compte_inconnu", "echeance", "sans_marque", "marque_apres", "ssh"],
+)
+def test_simulate_ne_rend_rien_sans_la_marque_du_masqueur(
+    sortie: str, code: int
+) -> None:
+    executor = _pve_simulation(sortie=sortie)
+    executor.on("systemd-run", stdout=sortie, stderr="secret", rc=code)
+
+    with pytest.raises(
+        NodeError, match=rf"de veille non aboutie \(code {code}\)"
+    ) as capture:
+        PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert "secret" not in str(capture.value)
+
+
+def test_simulate_refuse_une_sortie_interrompue_par_le_delai() -> None:
+    executor = _pve_simulation(sortie="masqueur:ok\ndébut", rc=-1)
+
+    with pytest.raises(NodeError, match=r"de veille non aboutie \(code -1\)"):
+        PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+
+def _masque(env: dict[str, str], *commande: str) -> subprocess.CompletedProcess[str]:
+    """Exécute le masqueur en local avec un environnement choisi."""
+    return subprocess.run(  # noqa: S603 - interpréteur de test
+        [sys.executable, "-I", "-c", _MASKER, *commande],
+        env={"PATH": "/usr/bin:/bin", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _affiche(texte: str, code: int = 0) -> tuple[str, str, str]:
+    """Commande qui écrit ``texte`` puis sort avec ``code``."""
+    script = f"import sys; sys.stdout.write({texte!r}); sys.exit({code})"
+    return (sys.executable, "-c", script)
+
+
+def test_masker_remplace_la_valeur_sur_les_deux_flux() -> None:
+    script = (
+        "import os, sys; print('jeton', os.environ['JETON'], flush=True); "
+        "print(os.environ['JETON'], file=sys.stderr); sys.exit(3)"
+    )
+
+    fait = _masque({"JETON": "sentinelle-123"}, sys.executable, "-c", script)
+
+    assert fait.stdout == "masqueur:ok\njeton ***\n***\n"
+    assert fait.stderr == ""
+    assert fait.returncode == 3
+
+
+def test_masker_laisse_les_variables_standard() -> None:
+    env = {
+        "HOME": "/root-h",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "USER": "x",
+        "LOGNAME": "x",
+        "SHELL": "/bin/zz",
+        "PWD": "/pwd-x",
+        "INVOCATION_ID": "abcdef",
+        "JOURNAL_STREAM": "8:1234",
+        "SYSTEMD_EXEC_PID": "4242",
+        "MEMORY_PRESSURE_WATCH": "/sys/x",
+    }
+    texte = "/root-h C.UTF-8 x /bin/zz /pwd-x abcdef 8:1234 4242 /sys/x /usr/bin:/bin"
+
+    fait = _masque(env, *_affiche(texte))
+
+    assert fait.stdout == f"masqueur:ok\n{texte}"
+
+
+@pytest.mark.parametrize(
+    ("valeur", "forme"),
+    [
+        ("mot de/passe+é", "mot%20de/passe%2B%C3%A9"),
+        ("mot de/passe+é", "mot%20de%2Fpasse%2B%C3%A9"),
+        ("mot de/passe+é", "mot+de%2Fpasse%2B%C3%A9"),
+        ("mot de/passe+é", "mot%20de%2fpasse%2b%c3%a9"),
+        ('mot"de\\passe', 'mot\\"de\\\\passe'),
+        ("mot-de-passe-é", "mot-de-passe-\\u00e9"),
+        ("mot\tde passe", "mot\\tde passe"),
+        ("  mot-de-passe \n", "mot-de-passe"),
+    ],
+    ids=[
+        "url",
+        "url_complete",
+        "formulaire",
+        "url_minuscule",
+        "repr",
+        "json",
+        "echappement",
+        "espaces_retires",
+    ],
+)
+def test_masker_remplace_les_formes_encodees(valeur: str, forme: str) -> None:
+    fait = _masque({"JETON": valeur}, *_affiche(f"<{forme}>"))
+
+    assert fait.stdout == "masqueur:ok\n<***>"
+
+
+@pytest.mark.parametrize(
+    ("env", "sortie", "attendu"),
+    [
+        (
+            {"A": "secret", "B": "secret-long"},
+            "secret-long secret",
+            "*** ***",
+        ),
+        ({"A": "abcdef", "B": "defghi"}, "<abcdefghi>", "<***>"),
+        ({"A": "aaaa"}, "<aaaaaaa>", "<***>"),
+    ],
+    ids=["imbriquees", "chevauchantes", "recouvrement_propre"],
+)
+def test_masker_ne_laisse_aucun_reste_de_valeurs_melees(
+    env: dict[str, str], sortie: str, attendu: str
+) -> None:
+    fait = _masque(env, *_affiche(sortie))
+
+    assert fait.stdout == f"masqueur:ok\n{attendu}"
+
+
+@pytest.mark.parametrize("valeur", ["1", "abc", "é€", "  ab  "])
+def test_masker_retient_la_sortie_devant_une_valeur_courte(valeur: str) -> None:
+    fait = _masque({"COURT": valeur}, *_affiche("rien de sensible", 2))
+
+    assert fait.stdout == "masqueur:ok\nsortie retenue\n"
+    assert fait.returncode == 2
+
+
+def test_masker_ignore_une_variable_vide() -> None:
+    fait = _masque({"VIDE": "", "BLANC": "    "}, *_affiche("a    b"))
+
+    assert fait.stdout == "masqueur:ok\na***b"
+
+
+def test_masker_borne_la_sortie_apres_masquage() -> None:
+    # la valeur chevauche la coupe à 64 Kio : tronquer avant la laisserait passer
+    debut = "x" * (65536 - 5)
+
+    fait = _masque({"JETON": "sentinelle-123"}, *_affiche(debut + "sentinelle-123fin"))
+
+    assert fait.stdout == f"masqueur:ok\n{debut}***fi"
+
+
+def test_masker_tait_sa_propre_erreur() -> None:
+    # une exception dont le message porte la valeur, levée dans le masqueur
+    lanceur = (
+        "import subprocess, sys\n"
+        "def echec(*a, **k):\n"
+        "    raise RuntimeError('sentinelle-123')\n"
+        "subprocess.run = echec\n"
+        "exec(sys.argv.pop(1))\n"
+    )
+    argv = [sys.executable, "-I", "-c", lanceur, _MASKER, "/bin/true"]
+
+    fait = subprocess.run(  # noqa: S603 - interpréteur de test
+        argv, env={"JETON": "sentinelle-123"}, capture_output=True, check=False
+    )
+
+    assert (fait.stdout, fait.stderr, fait.returncode) == (b"", b"", 70)
+
+
+def test_masker_rend_un_code_positif_apres_un_signal() -> None:
+    fait = _masque({}, "/bin/sh", "-c", "kill -TERM $$")
+
+    assert fait.returncode == 128 + 15

@@ -1,4 +1,4 @@
-"""Interrogation de pve : installations et unités (lectures seules)."""
+"""Interrogation de pve : installations, unités et simulations sans effet."""
 
 # stdlib
 import json
@@ -10,12 +10,86 @@ from pathlib import Path
 
 # local
 from linuxtools.commands.base import CommandExecutor
+from linuxtools.devtools.pve.inventory import Simulation
 
 _TIMEOUT = 60
 _OPT = "/opt"
 _UNITS_DIR = "/etc/systemd/system"
 # Des unités lancent l'outil par un lien posé ici, sans citer le venv.
 _LINKS_DIR = "/usr/local/bin"
+_RUNTIME_MAX = 180
+_SIMULATE_TIMEOUT = _RUNTIME_MAX + 30
+_SIMULATE_PROPERTIES = ("User", "WorkingDirectory", "EnvironmentFiles")
+# Première ligne du masqueur : sans elle, rien n'est rendu à l'appelant.
+_MARKER = "masqueur:ok\n"
+# Tourne sur pve dans l'unité transitoire, autour de la commande simulée : la
+# sortie ne quitte pve qu'une fois les valeurs d'environnement remplacées.
+_MASKER = r"""
+import json, os, re, subprocess, sys
+from urllib.parse import quote, quote_plus
+
+STANDARD = {
+    "PATH", "HOME", "LANG", "USER", "LOGNAME", "SHELL", "PWD",
+    "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
+}
+LIMIT = 65536
+
+
+def forms(value):
+    # brute, sans les espaces de bord, encodée URL, échappée (repr, JSON)
+    found = set()
+    for text in (value, value.strip()):
+        raw = os.fsencode(text)
+        encoded = [quote(raw), quote(raw, safe=""), quote_plus(raw)]
+        encoded += [re.sub("%..", lambda m: m[0].lower(), e) for e in encoded]
+        plain = raw.decode("utf-8", "replace")
+        encoded += [repr(plain)[1:-1], json.dumps(plain)[1:-1],
+                    json.dumps(plain, ensure_ascii=False)[1:-1]]
+        found.update([raw], (e.encode("utf-8", "replace") for e in encoded))
+    found.discard(b"")
+    return found
+
+
+def mask(output, secrets):
+    # tous les intervalles sont relevés sur la sortie d'origine puis fondus :
+    # remplacer valeur après valeur laisserait le reste d'un chevauchement
+    spans = []
+    for secret in secrets:
+        start = output.find(secret)
+        while start >= 0:
+            spans.append((start, start + len(secret)))
+            start = output.find(secret, start + 1)
+    parts, done_to = [], 0
+    for start, end in sorted(spans):
+        if start >= done_to:
+            parts += [output[done_to:start], b"***"]
+        done_to = max(done_to, end)
+    return b"".join(parts) + output[done_to:]
+
+
+def main():
+    done = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    secrets, withheld = set(), False
+    for name, value in os.environ.items():
+        if name in STANDARD or name.startswith(("LC_", "MEMORY_PRESSURE_")):
+            continue
+        # trop courte pour être remplacée sans la trahir : rien ne sort
+        withheld = withheld or 0 < len(value.strip()) < 4
+        secrets |= forms(value)
+    output = b"sortie retenue\n" if withheld else mask(done.stdout, secrets)
+    sys.stdout.buffer.write(b"masqueur:ok\n" + output[:LIMIT])
+    sys.stdout.flush()
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
+
+
+# aucune trace Python : un message d'exception pourrait citer une valeur
+try:
+    code = main()
+except BaseException:
+    code = 70
+sys.exit(code)
+"""
 _PROPERTIES = ("Id", "LoadState", "UnitFileState", "ActiveState")
 # Tout autre état est un service en cours : « activating » (oneshot),
 # « deactivating », « reloading »...
@@ -112,6 +186,15 @@ class Installed:
 
 
 @dataclass(frozen=True, slots=True)
+class SimulationResult:
+    """Résultat d'une simulation, sortie déjà masquée sur pve."""
+
+    code: int
+    output: str
+    missing_env_file: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class UnitState:
     """État d'un service et de son timer."""
 
@@ -154,6 +237,23 @@ def _next_runs(text: str) -> dict[str, datetime]:
         for entry in entries
         if entry.get("next")
     }
+
+
+def _simulation_context(text: str) -> tuple[str, str, list[str]]:
+    """Lit le compte, le dossier et les fichiers d'environnement d'une unité."""
+    user = directory = ""
+    env_files: list[str] = []
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key == "User":
+            user = value
+        elif key == "WorkingDirectory" and value:
+            # « ! » : dossier facultatif, écrit « - » dans une unité
+            directory = f"-{value[1:]}" if value.startswith("!") else value
+        elif key == "EnvironmentFiles":
+            path, _, flag = value.rpartition(" (ignore_errors=")
+            env_files.append(f"-{path}" if flag == "yes)" else path)
+    return user, directory, env_files
 
 
 def _state(
@@ -220,7 +320,7 @@ def _distributions(text: str) -> dict[str, tuple[str, str | None]]:
 
 
 class PveNode:
-    """Seul point de contact avec pve en lecture."""
+    """Seul point de contact avec pve en lecture et en simulation."""
 
     def __init__(self, executor: CommandExecutor) -> None:
         """Reçoit l'exécuteur qui atteint pve.
@@ -369,6 +469,76 @@ class PveNode:
                 raise NodeError(f"unité inconnue : {unit}")
             states[unit] = _state(service, timer, next_runs)
         return states
+
+    def simulate(
+        self, simulation: Simulation, venv: Path, binary: str
+    ) -> SimulationResult:
+        """Lance une commande sans effet dans le contexte de son unité.
+
+        systemd charge les fichiers d'environnement ; leur contenu n'est
+        jamais lu d'ici, et la sortie est masquée avant de quitter pve.
+
+        Args:
+            simulation: Unité, arguments et fichiers déclarés.
+            venv: Venv dont l'outil est lancé.
+            binary: Nom de la commande dans ``<venv>/bin``.
+
+        Returns:
+            Code de retour de l'outil et sortie masquée.
+
+        Raises:
+            NodeError: Unité illisible ou simulation non aboutie.
+        """
+        options = [arg for prop in _SIMULATE_PROPERTIES for arg in ("-p", prop)]
+        shown = self._systemctl("show", f"{simulation.unit}.service", *options)
+        user, directory, env_files = _simulation_context(shown)
+        env_files += simulation.env_files
+        for path in env_files:
+            if not path.startswith("-") and not self._is_file(path):
+                return SimulationResult(code=-1, output="", missing_env_file=path)
+        properties = [f"RuntimeMaxSec={_RUNTIME_MAX}"]
+        properties += [f"User={user}"] if user else []
+        properties += [f"WorkingDirectory={directory}"] if directory else []
+        properties += [f"EnvironmentFile={path}" for path in env_files]
+        result = self._executor.run(
+            [
+                "systemd-run",
+                "--wait",
+                "--pipe",
+                "--quiet",
+                "--collect",
+                # sans quoi systemd développerait les « $VAR » des arguments
+                "--expand-environment=no",
+                *(arg for prop in properties for arg in ("-p", prop)),
+                "--",
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                _MASKER,
+                str(venv / "bin" / binary),
+                *simulation.args,
+            ],
+            timeout=_SIMULATE_TIMEOUT,
+        )
+        # sortie ou stderr bruts : jamais repris. Code négatif : délai dépassé.
+        if result.return_code < 0 or not result.stdout.startswith(_MARKER):
+            raise NodeError(
+                f"{venv} : simulation de {simulation.unit} non aboutie "
+                f"(code {result.return_code})"
+            )
+        output = result.stdout.removeprefix(_MARKER)
+        return SimulationResult(code=result.return_code, output=output)
+
+    def _is_file(self, path: str) -> bool:
+        """Teste la présence d'un fichier sans le lire.
+
+        Raises:
+            NodeError: Test impossible (ni présent ni absent).
+        """
+        result = self._executor.run(["test", "-f", path], timeout=_TIMEOUT, probe=True)
+        if result.return_code not in (0, 1):
+            raise NodeError(f"{path} : test en échec (code {result.return_code})")
+        return result.success
 
     def _systemctl(self, verb: str, *args: str) -> str:
         """Lance une lecture ``systemctl`` et rend sa sortie.
