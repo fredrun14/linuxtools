@@ -4,6 +4,7 @@
 import difflib
 import re
 import subprocess  # nosec B404 - pour ses exceptions seulement
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -247,6 +248,8 @@ class Upgrader:
             steps = self._releaser.planned_steps(
                 installation.venv, spec, _KEEP_VERSIONS
             )
+            if spared := self._spare(installation):
+                steps = (*(s for s in steps if not s.startswith("purge ")), spared)
             return Outcome(name, Issue.PLANNED, before=before, messages=steps)
         try:
             reference = self._simulate(installation, installation.venv)
@@ -259,6 +262,27 @@ class Upgrader:
             installation, release, before, initial=initial, reference=reference
         )
         return replace(outcome, simulated=bool(installation.simulations))
+
+    def _spare(self, installation: Installation) -> str | None:
+        """Dit s'il faut garder les anciennes versions d'une installation.
+
+        Sans simulation, rien ne prouve que la version en service marche : si
+        elle ne démarre pas, la purge pourrait emporter la dernière qui
+        marchait.
+
+        Returns:
+            Annonce pour le compte rendu, ou None si la purge a lieu.
+        """
+        if installation.simulations:
+            return None
+        try:
+            self._check_starts(installation.venv, installation.bin)
+        except (_CheckError, *_UNREADABLE) as exc:
+            return (
+                f"avant la mise à niveau, {exc} : "
+                "anciennes versions conservées, aucune purge"
+            )
+        return None
 
     def _current(
         self,
@@ -337,7 +361,11 @@ class Upgrader:
             return (CheckResult("mise à niveau", ok=True),)
 
         spec = _requirement(installation, release)
-        done = self._releaser.release(venv, spec, verify, _KEEP_VERSIONS)
+        # essayé avant de construire, sur la version encore en service
+        spared = self._spare(installation)
+        # aucune purge : un nombre à conserver qu'on n'atteint jamais
+        keep = sys.maxsize if spared else _KEEP_VERSIONS
+        done = self._releaser.release(venv, spec, verify, keep)
         if done.success:
             fallback = done.fallback_version
             notes.extend(done.messages)
@@ -350,6 +378,8 @@ class Upgrader:
             # bascule faite malgré l'échec annoncé : on la contrôle
             fallback = target or legacy_version(venv, built[0])
             notes.extend(failures)
+        if spared:
+            notes.append(spared)
         outcome = self._confirm(installation, release, before, states, fallback)
         # seules les issues rendues après « release » renvoient vers un chantier
         return replace(

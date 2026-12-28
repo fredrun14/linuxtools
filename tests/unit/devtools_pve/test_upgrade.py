@@ -1252,3 +1252,86 @@ def test_upgrade_reference_en_echec_nomme_tous_les_extras_absents() -> None:
         "les extras acl, pki manquent à la version en service : "
         "les installer à la main dans le venv, puis relancer"
     )
+
+
+_SANS_SIMULATION = replace(_OUTIL, simulations=())
+# version qui marchait, plus ancienne que celle en service
+_ANCIENNE = _VERSIONS / "venv-20251201-000000-000000"
+_CONSERVEES = "anciennes versions conservées, aucune purge"
+
+
+def _avec_une_ancienne(pve: _Pve) -> None:
+    """``find`` liste les versions, dont une antérieure à celle en service."""
+    ids = "".join(f"{p.name}\n" for p in (_ANCIENNE, _OLD, _NEW))
+    pve.executor.on("find", stdout=ids)
+
+
+def _service_casse(pve: _Pve, *, illisible: bool = False) -> None:
+    """``--help`` échoue tant que la version d'avant est en service."""
+
+    def aide(call: Call) -> CommandResult:
+        if pve.link != _OLD:
+            return pve._run(call)
+        if illisible:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "octet refusé")
+        return CommandResult(call.argv, 1, "", "", False, 0.0)
+
+    pve.executor.on(str(_VENV / "bin" / "outil"), "--help", handler=aide)
+
+
+def _purgees(pve: _Pve) -> list[str]:
+    """Versions supprimées ; « rm » de la neuve, avant sa construction, à part."""
+    removed = (a[-1] for a in pve.executor.argvs() if a[:2] == ("rm", "-rf"))
+    return [path for path in removed if path != str(_NEW)]
+
+
+def test_upgrade_sans_simulation_outil_qui_demarre_purge_les_anciennes() -> None:
+    pve = _Pve()
+    _avec_une_ancienne(pve)
+
+    outcome = pve.upgrade(_SANS_SIMULATION)
+
+    assert outcome.issue is Issue.UPGRADED
+    assert _purgees(pve) == [str(_ANCIENNE)]
+    assert outcome.messages == ()
+
+
+@pytest.mark.parametrize(
+    ("illisible", "motif"),
+    [(False, "ne démarre pas"), (True, "sortie illisible")],
+    ids=["en_echec", "illisible"],
+)
+def test_upgrade_sans_simulation_outil_casse_installe_sans_purge(
+    illisible: bool, motif: str
+) -> None:
+    pve = _Pve()
+    _avec_une_ancienne(pve)
+    _service_casse(pve, illisible=illisible)
+
+    outcome = pve.upgrade(_SANS_SIMULATION)
+
+    assert outcome.issue is Issue.UPGRADED
+    assert pve.link == _NEW
+    assert _purgees(pve) == []
+    assert len(outcome.messages) == 1
+    assert outcome.messages[0].startswith("avant la mise à niveau, ")
+    assert motif in outcome.messages[0]
+    assert outcome.messages[0].endswith(_CONSERVEES)
+
+
+def test_upgrade_sans_simulation_outil_casse_est_annonce_a_l_apercu() -> None:
+    pve = _Pve()
+    _service_casse(pve)
+
+    outcome = pve.upgrade(_SANS_SIMULATION, dry_run=True)
+
+    assert outcome.issue is Issue.PLANNED
+    assert outcome.messages[-1].endswith(_CONSERVEES)
+    assert not any(m.startswith("purge") for m in outcome.messages)
+    assert pve.writes() == []
+
+
+def test_upgrade_sans_simulation_apercu_d_un_outil_sain_annonce_la_purge() -> None:
+    outcome = _Pve().upgrade(_SANS_SIMULATION, dry_run=True)
+
+    assert outcome.messages[-1] == "purge (conserve 2 versions)"
