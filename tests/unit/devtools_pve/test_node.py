@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import pytest
 
 from linuxtools.commands.base import CommandResult
 from linuxtools.commands.runner import LinuxCommandExecutor
-from linuxtools.devtools.pve.node import Installed, NodeError, PveNode
+from linuxtools.devtools.pve.node import Installed, NodeError, PveNode, UnitState
 from tests.unit.scripted_executor import Call, ScriptedExecutor
 
 _VENV = Path("/opt/outil/venv")
@@ -201,3 +202,183 @@ def test_units_citing_signale_une_recherche_en_echec() -> None:
 
     with pytest.raises(NodeError, match=r"/opt/outil/venv : .*code 2"):
         PveNode(executor).units_citing(_VENV)
+
+
+def _bloc(
+    unite: str, active: str = "inactive", enabled: str = "static", load: str = "loaded"
+) -> str:
+    return (
+        f"Id={unite}\nLoadState={load}\nActiveState={active}\nUnitFileState={enabled}\n"
+    )
+
+
+def _timer(nom: str = "a", active: str = "active", enabled: str = "enabled") -> str:
+    return _bloc(f"{nom}.timer", active, enabled)
+
+
+def _sans_timer(nom: str = "a") -> str:
+    return _bloc(f"{nom}.timer", enabled="", load="not-found")
+
+
+def _systemd(*blocs: str, timers: str = "[]") -> ScriptedExecutor:
+    executor = ScriptedExecutor()
+    executor.on("systemctl", "show", stdout="\n".join(blocs))
+    executor.on("systemctl", "list-timers", stdout=timers)
+    return executor
+
+
+def test_unit_states_lit_chaque_champ_du_service_et_du_timer() -> None:
+    # 1798484043828782 µs depuis l'époque : 2026-12-28 18:54:03.828782 UTC
+    timers = json.dumps(
+        [
+            {"unit": "b.timer", "next": 0},
+            {"unit": "a.timer", "next": 1798484043828782},
+        ]
+    )
+    executor = _systemd(_bloc("a.service"), _timer(), timers=timers)
+
+    etats = PveNode(executor).unit_states(["a"])
+
+    assert etats == {
+        "a": UnitState(
+            enabled="enabled",
+            timer_active=True,
+            running=False,
+            failed=False,
+            next_run=datetime(2026, 12, 28, 18, 54, 3, 828782, tzinfo=UTC),
+        )
+    }
+    assert executor.argvs() == [
+        (
+            "systemctl",
+            "show",
+            "a.service",
+            "a.timer",
+            "-p",
+            "Id",
+            "-p",
+            "LoadState",
+            "-p",
+            "UnitFileState",
+            "-p",
+            "ActiveState",
+        ),
+        ("systemctl", "list-timers", "--all", "--output=json"),
+    ]
+    assert all(appel.probe for appel in executor.calls)
+
+
+@pytest.mark.parametrize(
+    ("service", "timer", "attendu"),
+    [
+        ("inactive", "active", (True, False, False)),
+        ("active", "active", (True, True, False)),
+        ("activating", "active", (True, True, False)),
+        ("failed", "active", (True, False, True)),
+        ("inactive", "failed", (False, False, True)),
+        ("inactive", "inactive", (False, False, False)),
+    ],
+)
+def test_unit_states_distingue_les_etats_actifs(
+    service: str, timer: str, attendu: tuple[bool, bool, bool]
+) -> None:
+    executor = _systemd(_bloc("a.service", service), _timer(active=timer))
+
+    etat = PveNode(executor).unit_states(["a"])["a"]
+
+    assert (etat.timer_active, etat.running, etat.failed) == attendu
+
+
+def test_unit_states_admet_un_timer_absent() -> None:
+    executor = _systemd(
+        _bloc("a.service", "active", "enabled"),
+        _sans_timer("a"),
+        _bloc("b.service"),
+        _timer("b", enabled="disabled"),
+    )
+
+    etats = PveNode(executor).unit_states(["a", "b"])
+
+    assert etats["a"] == UnitState(
+        enabled="enabled",
+        timer_active=False,
+        running=True,
+        failed=False,
+        next_run=None,
+    )
+    assert etats["b"].enabled == "disabled"
+
+
+@pytest.mark.parametrize(
+    "entrees", [[], [{"unit": "a.timer"}], [{"unit": "a.timer", "next": None}]]
+)
+def test_unit_states_sans_prochain_depart(entrees: list[dict[str, object]]) -> None:
+    executor = _systemd(_bloc("a.service"), _timer(), timers=json.dumps(entrees))
+
+    assert PveNode(executor).unit_states(["a"])["a"].next_run is None
+
+
+def test_unit_states_suit_l_identifiant_d_un_alias() -> None:
+    timers = json.dumps([{"unit": "reel.timer", "next": 1_000_000}])
+    executor = _systemd(_bloc("reel.service"), _timer("reel"), timers=timers)
+
+    etat = PveNode(executor).unit_states(["alias"])["alias"]
+
+    assert etat.next_run == datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC)
+
+
+def test_unit_states_sans_unite_n_interroge_pas_pve() -> None:
+    executor = ScriptedExecutor()
+
+    assert PveNode(executor).unit_states([]) == {}
+    assert executor.calls == []
+
+
+def test_unit_states_refuse_une_unite_inconnue() -> None:
+    executor = _systemd(
+        _bloc("a.service", enabled="", load="not-found"), _sans_timer("a")
+    )
+
+    with pytest.raises(NodeError, match=r"unité inconnue : a$"):
+        PveNode(executor).unit_states(["a"])
+
+
+@pytest.mark.parametrize(
+    ("show", "timers"),
+    [
+        ("", "[]"),
+        (_bloc("a.service"), "[]"),
+        ("\n".join([_bloc("a.service"), _timer(), _timer("b")]), "[]"),
+        ("secret\n\nsecret\n", "[]"),
+        ("\n".join([_bloc("a.service"), _timer()]), "secret"),
+        ("\n".join([_bloc("a.service"), _timer()]), "{}"),
+        ("\n".join([_bloc("a.service"), _timer()]), "[1]"),
+        ("\n".join([_bloc("a.service"), _timer()]), '[{"next": 1}]'),
+        (
+            "\n".join([_bloc("a.service"), _timer()]),
+            '[{"unit": "a.timer", "next": "secret"}]',
+        ),
+        (
+            "\n".join([_bloc("a.service"), _timer()]),
+            '[{"unit": "a.timer", "next": 1e30}]',
+        ),
+    ],
+)
+def test_unit_states_refuse_une_sortie_illisible(show: str, timers: str) -> None:
+    executor = _systemd(show, timers=timers)
+
+    with pytest.raises(NodeError, match="unités : sortie illisible") as capture:
+        PveNode(executor).unit_states(["a"])
+
+    assert "secret" not in str(capture.value)
+
+
+@pytest.mark.parametrize("commande", ["show", "list-timers"])
+def test_unit_states_signale_une_commande_en_echec(commande: str) -> None:
+    executor = _systemd(_bloc("a.service"), _timer())
+    executor.on("systemctl", commande, rc=255, stderr="secret")
+
+    with pytest.raises(NodeError, match=f"systemctl {commande} .*code 255") as capture:
+        PveNode(executor).unit_states(["a"])
+
+    assert "secret" not in str(capture.value)

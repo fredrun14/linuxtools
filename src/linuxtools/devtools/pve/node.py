@@ -3,7 +3,9 @@
 # stdlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # local
@@ -12,6 +14,10 @@ from linuxtools.commands.base import CommandExecutor
 _TIMEOUT = 60
 _OPT = "/opt"
 _UNITS_DIR = "/etc/systemd/system"
+_PROPERTIES = ("Id", "LoadState", "UnitFileState", "ActiveState")
+# Un service oneshot en cours est « activating ».
+_RUNNING = ("active", "activating")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Lancé par le python du venv lu : ses distributions et leur direct_url.json.
 _DISTRIBUTIONS_SCRIPT = (
     "import json\n"
@@ -50,6 +56,66 @@ class Installed:
     commit: str | None
     linuxtools_version: str | None
     packages: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class UnitState:
+    """État d'un service et de son timer."""
+
+    enabled: str
+    timer_active: bool
+    running: bool
+    failed: bool
+    next_run: datetime | None
+
+
+def _blocks(text: str, count: int) -> list[dict[str, str]]:
+    """Découpe la sortie de ``systemctl show``, un bloc par unité demandée.
+
+    Raises:
+        ValueError: Nombre de blocs ou propriétés inattendus.
+    """
+    blocks = [
+        dict(line.partition("=")[::2] for line in block.splitlines())
+        for block in text.strip().split("\n\n")
+    ]
+    if len(blocks) != count or any(set(_PROPERTIES) - set(b) for b in blocks):
+        raise ValueError("blocs inattendus")
+    return blocks
+
+
+def _next_runs(text: str) -> dict[str, datetime]:
+    """Lit le prochain départ de chaque timer (0 ou absent : aucun).
+
+    Raises:
+        KeyError: Entrée sans nom d'unité.
+        TypeError: Type inattendu.
+        ValueError: JSON invalide.
+        OverflowError: Date hors limites.
+    """
+    entries = json.loads(text)
+    if not isinstance(entries, list):
+        raise TypeError("liste attendue")
+    return {
+        entry["unit"]: _EPOCH + timedelta(microseconds=entry["next"])
+        for entry in entries
+        if entry.get("next")
+    }
+
+
+def _state(
+    service: dict[str, str], timer: dict[str, str], next_runs: dict[str, datetime]
+) -> UnitState:
+    """Assemble l'état d'une unité à partir des blocs de ``systemctl show``."""
+    # sans timer, c'est le service qui porte l'activation au démarrage
+    holder = service if timer["LoadState"] == "not-found" else timer
+    return UnitState(
+        enabled=holder["UnitFileState"],
+        timer_active=timer["ActiveState"] == "active",
+        running=service["ActiveState"] in _RUNNING,
+        failed="failed" in (service["ActiveState"], timer["ActiveState"]),
+        next_run=next_runs.get(timer["Id"]),
+    )
 
 
 def _normalize(name: str) -> str:
@@ -200,3 +266,49 @@ class PveNode:
                 f"{venv} : recherche des unités en échec (code {result.return_code})"
             )
         return frozenset(Path(line).stem for line in result.stdout.splitlines())
+
+    def unit_states(self, units: Sequence[str]) -> dict[str, UnitState]:
+        """Lit l'état des services et timers d'une installation.
+
+        Args:
+            units: Noms d'unités, sans suffixe.
+
+        Returns:
+            État par nom. ``enabled`` est celui du timer, ou du service s'il
+            n'a pas de timer ; ``next_run`` est en UTC.
+
+        Raises:
+            NodeError: Unité inconnue ou réponse illisible.
+        """
+        if not units:
+            # « systemctl show » sans nom décrirait le gestionnaire
+            return {}
+        names = [f"{unit}.{kind}" for unit in units for kind in ("service", "timer")]
+        options = [arg for prop in _PROPERTIES for arg in ("-p", prop)]
+        shown = self._systemctl("show", *names, *options)
+        listed = self._systemctl("list-timers", "--all", "--output=json")
+        try:
+            blocks = _blocks(shown, len(names))
+            next_runs = _next_runs(listed)
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
+            raise NodeError("unités : sortie illisible") from exc
+        states: dict[str, UnitState] = {}
+        for i, unit in enumerate(units):
+            service, timer = blocks[2 * i], blocks[2 * i + 1]
+            if service["LoadState"] == "not-found":
+                raise NodeError(f"unité inconnue : {unit}")
+            states[unit] = _state(service, timer, next_runs)
+        return states
+
+    def _systemctl(self, verb: str, *args: str) -> str:
+        """Lance une lecture ``systemctl`` et rend sa sortie.
+
+        Raises:
+            NodeError: Commande en échec.
+        """
+        result = self._executor.run(
+            ["systemctl", verb, *args], timeout=_TIMEOUT, probe=True
+        )
+        if not result.success:
+            raise NodeError(f"systemctl {verb} en échec (code {result.return_code})")
+        return result.stdout
