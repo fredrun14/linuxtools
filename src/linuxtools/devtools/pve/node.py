@@ -17,8 +17,9 @@ _UNITS_DIR = "/etc/systemd/system"
 # Des unités lancent l'outil par un lien posé ici, sans citer le venv.
 _LINKS_DIR = "/usr/local/bin"
 _PROPERTIES = ("Id", "LoadState", "UnitFileState", "ActiveState")
-# Un service oneshot en cours est « activating ».
-_RUNNING = ("active", "activating")
+# Tout autre état est un service en cours : « activating » (oneshot),
+# « deactivating », « reloading »...
+_STOPPED = ("inactive", "failed")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Lancé par le python du venv lu : ses distributions et leur direct_url.json.
 _DISTRIBUTIONS_SCRIPT = (
@@ -164,7 +165,7 @@ def _state(
     return UnitState(
         enabled=holder["UnitFileState"],
         timer_active=timer["ActiveState"] == "active",
-        running=service["ActiveState"] in _RUNNING,
+        running=service["ActiveState"] not in _STOPPED,
         failed="failed" in (service["ActiveState"], timer["ActiveState"]),
         next_run=next_runs.get(timer["Id"]),
     )
