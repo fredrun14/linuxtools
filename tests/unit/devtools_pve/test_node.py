@@ -740,12 +740,41 @@ def test_masker_ne_laisse_aucun_reste_de_valeurs_melees(
     assert fait.stdout == f"masqueur:ok\n{attendu}"
 
 
-@pytest.mark.parametrize("valeur", ["1", "abc", "é€", "  ab  "])
+@pytest.mark.parametrize("valeur", ["2", "abc", "é€", "  ab  "])
 def test_masker_retient_la_sortie_devant_une_valeur_courte(valeur: str) -> None:
     fait = _masque({"COURT": valeur}, *_affiche("rien de sensible", 2))
 
     assert fait.stdout == "masqueur:ok\nsortie retenue\n"
     assert fait.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "valeur", ["0", "1", "yes", "no", "true", "false", "on", "off"]
+)
+def test_masker_laisse_visible_un_interrupteur(valeur: str) -> None:
+    texte = f"<{valeur}>"
+
+    fait = _masque({"INTERRUPTEUR": valeur}, *_affiche(texte))
+
+    assert fait.stdout == f"masqueur:ok\n{texte}"
+
+
+@pytest.mark.parametrize("valeur", ["2", "non", "On", "1 ", " no"])
+def test_masker_retient_toujours_une_valeur_courte_hors_liste(valeur: str) -> None:
+    # à côté d'un interrupteur admis, qui ne couvre pas les autres variables
+    env = {"INTERRUPTEUR": "1", "COURT": valeur, "JETON": "sentinelle-123"}
+
+    fait = _masque(env, *_affiche("sentinelle-123"))
+
+    assert fait.stdout == "masqueur:ok\nsortie retenue\n"
+
+
+def test_masker_masque_une_valeur_longue_a_cote_d_un_interrupteur() -> None:
+    env = {"INTERRUPTEUR": "yes", "JETON": "sentinelle-123"}
+
+    fait = _masque(env, *_affiche("yes sentinelle-123"))
+
+    assert fait.stdout == "masqueur:ok\nyes ***"
 
 
 def test_masker_ignore_une_variable_vide() -> None:

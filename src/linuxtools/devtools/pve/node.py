@@ -33,6 +33,8 @@ STANDARD = {
     "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
 }
 LIMIT = 65536
+# interrupteurs : valeurs exactes, sans rien de secret, laissées visibles
+VISIBLE = {"0", "1", "yes", "no", "true", "false", "on", "off"}
 
 
 def forms(value):
@@ -73,6 +75,8 @@ def main():
     secrets, withheld = set(), False
     for name, value in os.environ.items():
         if name in STANDARD or name.startswith(("LC_", "MEMORY_PRESSURE_")):
+            continue
+        if value in VISIBLE:
             continue
         # trop courte pour être remplacée sans la trahir : rien ne sort
         withheld = withheld or 0 < len(value.strip()) < 4
