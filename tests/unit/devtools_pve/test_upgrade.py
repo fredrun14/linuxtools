@@ -248,6 +248,21 @@ def test_upgrade_pve_illisible_est_non_traitee() -> None:
     assert pve.writes() == []
 
 
+def test_upgrade_executeur_qui_leve_a_la_premiere_lecture_ne_touche_rien() -> None:
+    pve = _Pve()
+
+    def coupe(call: Call) -> CommandResult:
+        raise OSError("liaison coupée")
+
+    pve.executor.on(handler=coupe)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.messages == ("lecture de pve impossible : liaison coupée",)
+    assert pve.writes() == []
+
+
 def test_upgrade_simulation_avant_en_echec_ne_construit_rien() -> None:
     pve = _Pve(simulations={_OLD: (1, "boum\n")})
 
@@ -288,6 +303,21 @@ def test_upgrade_simulation_non_aboutie_est_non_traitee() -> None:
 
     assert outcome.issue is Issue.NOT_PROCESSED
     assert "non aboutie (code 217)" in outcome.messages[0]
+    assert pve.link == _OLD
+
+
+def test_upgrade_executeur_qui_leve_pendant_la_reference_ne_construit_rien() -> None:
+    pve = _Pve()
+
+    def coupe(call: Call) -> CommandResult:
+        raise OSError("liaison coupée")
+
+    pve.executor.on("/usr/bin/python3", handler=coupe)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "liaison coupée" in outcome.messages[0]
     assert pve.link == _OLD
 
 

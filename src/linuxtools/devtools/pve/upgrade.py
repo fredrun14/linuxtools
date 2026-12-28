@@ -184,8 +184,13 @@ class Upgrader:
         try:
             before = self._node.installed(installation.venv, installation.package)
             self._node.unit_states(installation.units)
-        except NodeError as exc:
-            return Outcome(name, Issue.NOT_PROCESSED, messages=(str(exc),))
+        except _UNREADABLE as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, NodeError)
+                else f"lecture de pve impossible : {exc}"
+            )
+            return Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
         if _matches(before, release):
             return Outcome(name, Issue.ALREADY_CURRENT, before=before)
         spec = _requirement(installation, release)
@@ -196,7 +201,7 @@ class Upgrader:
             return Outcome(name, Issue.PLANNED, before=before, messages=steps)
         try:
             reference = self._simulate(installation, installation.venv)
-        except (_CheckError, NodeError) as exc:
+        except (_CheckError, *_UNREADABLE) as exc:
             return Outcome(name, Issue.NOT_PROCESSED, before, messages=(str(exc),))
         outcome = self._switch(installation, release, spec, before, reference)
         return replace(outcome, simulated=bool(installation.simulations))
