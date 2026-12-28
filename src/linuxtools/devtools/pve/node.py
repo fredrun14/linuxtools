@@ -14,6 +14,8 @@ from linuxtools.commands.base import CommandExecutor
 _TIMEOUT = 60
 _OPT = "/opt"
 _UNITS_DIR = "/etc/systemd/system"
+# Des unités lancent l'outil par un lien posé ici, sans citer le venv.
+_LINKS_DIR = "/usr/local/bin"
 _PROPERTIES = ("Id", "LoadState", "UnitFileState", "ActiveState")
 # Un service oneshot en cours est « activating ».
 _RUNNING = ("active", "activating")
@@ -50,15 +52,33 @@ _SURVEY_SCRIPT = (
 
 # Services citant un préfixe : fichiers d'unité (liens suivis, « systemctl
 # link ») et surcharges. Les liens de *.wants et les alias ne comptent pas en
-# plus : un fichier d'unité ne désigne qu'un nom.
+# plus : un fichier d'unité ne désigne qu'un nom. Un lien de la racine des
+# commandes qui mène dans le venv vaut le chemin du venv.
 _CITING_SCRIPT = (
-    "import json, os, sys\n"
+    "import json, os, re, sys\n"
     "root, prefix = sys.argv[1], os.fsencode(sys.argv[2])\n"
+    "links = sys.argv[3]\n"
+    # le venv, ou la version vers laquelle il pointe
+    "targets = (prefix, os.fsencode(os.path.realpath(sys.argv[2])) + b'/')\n"
+    "def leads(path):\n"
+    "    for _ in range(20):\n"
+    "        if not os.path.islink(path):\n"
+    "            break\n"
+    "        path = os.path.normpath(os.path.join(\n"
+    "            os.path.dirname(path), os.readlink(path)))\n"
+    "        if os.fsencode(path).startswith(targets):\n"
+    "            return True\n"
+    "    return False\n"
+    # « (?!...) » : le lien outil ne doit pas désigner outil-verify
+    "patterns = [re.escape(prefix)] + [\n"
+    "    re.escape(os.fsencode(os.path.join(links, n))) + rb'(?![\\w.-])'\n"
+    "    for n in os.listdir(links) if leads(os.path.join(links, n))]\n"
+    "cited = re.compile(b'|'.join(patterns))\n"
     "def cites(path):\n"
     "    if not os.path.isfile(path):\n"  # lien mort, masque vers /dev/null
     "        return False\n"
     "    with open(path, 'rb') as stream:\n"
-    "        return prefix in stream.read()\n"
+    "        return cited.search(stream.read()) is not None\n"
     "names, dropins, files = sorted(os.listdir(root)), [], {}\n"
     "for name in names:\n"
     "    path = os.path.join(root, name)\n"
@@ -278,7 +298,8 @@ class PveNode:
         """Cherche les services de ``/etc/systemd/system`` citant un venv.
 
         Une surcharge ``<unité>.service.d/*.conf`` désigne son unité ; les
-        unités posées en lien sont suivies.
+        unités posées en lien sont suivies. Citer un lien de ``/usr/local/bin``
+        qui mène dans le venv vaut citer le venv.
 
         Args:
             venv: Chemin du venv sur pve.
@@ -291,7 +312,15 @@ class PveNode:
         """
         # « / » final : /opt/x ne doit pas désigner /opt/x-verify
         result = self._executor.run(
-            ["/usr/bin/python3", "-I", "-c", _CITING_SCRIPT, _UNITS_DIR, f"{venv}/"],
+            [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                _CITING_SCRIPT,
+                _UNITS_DIR,
+                f"{venv}/",
+                _LINKS_DIR,
+            ],
             timeout=_TIMEOUT,
             probe=True,
         )

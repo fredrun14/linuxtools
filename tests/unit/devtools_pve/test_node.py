@@ -118,11 +118,14 @@ def test_installed_lit_un_venv_reel() -> None:
     assert "pytest" in installed.packages
 
 
-def _local_en_remplacant(reel: str, racine: Path) -> ScriptedExecutor:
+def _local_en_remplacant(
+    reel: str, racine: Path, autres: dict[str, Path] | None = None
+) -> ScriptedExecutor:
     """Exécute vraiment la commande, ``reel`` remplacé par un dossier de test."""
+    remplacements = {reel: racine, **(autres or {})}
 
     def lancer(call: Call) -> CommandResult:
-        argv = [str(racine) if a == reel else a for a in call.argv]
+        argv = [str(remplacements.get(a, a)) for a in call.argv]
         if argv[0] == "/usr/bin/python3":
             argv[0] = sys.executable
         resultat = LinuxCommandExecutor().run(argv)
@@ -230,6 +233,39 @@ def test_units_citing_suit_les_unites_posees_en_lien(tmp_path: Path) -> None:
     executor = _local_en_remplacant("/etc/systemd/system", unites)
 
     assert PveNode(executor).units_citing(Path(venv)) == frozenset({"relie"})
+
+
+def test_units_citing_voit_les_unites_lancees_par_un_lien(tmp_path: Path) -> None:
+    unites, binaires = tmp_path / "system", tmp_path / "bin"
+    unites.mkdir()
+    binaires.mkdir()
+    venv = tmp_path / "outil" / "venv"
+    # venv devenu lien vers sa version ; les liens passent toujours par <venv>
+    version_neuve = tmp_path / "outil" / "venvs" / "venv-20261228"
+    (version_neuve / "bin").mkdir(parents=True)
+    venv.symlink_to(version_neuve)
+    (binaires / "outil").symlink_to(venv / "bin" / "outil")
+    (binaires / "outil-verify").symlink_to(f"{venv}-verify/bin/outil")
+    (binaires / "raccourci").symlink_to("outil")
+    (binaires / "direct").symlink_to(version_neuve / "bin" / "outil")
+    (binaires / "autre").symlink_to("/opt/autre/venv/bin/autre")
+    textes = {
+        "rapport.service": f"ExecStart={binaires}/outil report\n",
+        "relais.service.d/a.conf": f"ExecStart={binaires}/raccourci\n",
+        "fixe.service": f'ExecStart="{binaires}/direct"\n',
+        "verif.service": f"ExecStart={binaires}/outil-verify\n",
+        "etranger.service": f"ExecStart={binaires}/autre\n",
+    }
+    for nom, texte in textes.items():
+        (unites / nom).parent.mkdir(exist_ok=True)
+        (unites / nom).write_text(texte, encoding="utf-8")
+    executor = _local_en_remplacant(
+        "/etc/systemd/system", unites, {"/usr/local/bin": binaires}
+    )
+
+    citantes = PveNode(executor).units_citing(venv)
+
+    assert citantes == frozenset({"rapport", "relais", "fixe"})
 
 
 def test_units_citing_sans_citation_rend_vide() -> None:
