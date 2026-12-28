@@ -1,0 +1,533 @@
+"""Tests de ``linuxtools.devtools.pve.upgrade``."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from linuxtools.commands.base import CommandResult
+from linuxtools.deploy.venv_installer import VenvInstaller
+from linuxtools.deploy.venv_release import VenvReleaser
+from linuxtools.devtools.pve.forge import Release
+from linuxtools.devtools.pve.inventory import Installation, Simulation
+from linuxtools.devtools.pve.node import PveNode
+from linuxtools.devtools.pve.report import Issue, Outcome
+from linuxtools.devtools.pve.upgrade import Upgrader
+from tests.unit.scripted_executor import Call, ScriptedExecutor
+
+_VENV = Path("/opt/outil/venv")
+_VERSIONS = Path("/opt/outil/venvs")
+_OLD = _VERSIONS / "venv-20260101-000000-000000"
+_NEW = _VERSIONS / "venv-20261228-120000-000000"
+_LEGACY = _VERSIONS / "venv-20261228-115959-999999-legacy"
+_NOON = datetime(2026, 12, 28, 12, tzinfo=UTC)
+_COMMIT = "b" * 40
+_RELEASE = Release(_COMMIT, "2.0", "6.6.0")
+_SIMULATION = Simulation(unit="veille", args=("run", "--dry-run"))
+_OUTIL = Installation(
+    name="outil",
+    venv=_VENV,
+    repo="depot",
+    package="outil",
+    extras=("pki",),
+    bin="outil",
+    units=("veille",),
+    simulations=(_SIMULATION,),
+)
+# commandes qui écrivent sur pve
+_WRITES = {"mkdir", "rm", "ln", "mv", "python3", "systemd-run"}
+
+
+@dataclass
+class _Content:
+    version: str
+    commit: str | None
+    linuxtools: str
+
+
+@dataclass
+class _Unit:
+    enabled: str = "enabled"
+    timer: str = "active"
+    service: str = "inactive"
+    next_run: datetime | None = None
+
+
+def _ancien() -> _Content:
+    return _Content("1.0", None, "6.5.0")
+
+
+@dataclass
+class _Pve:
+    """pve factice : un venv, ses versions et une unité."""
+
+    link: Path | None = _OLD
+    contents: dict[Path, _Content] = field(default_factory=lambda: {_OLD: _ancien()})
+    built: _Content = field(default_factory=lambda: _Content("2.0", _COMMIT, "6.6.0"))
+    unit: _Unit = field(default_factory=_Unit)
+    # sortie et code par dossier de venv simulé
+    simulations: dict[Path, tuple[int, str]] = field(default_factory=dict)
+    starts: bool = True
+    env_missing: bool = False
+    now: datetime = _NOON
+    slept: list[float] = field(default_factory=list)
+    executor: ScriptedExecutor = field(default_factory=ScriptedExecutor)
+    pending: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.executor.on(handler=self._run)
+
+    def upgrade(
+        self, installation: Installation = _OUTIL, *, dry_run: bool = False
+    ) -> Outcome:
+        releaser = VenvReleaser(
+            self.executor, VenvInstaller(self.executor), clock=lambda: _NOON
+        )
+        upgrader = Upgrader(
+            PveNode(self.executor), releaser, clock=lambda: self.now, sleep=self._sleep
+        )
+        return upgrader.upgrade(installation, _RELEASE, dry_run=dry_run)
+
+    def writes(self) -> list[tuple[str, ...]]:
+        return [a for a in self.executor.argvs() if _verb(a) in _WRITES]
+
+    def _sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+    def _resolve(self, path: Path) -> Path:
+        if path != _VENV:
+            return path
+        return self.link or _VENV
+
+    def _run(self, call: Call) -> CommandResult:
+        argv = call.argv
+        rc, out = self._answer(argv)
+        return CommandResult(argv, rc, out, "", rc == 0, 0.0)
+
+    def _answer(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        handlers = {
+            "readlink": self._readlink,
+            "test": self._test,
+            "pip": self._pip,
+            "ln": self._ln,
+            "mv": self._mv,
+            "systemd-run": self._simulate,
+            "systemctl": self._systemctl,
+        }
+        verb = _verb(argv)
+        if verb in handlers:
+            return handlers[verb](argv)
+        if verb in {"mkdir", "rm", "find", "python3"}:
+            return 0, ""
+        if argv[1:3] == ("-I", "-c") and argv[0].endswith("/bin/python"):
+            return self._python(argv)
+        if argv[1:] == ("--help",):
+            return (0 if self.starts else 1), ""
+        raise AssertionError(f"commande inattendue : {argv}")
+
+    def _readlink(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        return (0, f"{self.link}\n") if self.link else (1, "")
+
+    def _pip(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        self.contents[Path(argv[0]).parents[1]] = self.built
+        return 0, ""
+
+    def _ln(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        self.pending = Path(argv[3])
+        return 0, ""
+
+    def _mv(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        self.link = self.pending
+        return 0, ""
+
+    def _test(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        flag, path = argv[1], Path(argv[2])
+        if flag == "-L":
+            return 1, ""
+        if flag == "-f":
+            return int(self.env_missing), ""
+        return int(self._resolve(path) not in {*self.contents, _VENV}), ""
+
+    def _simulate(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        venv = self._resolve(
+            Path(argv[argv.index("-c", argv.index("--")) + 2]).parents[1]
+        )
+        code, out = self.simulations.get(venv, (0, "rien à faire\n"))
+        return code, f"masqueur:ok\n{out}"
+
+    def _systemctl(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        unit = self.unit
+        if argv[1] == "list-timers":
+            entries = []
+            if unit.next_run:
+                micro = int(unit.next_run.timestamp() * 1_000_000)
+                entries = [{"unit": "veille.timer", "next": micro}]
+            return 0, json.dumps(entries)
+        if "veille.timer" not in argv:
+            return 0, ""
+        blocks = [
+            f"Id=veille.{kind}\nLoadState=loaded\nUnitFileState={enabled}\n"
+            f"ActiveState={state}\n"
+            for kind, enabled, state in (
+                ("service", "static", unit.service),
+                ("timer", unit.enabled, unit.timer),
+            )
+        ]
+        return 0, "\n".join(blocks)
+
+    def _python(self, argv: tuple[str, ...]) -> tuple[int, str]:
+        if "os.rename" in argv[3]:
+            venv, legacy = Path(argv[4]), Path(argv[5])
+            self.contents[legacy] = self.contents.pop(venv)
+            self.link = self.pending
+            return 0, ""
+        content = self.contents[self._resolve(Path(argv[0]).parents[1])]
+        url = None
+        if content.commit:
+            url = json.dumps({"vcs_info": {"commit_id": content.commit}})
+        rows = [
+            ["outil", content.version, url],
+            ["linuxtools", content.linuxtools, None],
+        ]
+        return 0, json.dumps(rows)
+
+
+def _verb(argv: tuple[str, ...]) -> str:
+    """Nom de la commande ; les lanceurs Python valent ce qu'ils lancent."""
+    if "systemd-run" in argv:
+        return "systemd-run"
+    if argv[0].endswith("/bin/pip"):
+        return "pip"
+    return argv[0]
+
+
+def _a_jour() -> _Pve:
+    return _Pve(contents={_OLD: _Content("2.0", _COMMIT, "6.6.0")})
+
+
+def test_upgrade_deja_conforme_ne_modifie_rien() -> None:
+    pve = _a_jour()
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ALREADY_CURRENT
+    assert outcome.before is not None
+    assert outcome.before.version == "2.0"
+    assert pve.writes() == []
+
+
+def test_upgrade_dry_run_ne_lance_aucune_ecriture() -> None:
+    pve = _Pve()
+
+    outcome = pve.upgrade(dry_run=True)
+
+    assert outcome.issue is Issue.PLANNED
+    assert outcome.before is not None
+    assert any(
+        f"outil[pki] @ git+https://git.ricfasohel.fr/fred/depot.git@{_COMMIT}" in m
+        for m in outcome.messages
+    )
+    assert pve.writes() == []
+    assert pve.link == _OLD
+
+
+def test_upgrade_pve_illisible_est_non_traitee() -> None:
+    pve = _Pve()
+    pve.executor.on("systemctl", rc=255)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "systemctl show" in outcome.messages[0]
+    assert pve.writes() == []
+
+
+def test_upgrade_simulation_avant_en_echec_ne_construit_rien() -> None:
+    pve = _Pve(simulations={_OLD: (1, "boum\n")})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "veille run --dry-run" in outcome.messages[0]
+    assert "code 1" in outcome.messages[0]
+    assert "boum" in outcome.messages[0]
+    assert [_verb(a) for a in pve.writes()] == ["systemd-run"]
+
+
+def test_upgrade_admet_les_codes_declares() -> None:
+    simulation = replace(_SIMULATION, codes=frozenset({0, 2}))
+    pve = _Pve(simulations={_OLD: (2, "dérive\n"), _NEW: (2, "dérive\n")})
+
+    outcome = pve.upgrade(replace(_OUTIL, simulations=(simulation,)))
+
+    assert outcome.issue is Issue.UPGRADED
+
+
+def test_upgrade_nomme_le_fichier_env_absent() -> None:
+    simulation = replace(_SIMULATION, env_files=("/etc/outil/env",))
+    pve = _Pve(env_missing=True)
+
+    outcome = pve.upgrade(replace(_OUTIL, simulations=(simulation,)))
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "/etc/outil/env" in outcome.messages[0]
+    assert pve.writes() == []
+
+
+def test_upgrade_simulation_non_aboutie_est_non_traitee() -> None:
+    pve = _Pve()
+    pve.executor.on("/usr/bin/python3", rc=217)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "non aboutie (code 217)" in outcome.messages[0]
+    assert pve.link == _OLD
+
+
+def test_upgrade_construit_simule_et_bascule() -> None:
+    pve = _Pve()
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert pve.link == _NEW
+    assert outcome.before is not None
+    assert outcome.after is not None
+    assert (outcome.before.version, outcome.after.version) == ("1.0", "2.0")
+    assert outcome.simulated
+    assert outcome.diffs == ()
+    lances = [
+        a[a.index("-c", a.index("--")) + 2]
+        for a in pve.writes()
+        if "--" in a and "systemd-run" in a
+    ]
+    assert lances == [f"{_VENV}/bin/outil", f"{_NEW}/bin/outil"]
+    assert (
+        str(_NEW / "bin" / "pip"),
+        "install",
+        "--force-reinstall",
+        f"outil[pki] @ git+https://git.ricfasohel.fr/fred/depot.git@{_COMMIT}",
+    ) in pve.executor.argvs()
+
+
+def test_upgrade_sans_extra_ecrit_le_paquet_seul() -> None:
+    outcome = _Pve().upgrade(replace(_OUTIL, extras=()), dry_run=True)
+
+    assert any(" outil @ git+" in m for m in outcome.messages)
+
+
+def test_upgrade_simulation_neuve_en_echec_ne_bascule_pas() -> None:
+    pve = _Pve(simulations={_NEW: (1, "cassé\n")})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert pve.link == _OLD
+    assert "cassé" in outcome.messages[0]
+    assert "jamais basculée" in outcome.messages
+    assert ("rm", "-rf", "--", str(_NEW)) in pve.executor.argvs()
+
+
+def test_upgrade_installation_en_echec_est_non_traitee() -> None:
+    pve = _Pve()
+    pve.executor.on(
+        str(_NEW / "bin" / "pip"), rc=1, stderr="\n".join(map(str, range(50)))
+    )
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert pve.link == _OLD
+    assert outcome.messages[0].splitlines()[-1] == "49"
+    assert len(outcome.messages[0].splitlines()) == 20
+
+
+def test_upgrade_linuxtools_inattendu_abandonne() -> None:
+    pve = _Pve(built=_Content("2.0", _COMMIT, "6.5.0"))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert pve.link == _OLD
+    assert "installé : 2.0, linuxtools 6.5.0" in outcome.messages[0]
+    # aucune simulation avec une version inattendue
+    assert len([a for a in pve.writes() if _verb(a) == "systemd-run"]) == 1
+
+
+def test_upgrade_ecart_de_sortie_signale_sans_bloquer() -> None:
+    pve = _Pve(simulations={_OLD: (0, "3 fichiers\n"), _NEW: (0, "4 fichiers\n")})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    (ecart,) = outcome.diffs
+    assert ecart.splitlines()[:2] == [
+        "--- veille run --dry-run (en service)",
+        "+++ veille run --dry-run (version neuve)",
+    ]
+    assert "-3 fichiers" in ecart.splitlines()
+    assert "+4 fichiers" in ecart.splitlines()
+
+
+def test_upgrade_neutralise_dates_heures_et_chemin_de_version() -> None:
+    avant = f"2026-12-28 11:59:01,123 28/12/2026 {_OLD}/bin/python\n"
+    apres = f"2026-12-28T12:00:07+01:00 29/12/2026 {_NEW}/bin/python\n"
+    pve = _Pve(simulations={_OLD: (0, avant), _NEW: (0, apres)})
+
+    assert pve.upgrade().diffs == ()
+
+
+def test_upgrade_changement_de_code_admis_est_un_ecart() -> None:
+    simulation = replace(_SIMULATION, codes=frozenset({0, 2}))
+    pve = _Pve(simulations={_NEW: (2, "rien à faire\n")})
+
+    outcome = pve.upgrade(replace(_OUTIL, simulations=(simulation,)))
+
+    assert "+code 2" in outcome.diffs[0].splitlines()
+
+
+def test_upgrade_signale_une_sortie_retenue() -> None:
+    retenue = (0, "sortie retenue\n")
+    pve = _Pve(simulations={_OLD: retenue, _NEW: retenue})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert outcome.messages == (
+        "veille run --dry-run : sortie retenue sur pve, écarts non comparés",
+    )
+
+
+def test_upgrade_sans_simulation_controle_le_demarrage() -> None:
+    pve = _Pve()
+
+    outcome = pve.upgrade(replace(_OUTIL, simulations=()))
+
+    assert outcome.issue is Issue.UPGRADED
+    assert not outcome.simulated
+    assert (str(_NEW / "bin" / "outil"), "--help") in pve.executor.argvs()
+
+
+def test_upgrade_sans_simulation_refuse_une_version_qui_ne_demarre_pas() -> None:
+    pve = _Pve(starts=False)
+
+    outcome = pve.upgrade(replace(_OUTIL, simulations=()))
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert not outcome.simulated
+    assert pve.link == _OLD
+    assert "ne démarre pas" in outcome.messages[0]
+
+
+@pytest.mark.parametrize(
+    "unite",
+    [
+        _Unit(service="activating"),
+        _Unit(next_run=_NOON + timedelta(seconds=10)),
+        _Unit(next_run=_NOON - timedelta(seconds=5)),
+    ],
+    ids=["en_cours", "depart_proche", "depart_en_retard"],
+)
+def test_upgrade_occupee_apres_attente_abandonne(unite: _Unit) -> None:
+    pve = _Pve(unit=unite)
+    if unite.next_run:
+        # le départ reste proche quel que soit le temps écoulé
+        attente = unite.next_run - _NOON
+        pve.executor.on(
+            "systemctl",
+            "list-timers",
+            handler=lambda call: CommandResult(
+                call.argv,
+                0,
+                json.dumps(
+                    [
+                        {
+                            "unit": "veille.timer",
+                            "next": int((pve.now + attente).timestamp() * 1_000_000),
+                        }
+                    ]
+                ),
+                "",
+                True,
+                0.0,
+            ),
+        )
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "occupée" in outcome.messages[0]
+    assert pve.link == _OLD
+    assert pve.slept == [10] * 36
+
+
+def test_upgrade_attend_un_creneau_libre() -> None:
+    pve = _Pve(unit=_Unit(next_run=_NOON + timedelta(seconds=45)))
+
+    def passe(seconds: float) -> None:
+        pve.slept.append(seconds)
+        pve.now += timedelta(seconds=seconds)
+        pve.unit.next_run = _NOON + timedelta(minutes=10)
+
+    pve._sleep = passe  # type: ignore[method-assign]
+    pve.now = _NOON + timedelta(seconds=20)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert pve.slept == [10]
+
+
+def _coupure_a_la_bascule(pve: _Pve, *, bascule: bool) -> None:
+    """``mv`` rend 255 (coupure SSH), que le lien ait changé ou non."""
+
+    def mv(call: Call) -> CommandResult:
+        if bascule:
+            pve.link = pve.pending
+        return CommandResult(call.argv, 255, "", "coupure", False, 0.0)
+
+    pve.executor.on("mv", handler=mv)
+
+
+def test_upgrade_bascule_en_echec_relit_l_installation_inchangee() -> None:
+    pve = _Pve()
+    _coupure_a_la_bascule(pve, bascule=False)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.after == outcome.before
+    assert "coupure" in outcome.messages[0]
+
+
+def test_upgrade_relecture_impossible_apres_un_echec_est_un_etat_inconnu() -> None:
+    pve = _Pve()
+
+    def mv(call: Call) -> CommandResult:
+        pve.executor.on(str(_VENV / "bin" / "python"), rc=255)
+        return CommandResult(call.argv, 255, "", "coupure", False, 0.0)
+
+    pve.executor.on("mv", handler=mv)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert outcome.after is None
+    assert any("état inconnu" in m for m in outcome.messages)
+
+
+def test_upgrade_installation_changee_malgre_l_echec_n_est_pas_dite_intacte() -> None:
+    pve = _Pve()
+    _coupure_a_la_bascule(pve, bascule=True)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert outcome.after is not None
+    assert outcome.after.version == "2.0"

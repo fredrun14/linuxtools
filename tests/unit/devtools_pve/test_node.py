@@ -818,3 +818,12 @@ def test_launcher_en_echec_ne_cite_rien(tmp_path: Path) -> None:
     fait = _lance(tmp_path, busctl, "/usr/bin/true", "--")
 
     assert (fait.returncode, fait.stdout, fait.stderr) == (70, "", "")
+
+
+@pytest.mark.parametrize(("rc", "attendu"), [(0, True), (1, False), (255, False)])
+def test_starts_interroge_l_aide_en_lecture(rc: int, attendu: bool) -> None:
+    executor = ScriptedExecutor()
+    executor.on("/opt/outil/venv/bin/outil", "--help", rc=rc)
+
+    assert PveNode(executor).starts(_VENV, "outil") is attendu
+    assert executor.calls[0].probe

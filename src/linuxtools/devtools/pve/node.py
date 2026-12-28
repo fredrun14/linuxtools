@@ -410,6 +410,22 @@ class PveNode:
             packages=frozenset(found),
         )
 
+    def starts(self, venv: Path, binary: str) -> bool:
+        """Vrai si la commande d'un venv répond à ``--help``.
+
+        La sortie n'est pas reprise.
+
+        Args:
+            venv: Chemin du venv sur pve.
+            binary: Nom de la commande dans ``<venv>/bin``.
+
+        Returns:
+            True si le code de retour est nul.
+        """
+        return self._executor.run(
+            [str(venv / "bin" / binary), "--help"], timeout=_TIMEOUT, probe=True
+        ).success
+
     def survey(self) -> tuple[Path, ...]:
         """Cherche les venvs de ``/opt`` qui contiennent linuxtools.
 
