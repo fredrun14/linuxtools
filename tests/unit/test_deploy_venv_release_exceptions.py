@@ -192,7 +192,7 @@ def _code(rc: int, hote: _Hote, lien: Path | None) -> Callable[[Call], CommandRe
     return handler
 
 
-@pytest.mark.parametrize("rc", [-1, 255])
+@pytest.mark.parametrize("rc", [-1, -9, -15, 255])
 def test_release_migration_sans_reponse_ne_supprime_rien(rc: int) -> None:
     hote = _Hote(link=None)
     hote.executor.on(str(_NEW / "bin" / "python"), handler=_code(rc, hote, None))
@@ -204,7 +204,7 @@ def test_release_migration_sans_reponse_ne_supprime_rien(rc: int) -> None:
     assert "coupure" in outcome.messages[0]
 
 
-@pytest.mark.parametrize("rc", [-1, 255])
+@pytest.mark.parametrize("rc", [-1, -9, -15, 255])
 def test_release_mv_sans_reponse_et_lien_absent_ne_supprime_rien(rc: int) -> None:
     hote = _Hote()
     hote.executor.on("mv", handler=_code(rc, hote, None))

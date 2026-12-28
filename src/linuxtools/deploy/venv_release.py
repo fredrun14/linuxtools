@@ -59,9 +59,8 @@ _MIGRATE_SCRIPT = (
 )
 
 
-# Codes rendus sans que la commande ait répondu : délai ou OSError locale
-# (-1), échec du transport ssh (255). La commande a pu aboutir.
-_NO_ANSWER = frozenset({-1, 255})
+# Code de ssh quand le transport échoue.
+_SSH_FAILURE = 255
 
 
 class _SwitchUnknownError(DeployError):
@@ -70,7 +69,10 @@ class _SwitchUnknownError(DeployError):
 
 def _switch_error(return_code: int) -> type[DeployError]:
     """Erreur à lever pour une bascule en échec, selon son code."""
-    return _SwitchUnknownError if return_code in _NO_ANSWER else DeployError
+    # sans que la commande ait répondu, elle a pu aboutir : code négatif
+    # (délai, OSError locale, processus tué par un signal) ou 255 (ssh)
+    unanswered = return_code < 0 or return_code == _SSH_FAILURE
+    return _SwitchUnknownError if unanswered else DeployError
 
 
 def _new_version_id(name: str, now: datetime) -> str:
@@ -780,7 +782,7 @@ class VenvReleaser:
         relancée.
 
         Une exception pendant la bascule, ou une bascule sans réponse
-        (code -1 ou 255), laisse un doute : le lien a pu changer, ou
+        (code négatif ou 255), laisse un doute : le lien a pu changer, ou
         changer encore, malgré `success` False. La version n'est alors
         supprimée que si le lien désigne une autre cible.
 
