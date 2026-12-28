@@ -1,0 +1,103 @@
+"""Compte rendu de la mise à niveau : issues, rendu et code de sortie."""
+
+# stdlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+
+# local
+from linuxtools.devtools.pve.node import Installed
+
+_SHORT = 7
+
+
+class Issue(StrEnum):
+    """Ce qu'est devenue une installation."""
+
+    UPGRADED = "à niveau"
+    ALREADY_CURRENT = "déjà conforme"
+    PLANNED = "à mettre à niveau"
+    NOT_PROCESSED = "non traitée"
+    ROLLED_BACK = "restaurée"
+    ROLLBACK_FAILED = "restauration échouée"
+
+
+_SUCCESSES = (Issue.UPGRADED, Issue.ALREADY_CURRENT, Issue.PLANNED)
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """Issue d'une installation et de quoi la justifier."""
+
+    name: str
+    issue: Issue
+    before: Installed | None = None
+    after: Installed | None = None
+    simulated: bool = True
+    messages: tuple[str, ...] = ()
+    diffs: tuple[str, ...] = ()
+
+
+def _versions(installed: Installed) -> str:
+    """Versions de l'outil et de linuxtools, commit court."""
+    linuxtools = installed.linuxtools_version or "absent"
+    commit = installed.commit[:_SHORT] if installed.commit else "inconnu"
+    return f"{installed.version}, linuxtools {linuxtools}, commit {commit}"
+
+
+def _indent(text: str, margin: str) -> list[str]:
+    """Décale chaque ligne d'un texte."""
+    return [f"{margin}{line}" for line in text.split("\n")]
+
+
+def _neutralize(line: str) -> str:
+    """Remplace les caractères de contrôle venus de pve."""
+    return "".join(c if c.isprintable() else "?" for c in line)
+
+
+def _lines(outcome: Outcome) -> list[str]:
+    """Lignes d'une installation."""
+    lines = [f"{outcome.name} : {outcome.issue}"]
+    if outcome.before:
+        lines.append(f"  avant : {_versions(outcome.before)}")
+    if outcome.after:
+        lines.append(f"  après : {_versions(outcome.after)}")
+    if outcome.before and outcome.after:
+        gone = sorted(outcome.before.packages - outcome.after.packages)
+        if gone:
+            lines.append(f"  paquets disparus : {', '.join(gone)}")
+    if not outcome.simulated:
+        lines.append("  non simulé")
+    for message in outcome.messages:
+        lines += _indent(message, "  ")
+    if outcome.diffs:
+        lines.append("  écarts :")
+        for diff in outcome.diffs:
+            lines += _indent(diff, "    ")
+    return lines
+
+
+def format_report(outcomes: Sequence[Outcome]) -> str:
+    """Rend le compte rendu lisible.
+
+    Args:
+        outcomes: Une entrée par installation, dans l'ordre de traitement.
+
+    Returns:
+        Texte sur plusieurs lignes, sans caractère de contrôle.
+    """
+    return "\n".join(
+        _neutralize(line) for outcome in outcomes for line in _lines(outcome)
+    )
+
+
+def exit_code(outcomes: Sequence[Outcome]) -> int:
+    """Code de retour de la commande.
+
+    Args:
+        outcomes: Issues des installations.
+
+    Returns:
+        0 si tout est à niveau, conforme ou prévu ; 1 sinon.
+    """
+    return int(any(outcome.issue not in _SUCCESSES for outcome in outcomes))
