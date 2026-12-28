@@ -775,6 +775,9 @@ class VenvReleaser:
         y compris une exception de l'exécuteur ou de `verify`, est
         reporté via ReleaseOutcome (cf. sa docstring) et la version
         construite est supprimée.
+        Une interruption (Ctrl-C) supprime elle aussi la version
+        construite, sous la même réserve que ci-dessous, puis est
+        relancée.
 
         Une exception pendant la bascule, ou une bascule sans réponse
         (code -1 ou 255), laisse un doute : le lien a pu changer, ou
@@ -855,6 +858,16 @@ class VenvReleaser:
                     messages=(_reason(exc), kept),
                 )
             return self._failed(venv_path, version, phase, _reason(exc), checks)
+        except BaseException:
+            # Ctrl-C ou arrêt du programme : nettoyer puis relancer, sans
+            # toucher à une version devenue ou peut-être devenue active.
+            if phase is not DeployPhase.ACTIVATE or self._links_elsewhere(
+                venv_path, version
+            ):
+                self._try_discard(version, venv_path)
+            else:
+                self._log_error(f"Interruption : version conservée : {version}")
+            raise
 
         try:
             prune_messages = self._prune(venv_path, version, previous, keep_versions)
@@ -882,6 +895,20 @@ class VenvReleaser:
             return False
         return readlink.success and Path(readlink.stdout.strip()) != version
 
+    def _try_discard(self, version: Path, venv_path: Path) -> str | None:
+        """Supprime une version ratée sans jamais lever d'`Exception`.
+
+        Returns:
+            Message si la suppression a levé, sinon None.
+        """
+        try:
+            self._discard(version, venv_path)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            left = f"Version non supprimée : {version} ({_reason(exc)})"
+            self._log_error(left)
+            return left
+        return None
+
     def _failed(
         self,
         venv_path: Path,
@@ -891,13 +918,8 @@ class VenvReleaser:
         checks: tuple[CheckResult, ...] = (),
     ) -> ReleaseOutcome:
         """Supprime la version ratée et rend le compte rendu d'échec."""
-        messages: tuple[str, ...] = (message,)
-        try:
-            self._discard(version, venv_path)
-        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
-            left = f"Version non supprimée : {version} ({_reason(exc)})"
-            self._log_error(left)
-            messages = (message, left)
+        left = self._try_discard(version, venv_path)
+        messages = (message, left) if left else (message,)
         return ReleaseOutcome(
             success=False,
             phase_reached=phase,

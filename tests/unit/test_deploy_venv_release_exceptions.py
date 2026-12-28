@@ -282,3 +282,64 @@ def test_activate_retrait_qui_leve_garde_l_erreur_d_origine() -> None:
 
     with pytest.raises(DeployError, match="refus"):
         _activate(hote)
+
+
+def _interrompt(call: Call) -> CommandResult:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("commande", [str(_NEW / "bin" / "pip"), "mv"])
+def test_release_interrompu_avant_bascule_supprime_et_relance(commande: str) -> None:
+    hote = _Hote()
+    hote.executor.on(commande, handler=_interrompt)
+
+    with pytest.raises(KeyboardInterrupt):
+        hote.release()
+
+    assert _supprimee_apres_construction(hote)
+
+
+def test_release_interrompu_pendant_verify_supprime_et_relance() -> None:
+    hote = _Hote()
+
+    def verify(version: Path) -> tuple[CheckResult, ...]:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        hote.release(verify)
+
+    assert _supprimee_apres_construction(hote)
+
+
+def test_release_interrompu_apres_bascule_garde_la_version() -> None:
+    hote = _Hote()
+
+    def mv(call: Call) -> CommandResult:
+        hote.link = _NEW
+        raise KeyboardInterrupt
+
+    hote.executor.on("mv", handler=mv)
+
+    with pytest.raises(KeyboardInterrupt):
+        hote.release()
+
+    assert not _supprimee_apres_construction(hote)
+
+
+def test_release_migration_interrompue_garde_la_version() -> None:
+    hote = _Hote(link=None)
+    hote.executor.on(str(_NEW / "bin" / "python"), handler=_interrompt)
+
+    with pytest.raises(KeyboardInterrupt):
+        hote.release()
+
+    assert not _supprimee_apres_construction(hote)
+
+
+def test_release_suppression_qui_leve_ne_masque_pas_l_interruption() -> None:
+    hote = _Hote()
+    hote.executor.on("rm", "-rf", "--", handler=_leve)
+    hote.executor.on(str(_NEW / "bin" / "pip"), handler=_interrompt)
+
+    with pytest.raises(KeyboardInterrupt):
+        hote.release()
