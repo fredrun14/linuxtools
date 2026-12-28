@@ -202,6 +202,8 @@ def test_release_migration_sans_reponse_ne_supprime_rien(rc: int) -> None:
     assert (outcome.success, outcome.phase_reached) == (False, DeployPhase.ACTIVATE)
     assert not _supprimee_apres_construction(hote)
     assert "coupure" in outcome.messages[0]
+    assert "sans réponse, issue inconnue" in outcome.messages[0]
+    assert "remis en place" not in outcome.messages[0]
 
 
 @pytest.mark.parametrize("rc", [-1, -9, -15, 255])
@@ -228,9 +230,10 @@ def test_release_migration_refusee_supprime_la_version() -> None:
     hote = _Hote(link=None)
     hote.executor.on(str(_NEW / "bin" / "python"), handler=_code(1, hote, None))
 
-    hote.release()
+    outcome = hote.release()
 
     assert _supprimee_apres_construction(hote)
+    assert "répertoire d'origine remis en place" in outcome.messages[0]
 
 
 def _activate(hote: _Hote) -> None:

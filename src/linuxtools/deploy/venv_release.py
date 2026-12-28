@@ -67,12 +67,16 @@ class _SwitchUnknownError(DeployError):
     """Bascule sans réponse : son issue n'est pas connue."""
 
 
+def _unanswered(return_code: int) -> bool:
+    """Vrai si la commande n'a pas répondu : son issue est inconnue."""
+    # délai, OSError locale ou signal (code négatif) ; 255 : échec de ssh
+    return return_code < 0 or return_code == _SSH_FAILURE
+
+
 def _switch_error(return_code: int) -> type[DeployError]:
     """Erreur à lever pour une bascule en échec, selon son code."""
-    # sans que la commande ait répondu, elle a pu aboutir : code négatif
-    # (délai, OSError locale, processus tué par un signal) ou 255 (ssh)
-    unanswered = return_code < 0 or return_code == _SSH_FAILURE
-    return _SwitchUnknownError if unanswered else DeployError
+    # sans que la commande ait répondu, elle a pu aboutir
+    return _SwitchUnknownError if _unanswered(return_code) else DeployError
 
 
 def _new_version_id(name: str, now: datetime) -> str:
@@ -563,9 +567,15 @@ class VenvReleaser:
                 ]
             )
             if not migrate_result.success:
+                # sans réponse, rien ne dit que le script a remis le répertoire
+                issue = (
+                    "sans réponse, issue inconnue"
+                    if _unanswered(migrate_result.return_code)
+                    else "répertoire d'origine remis en place"
+                )
                 raise _switch_error(migrate_result.return_code)(
-                    "Échec de la migration de venv_path (répertoire "
-                    f"d'origine remis en place) : {migrate_result.stderr}"
+                    f"Échec de la migration de venv_path ({issue}) : "
+                    f"{migrate_result.stderr}"
                 )
             self._log(
                 f"bascule répertoire migré {venv_path} → {version_path} "
