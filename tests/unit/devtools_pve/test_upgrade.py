@@ -634,6 +634,21 @@ def test_upgrade_controle_en_echec_apres_bascule_rebascule(
     assert "rebasculée" in outcome.messages
 
 
+def test_upgrade_aide_illisible_apres_bascule_rebascule() -> None:
+    pve = _Pve()
+
+    def illisible(call: Call) -> CommandResult:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    pve.executor.on(str(_VENV / "bin" / "outil"), "--help", handler=illisible)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert pve.link == _OLD
+    assert f"{_VENV}/bin/outil --help : sortie illisible" in outcome.messages
+
+
 def test_upgrade_echec_anterieur_est_signale_sans_bloquer() -> None:
     pve = _Pve(unit=_Unit(service="failed"))
 

@@ -425,10 +425,19 @@ class PveNode:
 
         Returns:
             True si le code de retour est nul.
+
+        Raises:
+            NodeError: Sortie non UTF-8.
         """
-        return self._executor.run(
-            [str(venv / "bin" / binary), "--help"], timeout=_TIMEOUT, probe=True
-        ).success
+        command = venv / "bin" / binary
+        try:
+            result = self._executor.run(
+                [str(command), "--help"], timeout=_TIMEOUT, probe=True
+            )
+        except UnicodeDecodeError as exc:
+            # l'exécuteur décode en mode strict
+            raise NodeError(f"{command} --help : sortie illisible") from exc
+        return result.success
 
     def link_target(self, venv: Path) -> Path | None:
         """Lit la cible du lien d'un venv.
@@ -440,11 +449,15 @@ class PveNode:
             Cible du lien, ou None si le chemin n'est pas un lien.
 
         Raises:
-            NodeError: Lecture impossible (ni lien ni réponse négative).
+            NodeError: Lecture impossible (ni lien ni réponse négative) ou
+                cible non UTF-8.
         """
-        result = self._executor.run(
-            ["readlink", "--", str(venv)], timeout=_TIMEOUT, probe=True
-        )
+        try:
+            result = self._executor.run(
+                ["readlink", "--", str(venv)], timeout=_TIMEOUT, probe=True
+            )
+        except UnicodeDecodeError as exc:
+            raise NodeError(f"{venv} : readlink : sortie illisible") from exc
         if result.success:
             return Path(result.stdout.strip())
         if result.return_code != 1:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -872,3 +873,24 @@ def test_link_target_ne_devine_pas_apres_un_echec() -> None:
         PveNode(executor).link_target(_VENV)
 
     assert "secret" not in str(capture.value)
+
+
+@pytest.mark.parametrize(
+    ("lecture", "message"),
+    [
+        (lambda node: node.starts(_VENV, "outil"), "--help : sortie illisible"),
+        (lambda node: node.link_target(_VENV), "readlink : sortie illisible"),
+    ],
+    ids=["starts", "link_target"],
+)
+def test_lecture_brute_non_utf8_est_une_node_error(
+    lecture: Callable[[PveNode], object], message: str
+) -> None:
+    def illisible(call: Call) -> CommandResult:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    executor = ScriptedExecutor()
+    executor.on(handler=illisible)
+
+    with pytest.raises(NodeError, match=message):
+        lecture(PveNode(executor))
