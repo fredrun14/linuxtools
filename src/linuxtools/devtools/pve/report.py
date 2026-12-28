@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 # local
+from linuxtools.devtools.pve.forge import Release
 from linuxtools.devtools.pve.node import Installed
 
 _SHORT = 7
@@ -43,18 +44,18 @@ class Outcome:
     diffs: tuple[str, ...] = ()
 
 
-def versions(installed: Installed) -> str:
+def versions(found: Installed | Release) -> str:
     """Versions de l'outil et de linuxtools, commit court.
 
     Args:
-        installed: Ce qui a été lu dans un venv.
+        found: Version lue dans un venv, ou version publiée.
 
     Returns:
         Les trois champs sur une ligne.
     """
-    linuxtools = installed.linuxtools_version or "absent"
-    commit = installed.commit[:_SHORT] if installed.commit else "inconnu"
-    return f"{installed.version}, linuxtools {linuxtools}, commit {commit}"
+    linuxtools = found.linuxtools_version or "absent"
+    commit = found.commit[:_SHORT] if found.commit else "inconnu"
+    return f"{found.version}, linuxtools {linuxtools}, commit {commit}"
 
 
 def _indent(text: str, margin: str) -> list[str]:

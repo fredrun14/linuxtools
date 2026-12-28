@@ -47,7 +47,7 @@ _WRITES = {"mkdir", "rm", "ln", "mv", "python3", "systemd-run"}
 class _Content:
     version: str
     commit: str | None
-    linuxtools: str
+    linuxtools: str | None
 
 
 @dataclass
@@ -192,10 +192,9 @@ class _Pve:
         url = None
         if content.commit:
             url = json.dumps({"vcs_info": {"commit_id": content.commit}})
-        rows = [
-            ["outil", content.version, url],
-            ["linuxtools", content.linuxtools, None],
-        ]
+        rows = [["outil", content.version, url]]
+        if content.linuxtools:
+            rows.append(["linuxtools", content.linuxtools, None])
         return 0, json.dumps(rows)
 
 
@@ -440,6 +439,18 @@ def test_upgrade_linuxtools_inattendu_abandonne() -> None:
     assert "installé : 2.0, linuxtools 6.5.0" in outcome.messages[0]
     # aucune simulation avec une version inattendue
     assert len([a for a in pve.writes() if _verb(a) == "systemd-run"]) == 1
+
+
+def test_upgrade_version_construite_sans_linuxtools_ni_commit_le_dit() -> None:
+    pve = _Pve(built=_Content("2.0", None, None))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.messages[0] == (
+        "installé : 2.0, linuxtools absent, commit inconnu ; "
+        "attendu : 2.0, linuxtools 6.6.0, commit bbbbbbb"
+    )
 
 
 def test_upgrade_ecart_de_sortie_signale_sans_bloquer() -> None:

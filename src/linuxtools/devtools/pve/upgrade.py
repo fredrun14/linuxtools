@@ -439,9 +439,7 @@ class Upgrader:
         found = self._node.installed(venv, package)
         if not _matches(found, release):
             raise _CheckError(
-                f"installé : {found.version}, linuxtools {found.linuxtools_version}, "
-                f"commit {found.commit} ; attendu : {release.version}, "
-                f"linuxtools {release.linuxtools_version}, commit {release.commit}"
+                f"installé : {versions(found)} ; attendu : {versions(release)}"
             )
 
     def _check_starts(self, venv: Path, binary: str) -> None:
