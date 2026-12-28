@@ -225,7 +225,7 @@ class Upgrader:
         states: dict[str, UnitState] = {}
 
         def verify(version_dir: Path) -> tuple[CheckResult, ...]:
-            # ne lève pas : release() ne supprimerait pas la version ratée
+            # l'échec d'un contrôle est retenu ici, pour le compte rendu
             try:
                 self._check_versions(version_dir, installation.package, release)
                 if installation.simulations:
@@ -243,16 +243,12 @@ class Upgrader:
             built.append(version_dir)
             return (CheckResult("mise à niveau", ok=True),)
 
-        try:
-            done = self._releaser.release(venv, spec, verify, _KEEP_VERSIONS)
-        except (DeployError, OSError, subprocess.SubprocessError) as exc:
-            done = None
-            failures.append(str(exc))
-        if done is not None and done.success:
+        done = self._releaser.release(venv, spec, verify, _KEEP_VERSIONS)
+        if done.success:
             fallback = done.fallback_version
             notes.extend(done.messages)
         else:
-            if done is not None and not failures:
+            if not failures:
                 failures = [_tail(m) for m in done.messages]
             moved = self._moved(installation, release, before, failures, built)
             if moved is not None:

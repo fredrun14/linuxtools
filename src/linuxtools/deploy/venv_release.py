@@ -276,6 +276,11 @@ def _validate_venv_path(venv_path: Path) -> None:
         )
 
 
+def _reason(exc: Exception) -> str:
+    """Message d'une exception, ou son type si elle n'en porte pas."""
+    return str(exc) or type(exc).__name__
+
+
 @dataclass(frozen=True)
 class ReleaseOutcome:
     """Compte rendu d'un appel à VenvReleaser.release().
@@ -721,11 +726,14 @@ class VenvReleaser:
     ) -> ReleaseOutcome:
         """Construit, vérifie et bascule une nouvelle version du venv.
 
-        Ne lève jamais : tout échec est reporté via ReleaseOutcome
-        (cf. sa docstring). Le venv actif n'est touché que si le
-        résultat est un succès, ou si phase_reached == ACTIVATE avec
-        succès False (le lien reste alors inchangé dans ce dernier
-        cas).
+        Ne lève jamais (hors interruption, ex. Ctrl-C) : tout échec,
+        y compris une exception de l'exécuteur ou de `verify`, est
+        reporté via ReleaseOutcome (cf. sa docstring) et la version
+        construite est supprimée.
+
+        Une exception pendant la bascule (liaison coupée) laisse un
+        doute : le lien a pu changer malgré `success` False. La version
+        n'est alors supprimée que si le lien désigne une autre cible.
 
         Args:
             venv_path: Chemin du venv cible (lien symbolique actif).
@@ -739,7 +747,12 @@ class VenvReleaser:
         Returns:
             Compte rendu complet de la tentative de release.
         """
-        refusal = self._preflight_refusal(venv_path)
+        # Exception large assumée partout ici : l'exécuteur et `verify`
+        # sont fournis par l'appelant, et release() ne lève jamais.
+        try:
+            refusal = self._preflight_refusal(venv_path)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            refusal = _reason(exc)
         if refusal is not None:
             return ReleaseOutcome(
                 success=False,
@@ -751,37 +764,53 @@ class VenvReleaser:
         version_id = _new_version_id(venv_path.name, self._clock())
         version = expected_dir / version_id
 
-        install_result = self._installer.install(version, source_dir, recreate=True)
-        if not install_result.success:
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.INSTALL,
-                messages=(f"Installation échouée : {install_result.stderr}",),
-            )
-
-        checks = tuple(verify(version))
-        if not all(check.ok for check in checks):
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.VERIFY,
-                checks=checks,
-                messages=("Vérification post-install échouée.",),
-            )
+        phase = DeployPhase.INSTALL
+        checks: tuple[CheckResult, ...] = ()
+        try:
+            install_result = self._installer.install(version, source_dir, recreate=True)
+            if not install_result.success:
+                return self._failed(
+                    venv_path,
+                    version,
+                    phase,
+                    f"Installation échouée : {install_result.stderr}",
+                )
+            phase = DeployPhase.VERIFY
+            checks = tuple(verify(version))
+            if not all(check.ok for check in checks):
+                return self._failed(
+                    venv_path,
+                    version,
+                    phase,
+                    "Vérification post-install échouée.",
+                    checks,
+                )
+            phase = DeployPhase.ACTIVATE
+            previous = self.activate(venv_path, version)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            # DeployError : activate() a constaté l'échec. Toute autre
+            # exception pendant la bascule n'en dit pas l'issue.
+            if (
+                phase is DeployPhase.ACTIVATE
+                and not isinstance(exc, DeployError)
+                and not self._links_elsewhere(venv_path, version)
+            ):
+                kept = (
+                    f"Version conservée : {version} (état de {venv_path} à vérifier)."
+                )
+                self._log_error(kept)
+                return ReleaseOutcome(
+                    success=False,
+                    phase_reached=phase,
+                    checks=checks,
+                    messages=(_reason(exc), kept),
+                )
+            return self._failed(venv_path, version, phase, _reason(exc), checks)
 
         try:
-            previous = self.activate(venv_path, version)
-        except DeployError as exc:
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.ACTIVATE,
-                checks=checks,
-                messages=(str(exc),),
-            )
-
-        prune_messages = self._prune(venv_path, version, previous, keep_versions)
+            prune_messages = self._prune(venv_path, version, previous, keep_versions)
+        except Exception as exc:  # noqa: BLE001 - la bascule est déjà faite
+            prune_messages = (f"Purge interrompue (non bloquant) : {_reason(exc)}",)
 
         return ReleaseOutcome(
             success=True,
@@ -790,6 +819,41 @@ class VenvReleaser:
             active_version=version,
             fallback_version=previous,
             messages=prune_messages,
+        )
+
+    def _links_elsewhere(self, venv_path: Path, version: Path) -> bool:
+        """Vrai si le lien désigne à coup sûr autre chose que version.
+
+        Faux au moindre doute : lecture impossible, ou venv_path qui
+        n'est pas un lien (une migration distante peut encore aboutir).
+        """
+        try:
+            readlink = self._executor.run(["readlink", "--", str(venv_path)])
+        except Exception:  # noqa: BLE001 - doute : ne rien supprimer
+            return False
+        return readlink.success and Path(readlink.stdout.strip()) != version
+
+    def _failed(
+        self,
+        venv_path: Path,
+        version: Path,
+        phase: DeployPhase,
+        message: str,
+        checks: tuple[CheckResult, ...] = (),
+    ) -> ReleaseOutcome:
+        """Supprime la version ratée et rend le compte rendu d'échec."""
+        messages: tuple[str, ...] = (message,)
+        try:
+            self._discard(version, venv_path)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            left = f"Version non supprimée : {version} ({_reason(exc)})"
+            self._log_error(left)
+            messages = (message, left)
+        return ReleaseOutcome(
+            success=False,
+            phase_reached=phase,
+            checks=checks,
+            messages=messages,
         )
 
     @staticmethod
