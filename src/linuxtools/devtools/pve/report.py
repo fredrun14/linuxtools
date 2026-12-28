@@ -43,8 +43,15 @@ class Outcome:
     diffs: tuple[str, ...] = ()
 
 
-def _versions(installed: Installed) -> str:
-    """Versions de l'outil et de linuxtools, commit court."""
+def versions(installed: Installed) -> str:
+    """Versions de l'outil et de linuxtools, commit court.
+
+    Args:
+        installed: Ce qui a été lu dans un venv.
+
+    Returns:
+        Les trois champs sur une ligne.
+    """
     linuxtools = installed.linuxtools_version or "absent"
     commit = installed.commit[:_SHORT] if installed.commit else "inconnu"
     return f"{installed.version}, linuxtools {linuxtools}, commit {commit}"
@@ -71,9 +78,9 @@ def _lines(outcome: Outcome) -> list[str]:
     """Lignes d'une installation."""
     lines = [f"{outcome.name} : {outcome.issue}"]
     if outcome.before:
-        lines.append(f"  avant : {_versions(outcome.before)}")
+        lines.append(f"  avant : {versions(outcome.before)}")
     if outcome.after:
-        lines.append(f"  après : {_versions(outcome.after)}")
+        lines.append(f"  après : {versions(outcome.after)}")
     if outcome.before and outcome.after:
         gone = sorted(outcome.before.packages - outcome.after.packages)
         if gone:

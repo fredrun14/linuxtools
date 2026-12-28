@@ -23,7 +23,7 @@ from linuxtools.devtools.pve.node import (
     SimulationResult,
     UnitState,
 )
-from linuxtools.devtools.pve.report import Issue, Outcome
+from linuxtools.devtools.pve.report import Issue, Outcome, versions
 
 _KEEP_VERSIONS = 2
 _LAST_LINES = 20
@@ -58,13 +58,14 @@ def _label(simulation: Simulation) -> str:
     return " ".join((simulation.unit, *simulation.args))
 
 
+def _identity(found: Installed | Release) -> tuple[str | None, str, str | None]:
+    """Commit et versions, ce qui désigne une version installée ou publiée."""
+    return found.commit, found.version, found.linuxtools_version
+
+
 def _matches(installed: Installed, release: Release) -> bool:
     """Vrai si le commit et les deux versions sont ceux publiés."""
-    return (installed.commit, installed.version, installed.linuxtools_version) == (
-        release.commit,
-        release.version,
-        release.linuxtools_version,
-    )
+    return _identity(installed) == _identity(release)
 
 
 def _comparable(result: SimulationResult, venv: Path) -> list[str]:
@@ -100,24 +101,6 @@ def _differences(
         if diff := "\n".join(lines):
             diffs.append(diff)
     return diffs, notes
-
-
-def _same_versions(first: Installed, second: Installed) -> bool:
-    """Vrai si commit et versions sont les mêmes."""
-    return (first.commit, first.version, first.linuxtools_version) == (
-        second.commit,
-        second.version,
-        second.linuxtools_version,
-    )
-
-
-def _read(installed: Installed) -> str:
-    """Versions relues, pour le compte rendu."""
-    commit = installed.commit[:7] if installed.commit else "inconnu"
-    return (
-        f"lu {installed.version}, linuxtools {installed.linuxtools_version}, "
-        f"commit {commit}"
-    )
 
 
 def _unit_problems(
@@ -294,7 +277,7 @@ class Upgrader:
             return Outcome(name, Issue.NOT_PROCESSED, before, after, messages=messages)
         if built and _matches(after, release):
             return None
-        messages = (*failures, f"{venv} a changé malgré l'échec : {_read(after)}")
+        messages = (*failures, f"{venv} a changé malgré l'échec : lu {versions(after)}")
         return Outcome(name, Issue.ROLLBACK_FAILED, before, after, messages=messages)
 
     def _confirm(
@@ -317,7 +300,7 @@ class Upgrader:
         try:
             after = self._node.installed(venv, installation.package)
             if not _matches(after, release):
-                problems.append(f"{venv} : {_read(after)}")
+                problems.append(f"{venv} : lu {versions(after)}")
             self._check_starts(venv, installation.bin)
             units = self._node.unit_states(installation.units)
             problems += _unit_problems(states, units)
@@ -362,7 +345,7 @@ class Upgrader:
             return Outcome(
                 name, Issue.ROLLBACK_FAILED, before, messages=tuple(messages)
             )
-        if _same_versions(restored, before):
+        if _identity(restored) == _identity(before):
             left, stuck = self._left_over(installation, states)
             if left:
                 messages.append(f"versions remises, mais : {' ; '.join(left)}")
@@ -372,7 +355,7 @@ class Upgrader:
                 messages += [f"{u} : toujours en échec après le retour" for u in stuck]
                 issue = Issue.ROLLED_BACK
             return Outcome(name, issue, before, restored, messages=tuple(messages))
-        messages.append(f"{self._link(venv)} : {_read(restored)}")
+        messages.append(f"{self._link(venv)} : lu {versions(restored)}")
         return Outcome(
             name, Issue.ROLLBACK_FAILED, before, restored, messages=tuple(messages)
         )

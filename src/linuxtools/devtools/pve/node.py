@@ -157,69 +157,79 @@ class NodeError(Exception):
 
 # Venvs de <racine>/* et <racine>/*/venv contenant linuxtools. Les versions de
 # VenvReleaser vivent dans <parent>/venvs/ : écartées, seul leur lien compte.
-_SURVEY_SCRIPT = (
-    "import glob, json, os, sys\n"
-    "root = sys.argv[1]\n"
-    "found = []\n"
-    "for path in glob.glob(root + '/*') + glob.glob(root + '/*/venv'):\n"
-    "    if 'venvs' in path[len(root):].split('/'):\n"
-    "        continue\n"
-    "    site = glob.escape(path) + '/lib/python*/site-packages'\n"
-    "    if os.path.exists(path + '/bin/python') and glob.glob("
-    "site + '/linuxtools-*.dist-info'):\n"
-    "        found.append(path)\n"
-    "print(json.dumps(sorted(found)))\n"
-)
+_SURVEY_SCRIPT = r"""
+import glob, json, os, sys
+
+root = sys.argv[1]
+found = []
+for path in glob.glob(root + '/*') + glob.glob(root + '/*/venv'):
+    if 'venvs' in path[len(root):].split('/'):
+        continue
+    site = glob.escape(path) + '/lib/python*/site-packages'
+    if os.path.exists(path + '/bin/python') and glob.glob(
+            site + '/linuxtools-*.dist-info'):
+        found.append(path)
+print(json.dumps(sorted(found)))
+"""
 
 
 # Services citant un préfixe : fichiers d'unité (liens suivis, « systemctl
 # link ») et surcharges. Les liens de *.wants et les alias ne comptent pas en
 # plus : un fichier d'unité ne désigne qu'un nom. Un lien de la racine des
 # commandes qui mène dans le venv vaut le chemin du venv.
-_CITING_SCRIPT = (
-    "import json, os, re, sys\n"
-    "root, prefix = sys.argv[1], os.fsencode(sys.argv[2])\n"
-    "links = sys.argv[3]\n"
-    # le venv, ou la version vers laquelle il pointe
-    "targets = (prefix, os.fsencode(os.path.realpath(sys.argv[2])) + b'/')\n"
-    "def leads(path):\n"
-    "    for _ in range(20):\n"
-    "        if not os.path.islink(path):\n"
-    "            break\n"
-    "        path = os.path.normpath(os.path.join(\n"
-    "            os.path.dirname(path), os.readlink(path)))\n"
-    "        if os.fsencode(path).startswith(targets):\n"
-    "            return True\n"
-    "    return False\n"
-    # « (?!...) » : le lien outil ne doit pas désigner outil-verify
-    "patterns = [re.escape(prefix)] + [\n"
-    "    re.escape(os.fsencode(os.path.join(links, n))) + rb'(?![\\w.-])'\n"
-    "    for n in os.listdir(links) if leads(os.path.join(links, n))]\n"
-    "cited = re.compile(b'|'.join(patterns))\n"
-    "def cites(path):\n"
-    "    if not os.path.isfile(path):\n"  # lien mort, masque vers /dev/null
-    "        return False\n"
-    "    with open(path, 'rb') as stream:\n"
-    "        return cited.search(stream.read()) is not None\n"
-    "names, dropins, files = sorted(os.listdir(root)), [], {}\n"
-    "for name in names:\n"
-    "    path = os.path.join(root, name)\n"
-    "    if name.endswith('.service.d') and os.path.isdir(path):\n"
-    "        if any(n.endswith('.conf') and cites(os.path.join(path, n))\n"
-    "               for n in os.listdir(path)):\n"
-    "            dropins.append(name[:-len('.service.d')])\n"
-    "    elif name.endswith('.service'):\n"
-    "        files.setdefault(os.path.realpath(path), []).append(name[:-8])\n"
-    "canonical, found = {}, set()\n"
-    "for real, units in files.items():\n"
-    "    target = os.path.basename(real)[:-8]\n"
-    "    main = target if target in units else units[0]\n"
-    "    canonical.update(dict.fromkeys(units, main))\n"
-    "    if cites(real):\n"
-    "        found.add(main)\n"
-    "found.update(canonical.get(unit, unit) for unit in dropins)\n"
-    "print(json.dumps(sorted(found)))\n"
-)
+_CITING_SCRIPT = r"""
+import json, os, re, sys
+
+root, prefix = sys.argv[1], os.fsencode(sys.argv[2])
+links = sys.argv[3]
+# le venv, ou la version vers laquelle il pointe
+targets = (prefix, os.fsencode(os.path.realpath(sys.argv[2])) + b'/')
+
+
+def leads(path):
+    for _ in range(20):
+        if not os.path.islink(path):
+            break
+        path = os.path.normpath(os.path.join(
+            os.path.dirname(path), os.readlink(path)))
+        if os.fsencode(path).startswith(targets):
+            return True
+    return False
+
+
+# « (?!...) » : le lien outil ne doit pas désigner outil-verify
+patterns = [re.escape(prefix)] + [
+    re.escape(os.fsencode(os.path.join(links, n))) + rb'(?![\w.-])'
+    for n in os.listdir(links) if leads(os.path.join(links, n))]
+cited = re.compile(b'|'.join(patterns))
+
+
+def cites(path):
+    if not os.path.isfile(path):  # lien mort, masque vers /dev/null
+        return False
+    with open(path, 'rb') as stream:
+        return cited.search(stream.read()) is not None
+
+
+names, dropins, files = sorted(os.listdir(root)), [], {}
+for name in names:
+    path = os.path.join(root, name)
+    if name.endswith('.service.d') and os.path.isdir(path):
+        if any(n.endswith('.conf') and cites(os.path.join(path, n))
+               for n in os.listdir(path)):
+            dropins.append(name[:-len('.service.d')])
+    elif name.endswith('.service'):
+        files.setdefault(os.path.realpath(path), []).append(name[:-8])
+canonical, found = {}, set()
+for real, units in files.items():
+    target = os.path.basename(real)[:-8]
+    main = target if target in units else units[0]
+    canonical.update(dict.fromkeys(units, main))
+    if cites(real):
+        found.add(main)
+found.update(canonical.get(unit, unit) for unit in dropins)
+print(json.dumps(sorted(found)))
+"""
 
 
 @dataclass(frozen=True, slots=True)
