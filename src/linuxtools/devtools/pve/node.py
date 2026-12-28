@@ -84,9 +84,10 @@ def main():
         # trop courte pour être remplacée sans la trahir : rien ne sort
         withheld = withheld or 0 < len(value.strip()) < 4
         secrets |= forms(value)
-        # un outil peut n'afficher qu'une ligne d'une valeur qui en a plusieurs
+        # un outil peut n'afficher qu'une ligne d'une valeur qui en a plusieurs ;
+        # une ligne très courte (« { », « e ») brouillerait toute la sortie
         for line in value.splitlines():
-            if line.strip():
+            if len(line.strip()) >= 4:
                 secrets |= forms(line)
         for found in PASSWORD.findall(value):
             # surrogateescape : les octets non UTF-8 sont rendus tels quels

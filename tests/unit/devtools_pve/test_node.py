@@ -884,6 +884,22 @@ def test_masker_remplace_chaque_ligne_d_une_valeur_multiligne(
     assert fait.stdout == f"masqueur:ok\n{attendu}"
 
 
+def test_masker_ignore_les_lignes_tres_courtes_d_une_valeur_multiligne() -> None:
+    valeur = "{\nsentinelle-un\n e \n  abc  \nfin4\n}"
+
+    fait = _masque({"CLE": valeur}, *_affiche("{ e abc } sentinelle-un fin4"))
+
+    assert fait.stdout == "masqueur:ok\n{ e abc } *** ***"
+
+
+def test_masker_remplace_la_valeur_entiere_aux_lignes_tres_courtes() -> None:
+    valeur = "{\ne\n}"
+
+    fait = _masque({"CLE": valeur}, *_affiche(f"avant {valeur} après"))
+
+    assert fait.stdout == "masqueur:ok\navant *** après"
+
+
 def test_masker_ne_remplace_pas_les_blancs_d_une_valeur_multiligne() -> None:
     fait = _masque({"CLE": "sentinelle-un\n   \nfin-de-cle"}, *_affiche("a   b\n\nc"))
 
