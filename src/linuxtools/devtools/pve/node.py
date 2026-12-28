@@ -26,7 +26,7 @@ _MARKER = "masqueur:ok\n"
 # sortie ne quitte pve qu'une fois les valeurs d'environnement remplacées.
 _MASKER = r"""
 import json, os, re, subprocess, sys
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 
 STANDARD = {
     "PATH", "HOME", "LANG", "USER", "LOGNAME", "SHELL", "PWD",
@@ -35,6 +35,9 @@ STANDARD = {
 LIMIT = 65536
 # interrupteurs : valeurs exactes, sans rien de secret, laissées visibles
 VISIBLE = {"0", "1", "yes", "no", "true", "false", "on", "off"}
+# mot de passe d'une URL « schéma://compte:motdepasse@hôte » ; une expression,
+# pas urlsplit : une liste d'URL y passe, et une URL invalide ne lève rien
+PASSWORD = re.compile(r"://[^/?#\s@:]*:([^/?#\n]+)@")
 
 
 def forms(value):
@@ -81,6 +84,15 @@ def main():
         # trop courte pour être remplacée sans la trahir : rien ne sort
         withheld = withheld or 0 < len(value.strip()) < 4
         secrets |= forms(value)
+        # un outil peut n'afficher qu'une ligne d'une valeur qui en a plusieurs
+        for line in value.splitlines():
+            if line.strip():
+                secrets |= forms(line)
+        for found in PASSWORD.findall(value):
+            # surrogateescape : les octets non UTF-8 sont rendus tels quels
+            plain = unquote(found, errors="surrogateescape")
+            withheld = withheld or len(plain) < 4
+            secrets |= forms(found) | forms(plain)
     output = b"sortie retenue\n" if withheld else mask(done.stdout, secrets)
     # l'exécuteur décode en mode strict : UTF-8 valide, puis borne en octets
     # sur un caractère entier (après masquage, jamais avant)

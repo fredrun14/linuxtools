@@ -777,6 +777,74 @@ def test_masker_masque_une_valeur_longue_a_cote_d_un_interrupteur() -> None:
     assert fait.stdout == "masqueur:ok\nyes ***"
 
 
+@pytest.mark.parametrize(
+    ("sortie", "attendu"),
+    [
+        ("sentinelle-un", "***"),
+        ("<sentinelle-deux>", "<***>"),
+        ("<sentinelle%20trois>", "<***>"),
+    ],
+    ids=["premiere", "milieu", "encodee"],
+)
+def test_masker_remplace_chaque_ligne_d_une_valeur_multiligne(
+    sortie: str, attendu: str
+) -> None:
+    valeur = "sentinelle-un\n  sentinelle-deux\r\n\n   \nsentinelle trois"
+
+    fait = _masque({"CLE": valeur}, *_affiche(sortie))
+
+    assert fait.stdout == f"masqueur:ok\n{attendu}"
+
+
+def test_masker_ne_remplace_pas_les_blancs_d_une_valeur_multiligne() -> None:
+    fait = _masque({"CLE": "sentinelle-un\n   \nfin-de-cle"}, *_affiche("a   b\n\nc"))
+
+    assert fait.stdout == "masqueur:ok\na   b\n\nc"
+
+
+@pytest.mark.parametrize(
+    ("url", "forme"),
+    [
+        ("postgres://u:sentinelle%40mdp@hote/base", "sentinelle%40mdp"),
+        ("postgres://u:sentinelle%40mdp@hote/base", "sentinelle@mdp"),
+        ("redis://:sentinelle-mdp@hote:6379", "sentinelle-mdp"),
+        ("https://u:sentinelle@mdp@hote", "sentinelle@mdp"),
+        ("a://u:premier-mdp@h,b://v:second-mdp@i", "second-mdp"),
+        ("sqlite+x://u:%FF%FEsentinelle@h", "%FF%FEsentinelle"),
+    ],
+    ids=["brut", "decode", "sans_compte", "arobase", "liste", "octets"],
+)
+def test_masker_remplace_le_mot_de_passe_d_une_url(url: str, forme: str) -> None:
+    fait = _masque({"BASE": url}, *_affiche(f"<{forme}>"))
+
+    assert fait.stdout == "masqueur:ok\n<***>"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://hote:8080/chemin@ailleurs",
+        "https://compte@hote/base",
+        "http://u:@hote/base",
+        "http://[hote-invalide/base",
+    ],
+    ids=["port", "compte_seul", "vide", "invalide"],
+)
+def test_masker_ne_prend_pas_le_reste_d_une_url_pour_un_mot_de_passe(
+    url: str,
+) -> None:
+    fait = _masque({"BASE": url}, *_affiche("8080 compte base hote"))
+
+    assert fait.stdout == "masqueur:ok\n8080 compte base hote"
+
+
+@pytest.mark.parametrize("url", ["ftp://u:abc@hote", "ftp://u:%61b@hote"])
+def test_masker_retient_la_sortie_devant_un_mot_de_passe_court(url: str) -> None:
+    fait = _masque({"BASE": url}, *_affiche("rien de sensible"))
+
+    assert fait.stdout == "masqueur:ok\nsortie retenue\n"
+
+
 def test_masker_ignore_une_variable_vide() -> None:
     fait = _masque({"VIDE": "", "BLANC": "    "}, *_affiche("a    b"))
 

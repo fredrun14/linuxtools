@@ -19,6 +19,7 @@ from tests.unit.scripted_executor import Call, ScriptedExecutor
 # Secrets factices : jamais de secret réel dans un test
 _SENTINELLE = "sentinelle mot/de+passe"
 _ENCODEE = "sentinelle%20mot%2Fde%2Bpasse"
+_URL = "postgres://compte:sentinelle%40base@hote/base"
 
 
 def _manager_utilisable() -> bool:
@@ -140,7 +141,11 @@ def _outil(racine: Path, script: str) -> Path:
 def _env_file(racine: Path) -> Path:
     env_file = racine / "env"
     env_file.write_text(
-        f'JETON="{_SENTINELLE}"\nJETON_URL={_ENCODEE}\n', encoding="utf-8"
+        f'JETON="{_SENTINELLE}"\nJETON_URL={_ENCODEE}\n'
+        # guillemets : systemd garde le retour à la ligne dans la valeur
+        'CLE="sentinelle ligne une\nsentinelle ligne deux"\n'
+        f"BASE={_URL}\n",
+        encoding="utf-8",
     )
     return env_file
 
@@ -159,6 +164,24 @@ def test_simulate_ne_laisse_sortir_aucune_valeur(tmp_path: Path) -> None:
     # « arg $JETON » : systemd n'a pas développé l'argument
     assert result.output == "out ***\nerr ***\nurl ***\narg $JETON\n"
     assert result.code == 3
+    assert "sentinelle" not in repr(result)
+
+
+def test_simulate_masque_les_lignes_et_le_mot_de_passe_d_url(
+    tmp_path: Path,
+) -> None:
+    venv = _outil(
+        tmp_path,
+        'echo "$CLE" | tail -n 1\n'
+        'echo "brut sentinelle%40base"\necho "decode sentinelle@base"\n',
+    )
+    executor = _executeur(_env_file(tmp_path))
+
+    result = node.PveNode(executor).simulate(
+        Simulation(unit="veille", args=()), venv, "outil"
+    )
+
+    assert result.output == "***\nbrut ***\ndecode ***\n"
     assert "sentinelle" not in repr(result)
 
 
