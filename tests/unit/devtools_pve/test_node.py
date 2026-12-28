@@ -191,6 +191,21 @@ def test_units_citing_ne_confond_pas_un_prefixe(tmp_path: Path) -> None:
     assert executor.calls[0].probe
 
 
+def test_units_citing_lit_les_surcharges_des_services(tmp_path: Path) -> None:
+    venv = "/opt/outil/venv"
+    surcharges = {
+        "veille.service.d/venv.conf": f"ExecStart={venv}/bin/outil veille\n",
+        "veille.timer.d/venv.conf": f"# {venv}/\n",
+        "multi-user.target.d/venv.conf": f"# {venv}/\n",
+    }
+    for nom, texte in surcharges.items():
+        (tmp_path / nom).parent.mkdir()
+        (tmp_path / nom).write_text(texte, encoding="utf-8")
+    executor = _local_en_remplacant("/etc/systemd/system", tmp_path)
+
+    assert PveNode(executor).units_citing(Path(venv)) == frozenset({"veille"})
+
+
 def test_units_citing_sans_citation_rend_vide() -> None:
     executor = ScriptedExecutor().on("grep", rc=1)
 

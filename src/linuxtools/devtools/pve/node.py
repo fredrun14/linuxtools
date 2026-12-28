@@ -103,6 +103,15 @@ def _next_runs(text: str) -> dict[str, datetime]:
     }
 
 
+def _cited_unit(path: Path) -> str | None:
+    """Service désigné par un fichier d'unité ou une surcharge."""
+    if path.suffix == ".service":
+        return path.stem
+    if path.parent.name.endswith(".service.d"):
+        return path.parent.name.removesuffix(".service.d")
+    return None
+
+
 def _state(
     service: dict[str, str], timer: dict[str, str], next_runs: dict[str, datetime]
 ) -> UnitState:
@@ -245,6 +254,8 @@ class PveNode:
     def units_citing(self, venv: Path) -> frozenset[str]:
         """Cherche les services de ``/etc/systemd/system`` citant un venv.
 
+        Une surcharge ``<unité>.service.d/*.conf`` désigne son unité.
+
         Args:
             venv: Chemin du venv sur pve.
 
@@ -256,7 +267,15 @@ class PveNode:
         """
         # « / » final : /opt/x ne doit pas désigner /opt/x-verify
         result = self._executor.run(
-            ["grep", "-rlF", "--include=*.service", "--", f"{venv}/", _UNITS_DIR],
+            [
+                "grep",
+                "-rlF",
+                "--include=*.service",
+                "--include=*.conf",
+                "--",
+                f"{venv}/",
+                _UNITS_DIR,
+            ],
             timeout=_TIMEOUT,
             probe=True,
         )
@@ -265,7 +284,11 @@ class PveNode:
             raise NodeError(
                 f"{venv} : recherche des unités en échec (code {result.return_code})"
             )
-        return frozenset(Path(line).stem for line in result.stdout.splitlines())
+        return frozenset(
+            unit
+            for line in result.stdout.splitlines()
+            if (unit := _cited_unit(Path(line)))
+        )
 
     def unit_states(self, units: Sequence[str]) -> dict[str, UnitState]:
         """Lit l'état des services et timers d'une installation.
