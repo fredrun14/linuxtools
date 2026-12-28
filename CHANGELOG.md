@@ -31,6 +31,9 @@
 - feat(pki): commandes `linuxtools-pki enroll CONFIG --token-file F|- [--replace]` et
   `linuxtools-pki renew CONFIG`, avec `--dry-run` ; codes 0, 1, 2 et 3 (réenrôlement
   nécessaire) (T50).
+- test(pki): `enroll` et `renew` vérifiés en CI avec les vrais `step` 0.31.1 et `step-ca`
+  0.31.0, téléchargés à somme fixée (`tests/integration/fetch_step.sh`) ; README :
+  marche à suivre si une clé est compromise (T51-T55).
 
 ### Sécurité
 

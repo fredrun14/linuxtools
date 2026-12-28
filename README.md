@@ -4255,6 +4255,19 @@ linuxtools-pki renew /etc/npm-client/pki.toml
 - **Fichiers** : le TOML et la racine appartiennent à root ou au compte courant, sans écriture
   pour les autres, dossiers parents compris.
 
+### Si une clé est compromise
+
+La révocation n'est pas utilisée : c'est le **provisionneur** qui a émis le certificat
+qu'on retire.
+
+1. Chez la CA : retirer ce provisionneur, en créer un autre, recharger `step-ca`. Tout
+   renouvellement d'un certificat qu'il a émis est alors refusé, voleur compris.
+2. Sur chaque composant qu'il servait : créer un jeton avec le nouveau provisionneur,
+   puis `linuxtools-pki enroll /etc/npm-client/pki.toml --token-file /root/jeton --replace`.
+
+Le certificat volé reste accepté **jusqu'à son expiration** : 7 jours au plus avec une
+durée maximale de `168h` sur la CA.
+
 ### Depuis Python
 
 Préférer `enroll` et `renew`, qui contrôlent la clé et la durée avant de déposer :
@@ -4476,6 +4489,18 @@ make format
 # Tout lancer (lint + tests + build)
 make all
 ```
+
+### Tests du module `pki` avec les vrais `step` et `step-ca`
+
+`tests/integration/test_pki_step_ca.py` lance une CA jetable sur `127.0.0.1`. Les outils
+(versions et sommes fixées, Linux amd64) se téléchargent hors du dépôt :
+
+```bash
+tests/integration/fetch_step.sh ~/.cache/linuxtools-step
+LINUXTOOLS_STEP_DIR=~/.cache/linuxtools-step make test-integration
+```
+
+Sans la variable, ces tests sont sautés sur le poste et échouent en CI.
 
 ### Résumé des Tests
 
