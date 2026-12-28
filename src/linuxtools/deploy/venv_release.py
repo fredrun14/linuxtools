@@ -699,7 +699,7 @@ class VenvReleaser:
     def release(
         self,
         venv_path: Path,
-        source_dir: Path,
+        source_dir: Path | str,
         verify: VerifyFn,
         keep_versions: int = 2,
     ) -> ReleaseOutcome:
@@ -713,7 +713,8 @@ class VenvReleaser:
 
         Args:
             venv_path: Chemin du venv cible (lien symbolique actif).
-            source_dir: Répertoire source à installer.
+            source_dir: Répertoire source ou exigence pip à installer
+                (cf. `VenvInstaller.install`).
             verify: Fonction de vérification post-install, reçoit le
                 chemin de la version à tester.
             keep_versions: Nombre de versions à conserver après
@@ -777,13 +778,13 @@ class VenvReleaser:
 
     @staticmethod
     def planned_steps(
-        venv_path: Path, source_dir: Path, keep_versions: int
+        venv_path: Path, source_dir: Path | str, keep_versions: int
     ) -> tuple[str, ...]:
         """Liste les étapes d'un release() pour le dry-run.
 
         Args:
             venv_path: Chemin du venv cible.
-            source_dir: Répertoire source à installer.
+            source_dir: Répertoire source ou exigence pip à installer.
             keep_versions: Nombre de versions conservées après purge.
 
         Returns:

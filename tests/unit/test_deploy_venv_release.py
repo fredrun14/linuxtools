@@ -790,6 +790,40 @@ class TestVenvReleaserRelease:
         assert outcome.phase_reached == DeployPhase.INSTALL
         verify.assert_not_called()
 
+    def test_release_exigence_git_transmise_telle_quelle(self) -> None:
+        """release() passe la chaîne à pip sans la convertir en Path."""
+        spec = "app[cli] @ git+https://forge.example/fred/app.git@0123abc"
+        executor = _make_executor()
+        executor.run.side_effect = [
+            _result(success=False),  # readlink : pas un lien
+            _result(success=False),  # test -d : absent
+            _result(success=False),  # test -e : absent
+            _result(success=False),  # test -L venvs
+            _result(success=True),  # mkdir -p venvs
+            _result(success=True, stdout="Python 3.13.5"),  # version
+            _result(success=True),  # rm -rf version
+            _result(success=True),  # python3 -m venv version
+            _result(success=False, stderr="pip error"),  # pip install
+            _result(success=False),  # readlink (discard)
+            _result(success=True),  # rm -rf version (discard)
+        ]
+        releaser = VenvReleaser(executor, VenvInstaller(executor))
+
+        releaser.release(Path("/opt/app/venv"), spec, MagicMock())
+
+        pip_calls = [
+            c.args[0]
+            for c in executor.run.call_args_list
+            if c.args[0][0].endswith("/bin/pip")
+        ]
+        assert [command[1:] for command in pip_calls] == [
+            [
+                "install",
+                "--force-reinstall",
+                "app[cli] @ git+https://forge.example/fred/app.git@0123abc",
+            ]
+        ]
+
     def test_release_succes_complet(self) -> None:
         """Build → verify OK → bascule → purge : outcome DONE avec
         active_version et fallback_version."""

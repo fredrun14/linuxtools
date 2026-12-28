@@ -65,7 +65,7 @@ class _BareVenvInstaller(VenvInstaller):
     def install(
         self,
         venv_path: Path,
-        source_dir: Path,
+        source_dir: Path | str,
         *,
         recreate: bool = False,
     ) -> CommandResult:
