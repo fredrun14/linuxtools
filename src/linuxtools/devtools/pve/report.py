@@ -50,8 +50,15 @@ def _indent(text: str, margin: str) -> list[str]:
     return [f"{margin}{line}" for line in text.split("\n")]
 
 
-def _neutralize(line: str) -> str:
-    """Remplace les caractères de contrôle venus de pve."""
+def neutralize(line: str) -> str:
+    """Remplace les caractères de contrôle venus de pve.
+
+    Args:
+        line: Une ligne de texte, sans son retour à la ligne.
+
+    Returns:
+        La ligne, chaque caractère non imprimable remplacé par « ? ».
+    """
     return "".join(c if c.isprintable() else "?" for c in line)
 
 
@@ -87,7 +94,7 @@ def format_report(outcomes: Sequence[Outcome]) -> str:
         Texte sur plusieurs lignes, sans caractère de contrôle.
     """
     return "\n".join(
-        _neutralize(line) for outcome in outcomes for line in _lines(outcome)
+        neutralize(line) for outcome in outcomes for line in _lines(outcome)
     )
 
 
