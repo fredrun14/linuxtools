@@ -55,6 +55,7 @@ class _Unit:
     enabled: str = "enabled"
     timer: str = "active"
     service: str = "inactive"
+    kind: str = "oneshot"
     next_run: datetime | None = None
 
 
@@ -173,10 +174,10 @@ class _Pve:
             return 0, ""
         blocks = [
             f"Id=veille.{kind}\nLoadState=loaded\nUnitFileState={enabled}\n"
-            f"ActiveState={state}\n"
-            for kind, enabled, state in (
-                ("service", "static", unit.service),
-                ("timer", unit.enabled, unit.timer),
+            f"ActiveState={state}\n{extra}"
+            for kind, enabled, state, extra in (
+                ("service", "static", unit.service, f"Type={unit.kind}\n"),
+                ("timer", unit.enabled, unit.timer, ""),
             )
         ]
         return 0, "\n".join(blocks)
@@ -596,7 +597,22 @@ def _fait_tomber(pve: _Pve) -> None:
 
 
 def _casse_le_demarrage(pve: _Pve) -> None:
+    """La version neuve ne démarre pas ; l'ancienne, remise, démarre."""
+
+    def aide(call: Call) -> CommandResult:
+        code = int(pve.link == _NEW)
+        return CommandResult(call.argv, code, "", "", code == 0, 0.0)
+
+    pve.executor.on(str(_VENV / "bin" / "outil"), "--help", handler=aide)
+
+
+def _casse_le_demarrage_pour_de_bon(pve: _Pve) -> None:
     pve.executor.on(str(_VENV / "bin" / "outil"), "--help", rc=1)
+
+
+def _fait_tomber_un_demon(pve: _Pve) -> None:
+    pve.unit.kind = "simple"
+    _fait_tomber(pve)
 
 
 def _rend_les_unites_illisibles(pve: _Pve) -> None:
@@ -608,12 +624,9 @@ def _rend_les_unites_illisibles(pve: _Pve) -> None:
     [
         (_perd_linuxtools, "linuxtools 6.5.0"),
         (_casse_le_demarrage, "ne démarre pas"),
-        (_desactive, "veille : enabled est devenu disabled"),
-        (_arrete_le_timer, "veille : timer inactif"),
         (_fait_tomber, "veille : tombée en échec"),
-        (_rend_les_unites_illisibles, "list-timers en échec"),
     ],
-    ids=["version", "demarrage", "enabled", "timer", "echec", "illisible"],
+    ids=["version", "demarrage", "echec"],
 )
 def test_upgrade_controle_en_echec_apres_bascule_rebascule(
     panne: Callable[[_Pve], None], motif: str
@@ -634,11 +647,53 @@ def test_upgrade_controle_en_echec_apres_bascule_rebascule(
     assert "rebasculée" in outcome.messages
 
 
+@pytest.mark.parametrize(
+    ("panne", "reste"),
+    [
+        (_desactive, "veille : enabled est devenu disabled"),
+        (_arrete_le_timer, "veille : timer inactif"),
+        (_fait_tomber_un_demon, "veille : tombée en échec"),
+        (_casse_le_demarrage_pour_de_bon, f"{_VENV}/bin/outil ne démarre pas"),
+        (_rend_les_unites_illisibles, "list-timers en échec"),
+    ],
+    ids=["enabled", "timer", "demon", "demarrage", "illisible"],
+)
+def test_upgrade_probleme_restant_apres_le_retour_n_est_pas_dit_restaure(
+    panne: Callable[[_Pve], None], reste: str
+) -> None:
+    pve = _Pve()
+    _a_la_bascule(pve, lambda: panne(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert pve.link == _OLD
+    assert outcome.after == outcome.before
+    assert outcome.messages[-1].startswith("versions remises, mais : ")
+    assert reste in outcome.messages[-1]
+    assert "rebasculée" not in outcome.messages
+
+
+def test_upgrade_oneshot_restee_en_echec_est_restauree_avec_mention() -> None:
+    pve = _Pve()
+    _a_la_bascule(pve, lambda: _fait_tomber(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert outcome.messages[-2:] == (
+        "rebasculée",
+        "veille : toujours en échec après le retour",
+    )
+
+
 def test_upgrade_aide_illisible_apres_bascule_rebascule() -> None:
     pve = _Pve()
 
     def illisible(call: Call) -> CommandResult:
-        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        if pve.link == _NEW:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return pve._run(call)
 
     pve.executor.on(str(_VENV / "bin" / "outil"), "--help", handler=illisible)
 

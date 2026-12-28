@@ -250,6 +250,8 @@ class UnitState:
     running: bool
     failed: bool
     next_run: datetime | None
+    # « Type=oneshot » du service : son échec dure jusqu'au passage suivant
+    oneshot: bool = False
 
 
 def _blocks(text: str, count: int) -> list[dict[str, str]]:
@@ -315,6 +317,7 @@ def _state(
         running=service["ActiveState"] not in _STOPPED,
         failed="failed" in (service["ActiveState"], timer["ActiveState"]),
         next_run=next_runs.get(timer["Id"]),
+        oneshot=service.get("Type") == "oneshot",
     )
 
 
@@ -551,7 +554,8 @@ class PveNode:
             # « systemctl show » sans nom décrirait le gestionnaire
             return {}
         names = [f"{unit}.{kind}" for unit in units for kind in ("service", "timer")]
-        options = [arg for prop in _PROPERTIES for arg in ("-p", prop)]
+        # « Type » à part : un bloc de timer ne le rend pas
+        options = [arg for prop in (*_PROPERTIES, "Type") for arg in ("-p", prop)]
         shown = self._systemctl("show", *names, *options)
         listed = self._systemctl("list-timers", "--all", "--output=json")
         try:

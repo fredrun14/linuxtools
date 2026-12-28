@@ -355,6 +355,8 @@ def test_unit_states_lit_chaque_champ_du_service_et_du_timer() -> None:
             "UnitFileState",
             "-p",
             "ActiveState",
+            "-p",
+            "Type",
         ),
         ("systemctl", "list-timers", "--all", "--output=json"),
     ]
@@ -383,6 +385,16 @@ def test_unit_states_distingue_les_etats_actifs(
     etat = PveNode(executor).unit_states(["a"])["a"]
 
     assert (etat.timer_active, etat.running, etat.failed) == attendu
+
+
+@pytest.mark.parametrize(
+    ("ligne", "attendu"),
+    [("Type=oneshot\n", True), ("Type=simple\n", False), ("", False)],
+)
+def test_unit_states_reconnait_un_service_oneshot(ligne: str, attendu: bool) -> None:
+    executor = _systemd(_bloc("a.service") + ligne, _timer())
+
+    assert PveNode(executor).unit_states(["a"])["a"].oneshot is attendu
 
 
 def test_unit_states_admet_un_timer_absent() -> None:

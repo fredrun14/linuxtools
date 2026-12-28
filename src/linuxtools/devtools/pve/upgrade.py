@@ -327,13 +327,21 @@ class Upgrader:
                 after,
                 messages=tuple(older),
             )
-        outcome = self._roll_back(installation, before, fallback)
+        outcome = self._roll_back(installation, before, states, fallback)
         return replace(outcome, messages=(*problems, *older, *outcome.messages))
 
     def _roll_back(
-        self, installation: Installation, before: Installed, fallback: Path | None
+        self,
+        installation: Installation,
+        before: Installed,
+        states: dict[str, UnitState],
+        fallback: Path | None,
     ) -> Outcome:
-        """Remet la version de repli ; « restaurée » seulement après relecture."""
+        """Remet la version de repli ; « restaurée » seulement après relecture.
+
+        Relus : les versions, le démarrage et les unités, comparées à leurs
+        états d'avant la bascule.
+        """
         name, venv = installation.name, installation.venv
         messages: list[str] = []
         try:
@@ -351,14 +359,47 @@ class Upgrader:
                 name, Issue.ROLLBACK_FAILED, before, messages=tuple(messages)
             )
         if _same_versions(restored, before):
-            messages.append("rebasculée")
-            return Outcome(
-                name, Issue.ROLLED_BACK, before, restored, messages=tuple(messages)
-            )
+            left, stuck = self._left_over(installation, states)
+            if left:
+                messages.append(f"versions remises, mais : {' ; '.join(left)}")
+                issue = Issue.ROLLBACK_FAILED
+            else:
+                messages.append("rebasculée")
+                messages += [f"{u} : toujours en échec après le retour" for u in stuck]
+                issue = Issue.ROLLED_BACK
+            return Outcome(name, issue, before, restored, messages=tuple(messages))
         messages.append(f"{self._link(venv)} : {_read(restored)}")
         return Outcome(
             name, Issue.ROLLBACK_FAILED, before, restored, messages=tuple(messages)
         )
+
+    def _left_over(
+        self, installation: Installation, states: dict[str, UnitState]
+    ) -> tuple[list[str], list[str]]:
+        """Relit démarrage et unités après le retour.
+
+        Args:
+            installation: Installation revenue à sa version d'avant.
+            states: États des unités avant la bascule.
+
+        Returns:
+            Problèmes restants (ou lecture impossible), et services
+            ``oneshot`` tombés en échec, qui le restent jusqu'à leur
+            prochain passage.
+        """
+        try:
+            self._check_starts(installation.venv, installation.bin)
+            units = self._node.unit_states(installation.units)
+        except (_CheckError, *_UNREADABLE) as exc:
+            return [str(exc)], []
+        stuck = [
+            unit
+            for unit, state in units.items()
+            if state.oneshot and state.failed and not states[unit].failed
+        ]
+        # leur seul échec est toléré ; timer et activation restent comparés
+        units.update({unit: replace(units[unit], failed=False) for unit in stuck})
+        return _unit_problems(states, units), stuck
 
     def _link(self, venv: Path) -> str:
         """Lien du venv et sa cible, pour le compte rendu."""
