@@ -78,7 +78,11 @@ def main():
         withheld = withheld or 0 < len(value.strip()) < 4
         secrets |= forms(value)
     output = b"sortie retenue\n" if withheld else mask(done.stdout, secrets)
-    sys.stdout.buffer.write(b"masqueur:ok\n" + output[:LIMIT])
+    # l'exécuteur décode en mode strict : UTF-8 valide, puis borne en octets
+    # sur un caractère entier (après masquage, jamais avant)
+    output = output.decode("utf-8", "replace").encode()[:LIMIT]
+    output = output.decode("utf-8", "ignore").encode()
+    sys.stdout.buffer.write(b"masqueur:ok\n" + output)
     sys.stdout.flush()
     return done.returncode if done.returncode >= 0 else 128 - done.returncode
 

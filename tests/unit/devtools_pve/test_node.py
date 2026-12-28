@@ -750,6 +750,26 @@ def test_masker_borne_la_sortie_apres_masquage() -> None:
     assert fait.stdout == f"masqueur:ok\n{debut}***fi"
 
 
+@pytest.mark.parametrize(
+    ("ecrit", "attendu"),
+    [
+        (r'b"a\xffb"', "a\ufffdb"),
+        # « é » à cheval sur la coupe : le caractère entamé est retiré
+        (r'b"x" * 65535 + "\xe9".encode()', "x" * 65535),
+        # chaque octet refusé en vaut trois : 65536 = 3 fois 21845, plus 1
+        (r'b"\xff" * 65536', "\ufffd" * 21845),
+        (r'b"\xe9 sentinelle-123 \xe9"', "\ufffd *** \ufffd"),
+    ],
+    ids=["non_utf8", "accent_coupe", "borne_apres_remplacement", "masquage"],
+)
+def test_masker_rend_toujours_un_utf8_borne(ecrit: str, attendu: str) -> None:
+    script = f"import sys; sys.stdout.buffer.write({ecrit})"
+
+    fait = _masque({"JETON": "sentinelle-123"}, sys.executable, "-c", script)
+
+    assert fait.stdout == f"masqueur:ok\n{attendu}"
+
+
 def test_masker_tait_sa_propre_erreur() -> None:
     # une exception dont le message porte la valeur, levée dans le masqueur
     lanceur = (
