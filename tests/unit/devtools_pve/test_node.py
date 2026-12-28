@@ -131,7 +131,6 @@ def _local_en_remplacant(reel: str, racine: Path) -> ScriptedExecutor:
 
     executor = ScriptedExecutor()
     executor.on("/usr/bin/python3", handler=lancer)
-    executor.on("grep", handler=lancer)
     return executor
 
 
@@ -206,17 +205,49 @@ def test_units_citing_lit_les_surcharges_des_services(tmp_path: Path) -> None:
     assert PveNode(executor).units_citing(Path(venv)) == frozenset({"veille"})
 
 
+def test_units_citing_suit_les_unites_posees_en_lien(tmp_path: Path) -> None:
+    venv = "/opt/outil/venv"
+    unites = tmp_path / "system"
+    ailleurs = tmp_path / "depot"
+    (unites / "multi-user.target.wants").mkdir(parents=True)
+    ailleurs.mkdir()
+    (ailleurs / "relie.service").write_text(
+        f"ExecStart={venv}/bin/outil\n", encoding="utf-8"
+    )
+    # systemctl link, puis enable et un alias : une seule unité
+    (unites / "relie.service").symlink_to(ailleurs / "relie.service")
+    (unites / "multi-user.target.wants" / "relie.service").symlink_to(
+        ailleurs / "relie.service"
+    )
+    (unites / "autre-nom.service").symlink_to(unites / "relie.service")
+    # la surcharge posée sous l'alias désigne l'unité réelle
+    (unites / "autre-nom.service.d").mkdir()
+    (unites / "autre-nom.service.d" / "a.conf").write_text(
+        f"ExecStartPre={venv}/bin/outil\n", encoding="utf-8"
+    )
+    (unites / "masque.service").symlink_to("/dev/null")
+    (unites / "mort.service").symlink_to(ailleurs / "absent.service")
+    executor = _local_en_remplacant("/etc/systemd/system", unites)
+
+    assert PveNode(executor).units_citing(Path(venv)) == frozenset({"relie"})
+
+
 def test_units_citing_sans_citation_rend_vide() -> None:
-    executor = ScriptedExecutor().on("grep", rc=1)
+    executor = ScriptedExecutor().on("/usr/bin/python3", stdout="[]")
 
     assert PveNode(executor).units_citing(_VENV) == frozenset()
 
 
-def test_units_citing_signale_une_recherche_en_echec() -> None:
-    executor = ScriptedExecutor().on("grep", rc=2)
+@pytest.mark.parametrize(
+    ("sortie", "code"), [("[]", 2), ("secret", 0), ("{}", 0), ("[1]", 0)]
+)
+def test_units_citing_signale_une_recherche_en_echec(sortie: str, code: int) -> None:
+    executor = ScriptedExecutor().on("/usr/bin/python3", stdout=sortie, rc=code)
 
-    with pytest.raises(NodeError, match=r"/opt/outil/venv : .*code 2"):
+    with pytest.raises(NodeError, match=r"/opt/outil/venv : .*unités") as capture:
         PveNode(executor).units_citing(_VENV)
+
+    assert "secret" not in str(capture.value)
 
 
 def _bloc(

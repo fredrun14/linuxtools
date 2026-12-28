@@ -48,6 +48,38 @@ _SURVEY_SCRIPT = (
 )
 
 
+# Services citant un préfixe : fichiers d'unité (liens suivis, « systemctl
+# link ») et surcharges. Les liens de *.wants et les alias ne comptent pas en
+# plus : un fichier d'unité ne désigne qu'un nom.
+_CITING_SCRIPT = (
+    "import json, os, sys\n"
+    "root, prefix = sys.argv[1], os.fsencode(sys.argv[2])\n"
+    "def cites(path):\n"
+    "    if not os.path.isfile(path):\n"  # lien mort, masque vers /dev/null
+    "        return False\n"
+    "    with open(path, 'rb') as stream:\n"
+    "        return prefix in stream.read()\n"
+    "names, dropins, files = sorted(os.listdir(root)), [], {}\n"
+    "for name in names:\n"
+    "    path = os.path.join(root, name)\n"
+    "    if name.endswith('.service.d') and os.path.isdir(path):\n"
+    "        if any(n.endswith('.conf') and cites(os.path.join(path, n))\n"
+    "               for n in os.listdir(path)):\n"
+    "            dropins.append(name[:-len('.service.d')])\n"
+    "    elif name.endswith('.service'):\n"
+    "        files.setdefault(os.path.realpath(path), []).append(name[:-8])\n"
+    "canonical, found = {}, set()\n"
+    "for real, units in files.items():\n"
+    "    target = os.path.basename(real)[:-8]\n"
+    "    main = target if target in units else units[0]\n"
+    "    canonical.update(dict.fromkeys(units, main))\n"
+    "    if cites(real):\n"
+    "        found.add(main)\n"
+    "found.update(canonical.get(unit, unit) for unit in dropins)\n"
+    "print(json.dumps(sorted(found)))\n"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Installed:
     """Ce qui est installé dans un venv."""
@@ -101,15 +133,6 @@ def _next_runs(text: str) -> dict[str, datetime]:
         for entry in entries
         if entry.get("next")
     }
-
-
-def _cited_unit(path: Path) -> str | None:
-    """Service désigné par un fichier d'unité ou une surcharge."""
-    if path.suffix == ".service":
-        return path.stem
-    if path.parent.name.endswith(".service.d"):
-        return path.parent.name.removesuffix(".service.d")
-    return None
 
 
 def _state(
@@ -254,7 +277,8 @@ class PveNode:
     def units_citing(self, venv: Path) -> frozenset[str]:
         """Cherche les services de ``/etc/systemd/system`` citant un venv.
 
-        Une surcharge ``<unité>.service.d/*.conf`` désigne son unité.
+        Une surcharge ``<unité>.service.d/*.conf`` désigne son unité ; les
+        unités posées en lien sont suivies.
 
         Args:
             venv: Chemin du venv sur pve.
@@ -263,32 +287,25 @@ class PveNode:
             Noms des services, sans ``.service``.
 
         Raises:
-            NodeError: Recherche impossible.
+            NodeError: Recherche impossible ou réponse illisible.
         """
         # « / » final : /opt/x ne doit pas désigner /opt/x-verify
         result = self._executor.run(
-            [
-                "grep",
-                "-rlF",
-                "--include=*.service",
-                "--include=*.conf",
-                "--",
-                f"{venv}/",
-                _UNITS_DIR,
-            ],
+            ["/usr/bin/python3", "-I", "-c", _CITING_SCRIPT, _UNITS_DIR, f"{venv}/"],
             timeout=_TIMEOUT,
             probe=True,
         )
-        # 1 : grep n'a rien trouvé
-        if result.return_code not in (0, 1):
+        if not result.success:
             raise NodeError(
                 f"{venv} : recherche des unités en échec (code {result.return_code})"
             )
-        return frozenset(
-            unit
-            for line in result.stdout.splitlines()
-            if (unit := _cited_unit(Path(line)))
-        )
+        try:
+            units = json.loads(result.stdout)
+        except ValueError as exc:
+            raise NodeError(f"{venv} : unités citantes illisibles") from exc
+        if not isinstance(units, list) or not all(isinstance(u, str) for u in units):
+            raise NodeError(f"{venv} : unités citantes illisibles")
+        return frozenset(units)
 
     def unit_states(self, units: Sequence[str]) -> dict[str, UnitState]:
         """Lit l'état des services et timers d'une installation.
