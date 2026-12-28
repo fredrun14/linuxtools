@@ -59,6 +59,20 @@ _MIGRATE_SCRIPT = (
 )
 
 
+# Codes rendus sans que la commande ait répondu : délai ou OSError locale
+# (-1), échec du transport ssh (255). La commande a pu aboutir.
+_NO_ANSWER = frozenset({-1, 255})
+
+
+class _SwitchUnknownError(DeployError):
+    """Bascule sans réponse : son issue n'est pas connue."""
+
+
+def _switch_error(return_code: int) -> type[DeployError]:
+    """Erreur à lever pour une bascule en échec, selon son code."""
+    return _SwitchUnknownError if return_code in _NO_ANSWER else DeployError
+
+
 def _new_version_id(name: str, now: datetime) -> str:
     """Construit l'identifiant horodaté d'une nouvelle version.
 
@@ -515,7 +529,7 @@ class VenvReleaser:
             )
             if not migrate_result.success:
                 self._executor.run(["rm", "-f", "--", str(tmp)])
-                raise DeployError(
+                raise _switch_error(migrate_result.return_code)(
                     "Échec de la migration de venv_path (répertoire "
                     f"d'origine remis en place) : {migrate_result.stderr}"
                 )
@@ -528,7 +542,7 @@ class VenvReleaser:
         mv_result = self._executor.run(["mv", "-T", "--", str(tmp), str(venv_path)])
         if not mv_result.success:
             self._executor.run(["rm", "-f", "--", str(tmp)])
-            raise DeployError(
+            raise _switch_error(mv_result.return_code)(
                 f"Échec de la bascule de {venv_path} : {mv_result.stderr}"
             )
 
@@ -731,9 +745,10 @@ class VenvReleaser:
         reporté via ReleaseOutcome (cf. sa docstring) et la version
         construite est supprimée.
 
-        Une exception pendant la bascule (liaison coupée) laisse un
-        doute : le lien a pu changer malgré `success` False. La version
-        n'est alors supprimée que si le lien désigne une autre cible.
+        Une exception pendant la bascule, ou une bascule sans réponse
+        (code -1 ou 255), laisse un doute : le lien a pu changer, ou
+        changer encore, malgré `success` False. La version n'est alors
+        supprimée que si le lien désigne une autre cible.
 
         Args:
             venv_path: Chemin du venv cible (lien symbolique actif).
@@ -788,11 +803,14 @@ class VenvReleaser:
             phase = DeployPhase.ACTIVATE
             previous = self.activate(venv_path, version)
         except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
-            # DeployError : activate() a constaté l'échec. Toute autre
-            # exception pendant la bascule n'en dit pas l'issue.
+            # DeployError : activate() a constaté l'échec, sauf bascule sans
+            # réponse. Toute autre exception n'en dit pas l'issue non plus.
+            constated = isinstance(exc, DeployError) and not isinstance(
+                exc, _SwitchUnknownError
+            )
             if (
                 phase is DeployPhase.ACTIVATE
-                and not isinstance(exc, DeployError)
+                and not constated
                 and not self._links_elsewhere(venv_path, version)
             ):
                 kept = (

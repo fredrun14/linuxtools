@@ -179,3 +179,54 @@ def test_release_purge_qui_leve_reste_un_succes() -> None:
     assert (outcome.success, outcome.active_version) == (True, _NEW)
     assert outcome.fallback_version == _OLD
     assert outcome.messages == ("Purge interrompue (non bloquant) : liaison perdue",)
+
+
+def _code(rc: int, hote: _Hote, lien: Path | None) -> Callable[[Call], CommandResult]:
+    """Commande qui rend rc après avoir laissé le lien sur ``lien``."""
+
+    def handler(call: Call) -> CommandResult:
+        hote.link = lien
+        return CommandResult(call.argv, rc, "", "coupure", False, 0.0)
+
+    return handler
+
+
+@pytest.mark.parametrize("rc", [-1, 255])
+def test_release_migration_sans_reponse_ne_supprime_rien(rc: int) -> None:
+    hote = _Hote(link=None)
+    hote.executor.on(str(_NEW / "bin" / "python"), handler=_code(rc, hote, None))
+
+    outcome = hote.release()
+
+    assert (outcome.success, outcome.phase_reached) == (False, DeployPhase.ACTIVATE)
+    assert not _supprimee_apres_construction(hote)
+    assert "coupure" in outcome.messages[0]
+
+
+@pytest.mark.parametrize("rc", [-1, 255])
+def test_release_mv_sans_reponse_et_lien_absent_ne_supprime_rien(rc: int) -> None:
+    hote = _Hote()
+    hote.executor.on("mv", handler=_code(rc, hote, None))
+
+    outcome = hote.release()
+
+    assert not _supprimee_apres_construction(hote)
+    assert str(_NEW) in outcome.messages[-1]
+
+
+def test_release_mv_sans_reponse_mais_lien_reste_ailleurs_supprime() -> None:
+    hote = _Hote()
+    hote.executor.on("mv", handler=_code(255, hote, _OLD))
+
+    hote.release()
+
+    assert _supprimee_apres_construction(hote)
+
+
+def test_release_migration_refusee_supprime_la_version() -> None:
+    hote = _Hote(link=None)
+    hote.executor.on(str(_NEW / "bin" / "python"), handler=_code(1, hote, None))
+
+    hote.release()
+
+    assert _supprimee_apres_construction(hote)
