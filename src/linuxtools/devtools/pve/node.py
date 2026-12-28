@@ -17,7 +17,7 @@ _OPT = "/opt"
 _UNITS_DIR = "/etc/systemd/system"
 # Des unités lancent l'outil par un lien posé ici, sans citer le venv.
 _LINKS_DIR = "/usr/local/bin"
-_RUNTIME_MAX = 180
+_RUNTIME_MAX = 300
 _SIMULATE_TIMEOUT = _RUNTIME_MAX + 30
 _SIMULATE_PROPERTIES = ("User", "WorkingDirectory", "EnvironmentFiles")
 # Première ligne du masqueur : sans elle, rien n'est rendu à l'appelant.
@@ -656,9 +656,12 @@ class PveNode:
         )
         # sortie ou stderr bruts : jamais repris. Code négatif : délai dépassé.
         if result.return_code < 0 or not result.stdout.startswith(_MARKER):
+            # le code ne distingue pas un dépassement d'un autre échec ; la durée, si
+            overrun = result.duration >= _RUNTIME_MAX
+            limit = f" : limite de {_RUNTIME_MAX} s dépassée" if overrun else ""
             raise NodeError(
                 f"{venv} : simulation de {simulation.unit} non aboutie "
-                f"(code {result.return_code})"
+                f"(code {result.return_code}){limit}"
             )
         output = result.stdout.removeprefix(_MARKER)
         return SimulationResult(code=result.return_code, output=output)

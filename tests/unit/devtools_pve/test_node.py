@@ -551,7 +551,7 @@ def test_simulate_lance_la_commande_dans_le_contexte_de_l_unite() -> None:
         "--collect",
         "--expand-environment=no",
         "-p",
-        "RuntimeMaxSec=180",
+        "RuntimeMaxSec=300",
         "-p",
         "User=borg",
         "-p",
@@ -590,7 +590,7 @@ def test_simulate_n_exige_pas_un_fichier_facultatif() -> None:
     lance = _systemd_run(executor)
     assert lance[6:13] == (
         "-p",
-        "RuntimeMaxSec=180",
+        "RuntimeMaxSec=300",
         "-p",
         "EnvironmentFile=-/etc/a",
         "-p",
@@ -637,6 +637,47 @@ def test_simulate_refuse_une_sortie_interrompue_par_le_delai() -> None:
 
     with pytest.raises(NodeError, match=r"de veille non aboutie \(code -1\)"):
         PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+
+def test_simulate_laisse_au_client_plus_que_la_limite_de_l_unite() -> None:
+    executor = _pve_simulation()
+
+    PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    delai = executor.calls[-1].timeout
+    assert delai is not None
+    assert delai > 300
+
+
+@pytest.mark.parametrize(
+    ("code", "duree"),
+    [(1, 300.4), (143, 390.0), (-1, 330.0)],
+    ids=["unite_arretee", "arret_lent", "client"],
+)
+def test_simulate_nomme_la_limite_depassee(code: int, duree: float) -> None:
+    executor = _pve_simulation()
+
+    def depasse(call: Call) -> CommandResult:
+        return CommandResult(call.argv, code, "", "secret", False, duree)
+
+    executor.on(*_LANCEMENT, handler=depasse)
+
+    with pytest.raises(NodeError) as capture:
+        PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert str(capture.value) == (
+        f"{_VENV} : simulation de veille non aboutie (code {code}) : "
+        "limite de 300 s dépassée"
+    )
+
+
+def test_simulate_ne_parle_pas_de_limite_pour_un_echec_rapide() -> None:
+    executor = _pve_simulation(sortie="", rc=217)
+
+    with pytest.raises(NodeError) as capture:
+        PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
+
+    assert "limite" not in str(capture.value)
 
 
 def _masque(env: dict[str, str], *commande: str) -> subprocess.CompletedProcess[str]:

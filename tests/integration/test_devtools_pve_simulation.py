@@ -192,7 +192,8 @@ def test_simulate_interrompue_ne_laisse_rien_sortir(
     venv = _outil(tmp_path, 'echo "$JETON"\necho "$JETON" >&2\nsleep 20\n')
     executor = _executeur(_env_file(tmp_path))
 
-    with pytest.raises(node.NodeError, match="non aboutie") as capture:
+    attendu = r"non aboutie .*limite de 1 s dépassée"
+    with pytest.raises(node.NodeError, match=attendu) as capture:
         node.PveNode(executor).simulate(
             Simulation(unit="veille", args=()), venv, "outil"
         )
