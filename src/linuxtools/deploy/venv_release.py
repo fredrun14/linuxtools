@@ -59,6 +59,26 @@ _MIGRATE_SCRIPT = (
 )
 
 
+# Code de ssh quand le transport échoue.
+_SSH_FAILURE = 255
+
+
+class _SwitchUnknownError(DeployError):
+    """Bascule sans réponse : son issue n'est pas connue."""
+
+
+def _unanswered(return_code: int) -> bool:
+    """Vrai si la commande n'a pas répondu : son issue est inconnue."""
+    # délai, OSError locale ou signal (code négatif) ; 255 : échec de ssh
+    return return_code < 0 or return_code == _SSH_FAILURE
+
+
+def _switch_error(return_code: int) -> type[DeployError]:
+    """Erreur à lever pour une bascule en échec, selon son code."""
+    # sans que la commande ait répondu, elle a pu aboutir
+    return _SwitchUnknownError if _unanswered(return_code) else DeployError
+
+
 def _new_version_id(name: str, now: datetime) -> str:
     """Construit l'identifiant horodaté d'une nouvelle version.
 
@@ -177,6 +197,23 @@ def _legacy_ts_before(venv_name: str, version_id: str) -> str:
     return (version_ts - timedelta(microseconds=1)).strftime(_TS_FORMAT)
 
 
+def legacy_version(venv_path: Path, version_path: Path) -> Path:
+    """Chemin donné au venv réel migré lors de l'activation d'une version.
+
+    Sert à retrouver la version de repli quand le compte rendu de la
+    bascule est perdu (coupure SSH).
+
+    Args:
+        venv_path: Chemin du venv cible, répertoire réel avant la bascule.
+        version_path: Version activée.
+
+    Returns:
+        `<venvs>/<name>-<horodatage antérieur>-legacy`.
+    """
+    legacy_ts = _legacy_ts_before(venv_path.name, version_path.name)
+    return _versions_dir(venv_path) / f"{venv_path.name}-{legacy_ts}{_LEGACY_SUFFIX}"
+
+
 def _managed_version_path(venv_path: Path, raw_id: str) -> Path:
     """Reconstruit le chemin d'une version gérée depuis son id.
 
@@ -257,6 +294,11 @@ def _validate_venv_path(venv_path: Path) -> None:
         raise DeployError(
             f"venv_path ne peut pas être directement sous la racine : {venv_path}"
         )
+
+
+def _reason(exc: Exception) -> str:
+    """Message d'une exception, ou son type si elle n'en porte pas."""
+    return str(exc) or type(exc).__name__
 
 
 @dataclass(frozen=True)
@@ -469,6 +511,39 @@ class VenvReleaser:
         )
 
         tmp = venv_path.parent / f".{venv_path.name}.swap-{uuid4().hex[:8]}"
+        try:
+            return self._swap(venv_path, version_path, tmp, state, target)
+        except BaseException:
+            # y compris Ctrl-C ; sans le lien temporaire, une bascule
+            # distante encore en attente échoue au lieu d'aboutir
+            self._drop_tmp(tmp)
+            raise
+
+    def _drop_tmp(self, tmp: Path) -> None:
+        """Retire le lien temporaire d'une bascule ratée (best-effort)."""
+        try:
+            removed = self._executor.run(["rm", "-f", "--", str(tmp)]).success
+        except Exception:  # noqa: BLE001 - ne masque pas l'erreur d'origine
+            removed = False
+        if not removed:
+            self._log_error(f"Lien temporaire non supprimé : {tmp}")
+
+    def _swap(
+        self,
+        venv_path: Path,
+        version_path: Path,
+        tmp: Path,
+        state: VenvState,
+        target: Path | None,
+    ) -> Path | None:
+        """Pose le lien temporaire puis le met à la place de venv_path.
+
+        Returns:
+            Ancienne cible, comme `activate`.
+
+        Raises:
+            DeployError: Une étape a échoué sur l'hôte.
+        """
         ln_result = self._executor.run(
             ["ln", "-sfn", "--", str(version_path), str(tmp)]
         )
@@ -478,8 +553,7 @@ class VenvReleaser:
             )
 
         if state == "dir":
-            legacy_ts = _legacy_ts_before(venv_path.name, version_path.name)
-            legacy = expected_dir / f"{venv_path.name}-{legacy_ts}{_LEGACY_SUFFIX}"
+            legacy = legacy_version(venv_path, version_path)
             python_bin = str(version_path / "bin" / "python")
             migrate_result = self._executor.run(
                 [
@@ -493,10 +567,15 @@ class VenvReleaser:
                 ]
             )
             if not migrate_result.success:
-                self._executor.run(["rm", "-f", "--", str(tmp)])
-                raise DeployError(
-                    "Échec de la migration de venv_path (répertoire "
-                    f"d'origine remis en place) : {migrate_result.stderr}"
+                # sans réponse, rien ne dit que le script a remis le répertoire
+                issue = (
+                    "sans réponse, issue inconnue"
+                    if _unanswered(migrate_result.return_code)
+                    else "répertoire d'origine remis en place"
+                )
+                raise _switch_error(migrate_result.return_code)(
+                    f"Échec de la migration de venv_path ({issue}) : "
+                    f"{migrate_result.stderr}"
                 )
             self._log(
                 f"bascule répertoire migré {venv_path} → {version_path} "
@@ -506,8 +585,7 @@ class VenvReleaser:
 
         mv_result = self._executor.run(["mv", "-T", "--", str(tmp), str(venv_path)])
         if not mv_result.success:
-            self._executor.run(["rm", "-f", "--", str(tmp)])
-            raise DeployError(
+            raise _switch_error(mv_result.return_code)(
                 f"Échec de la bascule de {venv_path} : {mv_result.stderr}"
             )
 
@@ -699,21 +777,29 @@ class VenvReleaser:
     def release(
         self,
         venv_path: Path,
-        source_dir: Path,
+        source_dir: Path | str,
         verify: VerifyFn,
         keep_versions: int = 2,
     ) -> ReleaseOutcome:
         """Construit, vérifie et bascule une nouvelle version du venv.
 
-        Ne lève jamais : tout échec est reporté via ReleaseOutcome
-        (cf. sa docstring). Le venv actif n'est touché que si le
-        résultat est un succès, ou si phase_reached == ACTIVATE avec
-        succès False (le lien reste alors inchangé dans ce dernier
-        cas).
+        Ne lève jamais (hors interruption, ex. Ctrl-C) : tout échec,
+        y compris une exception de l'exécuteur ou de `verify`, est
+        reporté via ReleaseOutcome (cf. sa docstring) et la version
+        construite est supprimée.
+        Une interruption (Ctrl-C) supprime elle aussi la version
+        construite, sous la même réserve que ci-dessous, puis est
+        relancée.
+
+        Une exception pendant la bascule, ou une bascule sans réponse
+        (code négatif ou 255), laisse un doute : le lien a pu changer, ou
+        changer encore, malgré `success` False. La version n'est alors
+        supprimée que si le lien désigne une autre cible.
 
         Args:
             venv_path: Chemin du venv cible (lien symbolique actif).
-            source_dir: Répertoire source à installer.
+            source_dir: Répertoire source ou exigence pip à installer
+                (cf. `VenvInstaller.install`).
             verify: Fonction de vérification post-install, reçoit le
                 chemin de la version à tester.
             keep_versions: Nombre de versions à conserver après
@@ -722,7 +808,12 @@ class VenvReleaser:
         Returns:
             Compte rendu complet de la tentative de release.
         """
-        refusal = self._preflight_refusal(venv_path)
+        # Exception large assumée partout ici : l'exécuteur et `verify`
+        # sont fournis par l'appelant, et release() ne lève jamais.
+        try:
+            refusal = self._preflight_refusal(venv_path)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            refusal = _reason(exc)
         if refusal is not None:
             return ReleaseOutcome(
                 success=False,
@@ -734,37 +825,66 @@ class VenvReleaser:
         version_id = _new_version_id(venv_path.name, self._clock())
         version = expected_dir / version_id
 
-        install_result = self._installer.install(version, source_dir, recreate=True)
-        if not install_result.success:
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.INSTALL,
-                messages=(f"Installation échouée : {install_result.stderr}",),
+        phase = DeployPhase.INSTALL
+        checks: tuple[CheckResult, ...] = ()
+        try:
+            install_result = self._installer.install(version, source_dir, recreate=True)
+            if not install_result.success:
+                return self._failed(
+                    venv_path,
+                    version,
+                    phase,
+                    f"Installation échouée : {install_result.stderr}",
+                )
+            phase = DeployPhase.VERIFY
+            checks = tuple(verify(version))
+            if not all(check.ok for check in checks):
+                return self._failed(
+                    venv_path,
+                    version,
+                    phase,
+                    "Vérification post-install échouée.",
+                    checks,
+                )
+            phase = DeployPhase.ACTIVATE
+            previous = self.activate(venv_path, version)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            # DeployError : activate() a constaté l'échec, sauf bascule sans
+            # réponse. Toute autre exception n'en dit pas l'issue non plus.
+            constated = isinstance(exc, DeployError) and not isinstance(
+                exc, _SwitchUnknownError
             )
-
-        checks = tuple(verify(version))
-        if not all(check.ok for check in checks):
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.VERIFY,
-                checks=checks,
-                messages=("Vérification post-install échouée.",),
-            )
+            if (
+                phase is DeployPhase.ACTIVATE
+                and not constated
+                and not self._links_elsewhere(venv_path, version)
+            ):
+                kept = (
+                    f"Version conservée : {version} (état de {venv_path} à vérifier)."
+                )
+                self._log_error(kept)
+                return ReleaseOutcome(
+                    success=False,
+                    phase_reached=phase,
+                    checks=checks,
+                    messages=(_reason(exc), kept),
+                )
+            return self._failed(venv_path, version, phase, _reason(exc), checks)
+        except BaseException:
+            # Ctrl-C ou arrêt du programme : nettoyer puis relancer, sans
+            # toucher à une version devenue ou peut-être devenue active.
+            if phase is not DeployPhase.ACTIVATE or self._links_elsewhere(
+                venv_path, version
+            ):
+                self._try_discard(version, venv_path)
+            else:
+                self._log_error(f"Interruption : version conservée : {version}")
+            raise
 
         try:
-            previous = self.activate(venv_path, version)
-        except DeployError as exc:
-            self._discard(version, venv_path)
-            return ReleaseOutcome(
-                success=False,
-                phase_reached=DeployPhase.ACTIVATE,
-                checks=checks,
-                messages=(str(exc),),
-            )
-
-        prune_messages = self._prune(venv_path, version, previous, keep_versions)
+            prune_messages = self._prune(venv_path, version, previous, keep_versions)
+        except Exception as exc:  # noqa: BLE001 - la bascule est déjà faite
+            prune_messages = (f"Purge interrompue (non bloquant) : {_reason(exc)}",)
 
         return ReleaseOutcome(
             success=True,
@@ -775,15 +895,59 @@ class VenvReleaser:
             messages=prune_messages,
         )
 
+    def _links_elsewhere(self, venv_path: Path, version: Path) -> bool:
+        """Vrai si le lien désigne à coup sûr autre chose que version.
+
+        Faux au moindre doute : lecture impossible, ou venv_path qui
+        n'est pas un lien (une migration distante peut encore aboutir).
+        """
+        try:
+            readlink = self._executor.run(["readlink", "--", str(venv_path)])
+        except Exception:  # noqa: BLE001 - doute : ne rien supprimer
+            return False
+        return readlink.success and Path(readlink.stdout.strip()) != version
+
+    def _try_discard(self, version: Path, venv_path: Path) -> str | None:
+        """Supprime une version ratée sans jamais lever d'`Exception`.
+
+        Returns:
+            Message si la suppression a levé, sinon None.
+        """
+        try:
+            self._discard(version, venv_path)
+        except Exception as exc:  # noqa: BLE001 - contrat « ne lève jamais »
+            left = f"Version non supprimée : {version} ({_reason(exc)})"
+            self._log_error(left)
+            return left
+        return None
+
+    def _failed(
+        self,
+        venv_path: Path,
+        version: Path,
+        phase: DeployPhase,
+        message: str,
+        checks: tuple[CheckResult, ...] = (),
+    ) -> ReleaseOutcome:
+        """Supprime la version ratée et rend le compte rendu d'échec."""
+        left = self._try_discard(version, venv_path)
+        messages = (message, left) if left else (message,)
+        return ReleaseOutcome(
+            success=False,
+            phase_reached=phase,
+            checks=checks,
+            messages=messages,
+        )
+
     @staticmethod
     def planned_steps(
-        venv_path: Path, source_dir: Path, keep_versions: int
+        venv_path: Path, source_dir: Path | str, keep_versions: int
     ) -> tuple[str, ...]:
         """Liste les étapes d'un release() pour le dry-run.
 
         Args:
             venv_path: Chemin du venv cible.
-            source_dir: Répertoire source à installer.
+            source_dir: Répertoire source ou exigence pip à installer.
             keep_versions: Nombre de versions conservées après purge.
 
         Returns:

@@ -4851,6 +4851,100 @@ lui la commande sort en 2 plutôt que de rendre un faux vert.
 pip install -e ".[conformity]"   # avec uv : uv sync --extra conformity
 ```
 
+### Mettre à niveau les outils installés sur pve (`upgrade-pve`)
+
+Autre sous-commande de `linuxtools.devtools` (outil de mainteneur, hors API publique) :
+depuis le poste, met chaque outil installé dans son venv sur pve à la dernière version
+publiée de son dépôt, avec le `linuxtools` que cette version épingle. Elle lit la forge,
+puis agit sur pve par SSH.
+
+```bash
+# Aperçu : ce qui serait fait, sans rien modifier
+make upgrade-pve ARGS="--dry-run"
+
+# Une seule installation
+make upgrade-pve ARGS="--only mon-outil"
+
+# Toutes, dans l'ordre de l'inventaire
+make upgrade-pve
+
+# Équivalent sans make
+uv run python -m linuxtools.devtools upgrade-pve --dry-run
+```
+
+| Option | Rôle |
+|---|---|
+| `--only NOM` | Ne traiter que cette installation (une seule fois) |
+| `--dry-run` | Lire et annoncer les étapes, sans rien modifier ni simuler |
+| `--inventory FICHIER` | Inventaire (défaut `~/homelab/config-nas/outils-pve.toml`) |
+
+**Inventaire** (schéma fermé : une clé inconnue ou manquante est refusée) :
+
+```toml
+host = "pve"                          # alias SSH
+
+[[installation]]
+name = "mon-outil"                    # nom donné à --only
+venv = "/opt/mon-outil/venv"          # sous /opt
+repo = "mon-outil"                    # dépôt sur la forge
+package = "mon-outil"                 # paquet construit par le dépôt
+extras = []                           # extras à installer
+bin = "mon-outil"                     # commande dans <venv>/bin
+units = ["mon-outil"]                 # services et timers, sans suffixe
+
+[[installation.simulations]]          # facultatif, répétable
+unit = "mon-outil"                    # une des `units` : compte, dossier, environnement
+args = ["run", "--dry-run"]           # commande SANS effet
+env_files = ["-/etc/mon-outil.env"]   # en plus de ceux de l'unité ; « - » : facultatif
+codes = [0]                           # codes de retour admis (défaut [0])
+```
+
+`args` doit être sans effet : la commande refuse `--apply`, `--notify` et leurs
+abréviations, mais ne devine pas le reste. Une commande `run` sans `--dry-run`
+exécuterait pour de bon le travail de l'outil.
+
+**Déroulé d'une installation** : déjà au commit et aux versions publiés, extras
+présents, et démarrage réussi (`--help`) → « déjà conforme ». Sinon : simulations avec
+la version en service, construction d'une version à côté, contrôle des versions, des
+extras et du démarrage, mêmes simulations avec la version neuve, attente qu'aucun
+service ne tourne ni ne parte dans les 30 s (6 minutes au plus), bascule atomique du
+lien, puis relecture (versions, démarrage, unités). Un contrôle en échec après la
+bascule remet la version précédente. Deux versions sont conservées.
+
+**Avant toute action**, tout l'inventaire est confronté à pve : installation
+introuvable, unité inconnue ou unité non déclarée qui cite le venv → refus. Les
+installations trouvées sous `/opt` et non déclarées sont signalées à la fin.
+
+**Compte rendu** : une issue par installation (« à niveau », « déjà conforme », « à
+mettre à niveau », « non traitée », « restaurée », « restauration échouée »), les
+versions avant et après, les écarts entre simulations (dates et heures ignorées), les
+timers inactifs. Le premier échec arrête la commande : les installations suivantes ne
+sont pas touchées. **Codes de sortie** : 0 tout est à niveau, conforme ou prévu, 1
+arrêt sur une installation, 2 refus avant toute action. Via `make`, tout échec sort en 2.
+
+Sans simulation, l'installation est annoncée « non simulé ». Si sa version en service
+ne démarre déjà pas, la mise à niveau se fait sans purge des anciennes versions.
+
+**Limites** :
+
+- Un changement d'unité, de configuration ou de secret n'est pas fait par la commande.
+- La simulation reprend de l'unité `User`, `WorkingDirectory`, `EnvironmentFile` et
+  `Environment` ; `LoadCredential`, `SetCredential`, `PassEnvironment` et
+  `UnsetEnvironment` ne sont pas reproduits. Elle est coupée au bout de 300 s.
+- Les valeurs d'environnement sont masquées sur pve. Ne sont pas reconnues : une valeur
+  transformée par l'outil (base64, hachage), les éléments d'une valeur en liste, un mot
+  de passe d'URL contenant `/`, `?` ou `#` non encodés, un jeton en paramètre d'URL. Une
+  valeur de moins de 4 caractères (hors `0`, `1`, `yes`, `no`, `true`, `false`, `on`,
+  `off`) fait retenir toute la sortie.
+- La recherche des unités qui citent un venv ne voit ni un `ExecStart` relatif, ni un
+  lien hors de `/usr/local/bin`, ni un script intermédiaire.
+- Un extra ajouté à l'inventaire est installé s'il manque ; seule sa présence est
+  contrôlée, pas les contraintes de version. S'il manque à la version en service et que
+  la simulation en a besoin, l'installer à la main dans le venv puis relancer.
+- Une coupure SSH pendant le contrôle de démarrage se lit comme « ne démarre pas ».
+- Un outil ainsi mis à niveau a son venv sous forme de lien : un `deploy` qui ne pose
+  pas `atomic_swap=True` refusera ensuite de s'exécuter sur lui.
+
 ### Développement Local
 
 ```bash

@@ -1,7 +1,8 @@
-"""CLI ``linuxtools-dev`` : sous-commandes ``bump-consumers``, ``check-conformity``.
+"""CLI ``linuxtools-dev`` : ``bump-consumers``, ``check-conformity``, ``upgrade-pve``.
 
 Racine de composition : construit l'exécuteur et le logger, vérifie
 l'environnement, boucle sur les consommateurs et rend le rapport.
+``upgrade-pve`` s'assemble dans ``linuxtools.devtools.pve.command``.
 Lancée par ``python -m linuxtools.devtools`` (aucun point d'entrée).
 """
 
@@ -37,6 +38,7 @@ from linuxtools.devtools.conformity import (
 from linuxtools.devtools.discovery import discover_consumers
 from linuxtools.devtools.manifest import LINUXTOOLS_URL
 from linuxtools.devtools.policy import PolicyError, load_policy
+from linuxtools.devtools.pve.command import UpgradePveCommand
 from linuxtools.devtools.report import BumpOutcome, exit_code, format_report
 from linuxtools.devtools.snapshot import MissingExtraError
 from linuxtools.logging.base import Logger
@@ -321,5 +323,9 @@ def main() -> None:
     CliApplication(
         prog=APP_NAME,
         description="Outillage de mainteneur de linuxtools.",
-        commands=[BumpConsumersCommand(), CheckConformityCommand()],
+        commands=[
+            BumpConsumersCommand(),
+            CheckConformityCommand(),
+            UpgradePveCommand(),
+        ],
     ).run()

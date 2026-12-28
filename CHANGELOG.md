@@ -2,6 +2,33 @@
 
 ## [Non publié]
 
+### Ajouté
+
+- feat(devtools): sous-commande `upgrade-pve` (`make upgrade-pve`, outil de mainteneur) :
+  met à niveau les outils Python installés sur pve d'après un inventaire TOML. Version
+  neuve construite à côté, versions et démarrage contrôlés, simulations avant et après,
+  bascule atomique, retour arrière si un contrôle échoue, arrêt à la première
+  installation en échec ; `--only`, `--dry-run`, secrets masqués sur pve (T1-T11).
+
+### Modifié
+
+- feat(deploy): `VenvReleaser.release` et `VenvInstaller.install` acceptent aussi une
+  exigence pip (`source_dir: Path | str`), transmise telle quelle à pip : elle ne doit
+  pas venir d'une source non fiable. Une sous-classe qui redéfinit ces méthodes avec
+  `source_dir: Path` sera signalée par mypy.
+- feat(deploy): `legacy_version` donne le chemin du venv réel migré à la bascule (F14).
+
+### Corrigé
+
+- fix(deploy): `VenvReleaser.release` tient son contrat « ne lève jamais » : une
+  exception de l'exécuteur ou de `verify` est rendue dans `ReleaseOutcome` au lieu de
+  remonter, et la version construite est supprimée (F08).
+- fix(deploy): après une bascule sans réponse (coupure SSH, délai, signal), la version
+  construite n'est supprimée que si le lien désigne une autre cible, et la remise en
+  place du répertoire d'origine n'est plus affirmée (F10, F13, F34).
+- fix(deploy): une interruption (Ctrl-C) supprime la version construite et le lien
+  temporaire de bascule (F16).
+
 ## [6.6.0] - 2026-12-28
 
 ### Ajouté

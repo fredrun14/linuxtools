@@ -102,11 +102,11 @@ class VenvInstaller:
     def install(
         self,
         venv_path: Path,
-        source_dir: Path,
+        source_dir: Path | str,
         *,
         recreate: bool = False,
     ) -> CommandResult:
-        """(Ré)installe le source dans le venv cible.
+        """(Ré)installe un source ou une exigence pip dans le venv cible.
 
         Utilise toujours `<venv>/bin/pip` (jamais `python3 -m pip`
         système) pour éviter l'erreur PEP 668
@@ -114,8 +114,11 @@ class VenvInstaller:
 
         Args:
             venv_path: Chemin du venv cible.
-            source_dir: Répertoire source à installer (déjà
-                transporté sur l'hôte).
+            source_dir: Répertoire source (déjà transporté sur
+                l'hôte) ou exigence pip, par exemple
+                `nom @ git+https://…@<commit>`. Une chaîne est
+                transmise telle quelle à pip : elle ne doit pas
+                venir d'une source non fiable.
             recreate: Si True, recrée le venv avant d'installer
                 (F-14, Could).
 

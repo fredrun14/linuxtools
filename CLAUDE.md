@@ -40,8 +40,11 @@ rien ne se propage seul. Après le tag :
    consommateur qui épingle encore `webapitools` reste BLOQUÉ tant que celui-ci n'a
    pas de tag référençant la nouvelle version (tag créé à la main). Un vert local ne garantit pas la
    CI du consommateur : la CI Forgejo reste juge.
-4. Les copies déployées sur le nœud pve (`/opt/<appli>/venv`) ne suivent qu'à
-   leur redéploiement.
+4. Les copies déployées sur le nœud pve (`/opt/<appli>/venv`) ne suivent pas seules.
+   Après le merge des pins des consommateurs, avec l'accord de l'utilisateur :
+   `make upgrade-pve ARGS="--dry-run"`, relire, puis `make upgrade-pve`. Inventaire :
+   `~/homelab/config-nas/outils-pve.toml`. Détail : `README.md`, § *Mettre à niveau les
+   outils installés sur pve*.
 
 ## Commandes et architecture
 

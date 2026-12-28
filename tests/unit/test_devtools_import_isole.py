@@ -17,7 +17,8 @@ sys.modules["requests"] = None
 sys.modules["yaml"] = None
 for nom in ("bumper", "changelog", "cli", "discovery", "lockfile",
             "manifest", "report", "policy", "snapshot", "rules", "conformity",
-            "__main__"):
+            "__main__", "pve", "pve.command", "pve.forge", "pve.inventory",
+            "pve.node", "pve.report", "pve.upgrade"):
     importlib.import_module("linuxtools.devtools." + nom)
 """
 

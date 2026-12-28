@@ -517,13 +517,15 @@ class TestVenvReleaserActivate:
             _result(success=False),
             _result(success=False),  # absent
             _result(success=False, stderr="ln error"),  # ln échoue
+            _result(success=True),  # rm -f tmp
         ]
         releaser = VenvReleaser(executor, installer=MagicMock())
 
         with pytest.raises(DeployError, match="lien temporaire"):
             releaser.activate(Path("/opt/app/venv"), new_version)
 
-        assert executor.run.call_count == 5
+        verbes = [appel.args[0][0] for appel in executor.run.call_args_list]
+        assert verbes[4:] == ["ln", "rm"]
 
     def test_echec_mv_nettoie_le_tmp_et_leve_deploy_error(self) -> None:
         """Échec de mv -T : le lien temporaire est nettoyé (rm -f)
@@ -789,6 +791,40 @@ class TestVenvReleaserRelease:
         assert outcome.success is False
         assert outcome.phase_reached == DeployPhase.INSTALL
         verify.assert_not_called()
+
+    def test_release_exigence_git_transmise_telle_quelle(self) -> None:
+        """release() passe la chaîne à pip sans la convertir en Path."""
+        spec = "app[cli] @ git+https://forge.example/fred/app.git@0123abc"
+        executor = _make_executor()
+        executor.run.side_effect = [
+            _result(success=False),  # readlink : pas un lien
+            _result(success=False),  # test -d : absent
+            _result(success=False),  # test -e : absent
+            _result(success=False),  # test -L venvs
+            _result(success=True),  # mkdir -p venvs
+            _result(success=True, stdout="Python 3.13.5"),  # version
+            _result(success=True),  # rm -rf version
+            _result(success=True),  # python3 -m venv version
+            _result(success=False, stderr="pip error"),  # pip install
+            _result(success=False),  # readlink (discard)
+            _result(success=True),  # rm -rf version (discard)
+        ]
+        releaser = VenvReleaser(executor, VenvInstaller(executor))
+
+        releaser.release(Path("/opt/app/venv"), spec, MagicMock())
+
+        pip_calls = [
+            c.args[0]
+            for c in executor.run.call_args_list
+            if c.args[0][0].endswith("/bin/pip")
+        ]
+        assert [command[1:] for command in pip_calls] == [
+            [
+                "install",
+                "--force-reinstall",
+                "app[cli] @ git+https://forge.example/fred/app.git@0123abc",
+            ]
+        ]
 
     def test_release_succes_complet(self) -> None:
         """Build → verify OK → bascule → purge : outcome DONE avec
@@ -1086,6 +1122,7 @@ class TestVenvReleaserRelease:
             _result(success=False),
             _result(success=False),
             _result(success=False, stderr="ln error"),  # ln -sfn échoue
+            _result(success=True),  # rm -f tmp
             # _discard : readlink puis rm -rf
             _result(success=True, stdout=""),
             _result(success=True),  # rm -rf version (discard)

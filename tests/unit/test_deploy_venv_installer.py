@@ -183,6 +183,21 @@ class TestVenvInstallerInstall:
             "/opt/app/src",
         ]
 
+    def test_install_exigence_git_transmise_telle_quelle(self) -> None:
+        """Une chaîne arrive à pip sans passer par Path (// conservé)."""
+        spec = "app[cli] @ git+https://forge.example/fred/app.git@0123abc"
+        executor = _make_executor()
+        executor.run.return_value = _result(success=True)
+
+        VenvInstaller(executor).install(Path("/opt/app/venv"), spec)
+
+        assert executor.run.call_args.args[0] == [
+            "/opt/app/venv/bin/pip",
+            "install",
+            "--force-reinstall",
+            "app[cli] @ git+https://forge.example/fred/app.git@0123abc",
+        ]
+
     def test_timeout_genereux(self) -> None:
         """Le timeout pip est généreux (deps git potentiellement longues)."""
         executor = _make_executor()

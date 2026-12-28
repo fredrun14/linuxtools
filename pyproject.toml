@@ -279,6 +279,7 @@ convention = "google"
 "src/linuxtools/cli/dry_run.py" = ["T201"]            # annonces --dry-run sur stdout
 "src/linuxtools/deploy/cli.py" = ["T201"]             # CLI : rapports et erreurs
 "src/linuxtools/devtools/cli.py" = ["T201"]           # CLI : rapports et erreurs d'usage
+"src/linuxtools/devtools/pve/command.py" = ["T201"]   # CLI : compte rendu et refus
 "src/linuxtools/errors/console_handler.py" = ["T201"] # gestionnaire d'erreurs console
 "src/linuxtools/logging/console_logger.py" = ["T201"] # ConsoleLogger : sortie console
 "src/linuxtools/logging/stderr_logger.py" = ["T201"]  # StderrLogger : sortie stderr
