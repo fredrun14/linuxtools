@@ -2,6 +2,8 @@
 
 ## [Non publié]
 
+## [6.6.0] - 2026-12-28
+
 ### Ajouté
 
 - feat(gpgkeys): commande `linuxtools-gpgkeys import <coffre.kdbx> [--dry-run]` :
