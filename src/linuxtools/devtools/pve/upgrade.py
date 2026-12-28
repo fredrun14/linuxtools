@@ -40,8 +40,8 @@ _MOMENTS = re.compile(
     r"|\d{2}/\d{2}/\d{4}"
     r"|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?"
 )
-# Ce que peut lever l'exécuteur ou la lecture de pve.
-_UNREADABLE = (NodeError, OSError, subprocess.SubprocessError)
+# Ce que peut lever l'exécuteur (il décode en mode strict) ou la lecture de pve.
+_UNREADABLE = (NodeError, OSError, subprocess.SubprocessError, UnicodeError)
 
 
 class _CheckError(Exception):
@@ -353,7 +353,7 @@ class Upgrader:
                 messages.append("aucune version de repli connue")
             else:
                 self._releaser.activate(venv, fallback)
-        except (DeployError, OSError, subprocess.SubprocessError) as exc:
+        except (DeployError, OSError, subprocess.SubprocessError, UnicodeError) as exc:
             messages.append(str(exc))
         try:
             restored = self._node.installed(venv, installation.package)

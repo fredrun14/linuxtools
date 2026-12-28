@@ -955,3 +955,70 @@ def test_upgrade_sans_version_de_repli_n_annonce_pas_de_retour() -> None:
     assert outcome.issue is Issue.ROLLBACK_FAILED
     assert "aucune version de repli connue" in outcome.messages
     assert "rebasculée" not in outcome.messages
+
+
+def _illisible(call: Call) -> CommandResult:
+    """L'exécuteur décode en mode strict : une sortie non UTF-8 lève."""
+    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+@pytest.mark.parametrize(
+    "commande",
+    [str(_VENV / "bin" / "python"), "/usr/bin/python3"],
+    ids=["premiere_lecture", "simulation_de_reference"],
+)
+def test_upgrade_sortie_non_utf8_avant_de_construire_abandonne(commande: str) -> None:
+    pve = _Pve()
+    pve.executor.on(commande, handler=_illisible)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "invalid start byte" in outcome.messages[0]
+    assert pve.link == _OLD
+
+
+def test_upgrade_sortie_non_utf8_apres_un_echec_est_un_etat_inconnu() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        pve.executor.on(str(_VENV / "bin" / "python"), handler=_illisible)
+
+    _a_la_bascule(pve, effet, rc=255)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert "état inconnu" in outcome.messages[-1]
+
+
+def test_upgrade_sortie_non_utf8_des_unites_apres_bascule_restaure() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        pve.executor.on("systemctl", "list-timers", handler=_illisible)
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert pve.link == _OLD
+    assert outcome.messages[-1].startswith("versions remises, mais : ")
+
+
+def test_upgrade_retour_qui_leve_sur_une_sortie_non_utf8_relit_l_etat() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        _fait_tomber(pve)
+        # la bascule de retour lève
+        pve.executor.on("mv", handler=_illisible)
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert pve.link == _NEW
+    assert any("invalid start byte" in m for m in outcome.messages)

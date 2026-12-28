@@ -470,3 +470,24 @@ def test_main_enregistre_upgrade_pve(
     out = capsys.readouterr().out
     assert "--only NOM" in out
     assert "--inventory FICHIER" in out
+
+
+@pytest.mark.parametrize("cote", ["forge", "pve"])
+def test_execute_sortie_non_utf8_pendant_les_controles_refuse(
+    cote: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monde = _Monde()
+
+    def illisible(call: Call) -> CommandResult:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    if cote == "forge":
+        monde.local.on("git", "show", handler=illisible)
+    else:
+        monde.pve.on("/usr/bin/python3", handler=illisible)
+
+    code = _lance(monde, tmp_path)
+
+    assert code == 2
+    assert "invalid start byte" in capsys.readouterr().err
+    assert monde.pip == []

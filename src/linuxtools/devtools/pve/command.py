@@ -41,6 +41,8 @@ from linuxtools.logging.file_logger import FileLogger
 _APP_NAME = "upgrade-pve"
 # Ce qui arrête la commande : les installations suivantes ne sont pas touchées.
 _STOPS = (Issue.NOT_PROCESSED, Issue.ROLLED_BACK, Issue.ROLLBACK_FAILED)
+# Lecture impossible ; l'exécuteur décode en mode strict.
+_UNREADABLE = (NodeError, OSError, subprocess.SubprocessError, UnicodeError)
 _DEFAULT_INVENTORY = "~/homelab/config-nas/outils-pve.toml"
 
 
@@ -211,13 +213,13 @@ class UpgradePveCommand(CliCommand):
                 for item in found.installations
                 if args.only in (None, item.name)
             ]
-        except ForgeError as exc:
+        except (ForgeError, UnicodeError) as exc:
             _refuse(exc)
         remote = self._executor_factory(found.host, dry_run=args.dry_run)
         node = PveNode(remote)
         try:
             undeclared = self._confront(node, found)
-        except (NodeError, OSError, subprocess.SubprocessError) as exc:
+        except _UNREADABLE as exc:
             _refuse(exc)
         try:
             journal = open_deploy_journal(
