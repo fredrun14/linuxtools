@@ -29,6 +29,7 @@ from linuxtools.devtools.pve.node import NodeError, PveNode
 from linuxtools.devtools.pve.report import (
     Issue,
     Outcome,
+    closing_lines,
     exit_code,
     format_report,
     neutralize,
@@ -221,7 +222,7 @@ class UpgradePveCommand(CliCommand):
             lines += [
                 neutralize(f"installation non déclarée : {path}") for path in undeclared
             ]
-            report = "\n".join(lines)
+            report = "\n".join(lines + closing_lines(completed))
             print(report)
             # fichier seul : le logger répéterait le compte rendu à la console
             if isinstance(journal.logger, FileLogger):

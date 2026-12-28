@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from linuxtools.devtools.pve.node import Installed
-from linuxtools.devtools.pve.report import Issue, Outcome, exit_code, format_report
+from linuxtools.devtools.pve.report import (
+    Issue,
+    Outcome,
+    closing_lines,
+    exit_code,
+    format_report,
+)
 
 
 @pytest.mark.parametrize(
@@ -113,3 +119,22 @@ def test_exit_code_distingue_succes_et_echec(
     issues: tuple[Issue, ...], code: int
 ) -> None:
     assert exit_code([Outcome("outil", issue) for issue in issues]) == code
+
+
+@pytest.mark.parametrize(
+    ("issue", "renvoi"),
+    [
+        (Issue.UPGRADED, False),
+        (Issue.ALREADY_CURRENT, False),
+        (Issue.PLANNED, False),
+        (Issue.NOT_PROCESSED, True),
+        (Issue.ROLLED_BACK, True),
+        (Issue.ROLLBACK_FAILED, True),
+    ],
+)
+def test_closing_lines_renvoie_vers_un_chantier_apres_un_arret(
+    issue: Issue, renvoi: bool
+) -> None:
+    lignes = closing_lines([Outcome("outil", issue)])
+
+    assert ["ouvrir un chantier" in ligne for ligne in lignes] == [True] * renvoi

@@ -9,6 +9,11 @@ from enum import StrEnum
 from linuxtools.devtools.pve.node import Installed
 
 _SHORT = 7
+# CDC Q-8 : ce que la commande ne fait pas passe par un chantier.
+_REFERRAL = (
+    "arrêt : si la nouvelle version demande un changement d'unité, de "
+    "configuration ou de secret, ouvrir un chantier avant de relancer"
+)
 
 
 class Issue(StrEnum):
@@ -108,3 +113,15 @@ def exit_code(outcomes: Sequence[Outcome]) -> int:
         0 si tout est à niveau, conforme ou prévu ; 1 sinon.
     """
     return int(any(outcome.issue not in _SUCCESSES for outcome in outcomes))
+
+
+def closing_lines(outcomes: Sequence[Outcome]) -> list[str]:
+    """Dernières lignes du compte rendu.
+
+    Args:
+        outcomes: Issues des installations.
+
+    Returns:
+        Le renvoi vers un chantier s'il y a eu arrêt, sinon rien.
+    """
+    return [_REFERRAL] if exit_code(outcomes) else []

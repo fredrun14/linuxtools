@@ -19,6 +19,10 @@ from tests.unit.scripted_executor import Call, ScriptedExecutor
 _COMMIT = "b" * 40
 _OLD_COMMIT = "a" * 40
 _NAMES = ("un", "deux", "trois")
+_CHANTIER = (
+    "arrêt : si la nouvelle version demande un changement d'unité, de "
+    "configuration ou de secret, ouvrir un chantier avant de relancer\n"
+)
 
 
 def _inventaire(dossier: Path, names: tuple[str, ...] = _NAMES) -> Path:
@@ -290,9 +294,28 @@ def test_execute_s_arrete_au_premier_echec(
         "un : déjà conforme",
         "deux : non traitée",
         "trois : non traitée",
+        _CHANTIER.rstrip("\n"),
     ]
-    assert out.endswith("trois : non traitée\n  non atteinte : arrêt sur deux\n")
+    assert out.endswith(
+        "trois : non traitée\n  non atteinte : arrêt sur deux\n" + _CHANTIER
+    )
     assert not [a for a in monde.pve.argvs() if a[0] == "/opt/trois/bin/python"]
+
+
+def test_execute_renvoie_vers_un_chantier_en_derniere_ligne(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monde = _Monde()
+    monde.found.append("/opt/autre")
+    monde.pve.on("/opt/deux/bin/python", rc=1)
+
+    _lance(monde, tmp_path)
+
+    out = capsys.readouterr().out
+    assert out.endswith("installation non déclarée : /opt/autre\n" + _CHANTIER)
+    assert out.count(_CHANTIER) == 1
+    (journal,) = (tmp_path / "logs" / "deploy").glob("deploy_pve_*.log")
+    assert _CHANTIER in journal.read_text(encoding="utf-8")
 
 
 def test_execute_rend_le_compte_rendu_sur_interruption(
@@ -314,7 +337,7 @@ def test_execute_rend_le_compte_rendu_sur_interruption(
         "  interrompue en cours de traitement : la bascule a pu avoir lieu, "
         "état à relire sur pve\n"
         "trois : non traitée\n"
-        "  non atteinte : arrêt sur deux\n"
+        "  non atteinte : arrêt sur deux\n" + _CHANTIER
     )
     assert captured.out.startswith("un : déjà conforme\n")
     assert captured.err == "upgrade-pve : interrompu\n"
