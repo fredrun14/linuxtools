@@ -183,7 +183,7 @@ class Upgrader:
         name = installation.name
         try:
             before = self._node.installed(installation.venv, installation.package)
-            self._node.unit_states(installation.units)
+            initial = self._node.unit_states(installation.units)
         except _UNREADABLE as exc:
             message = (
                 str(exc)
@@ -193,8 +193,8 @@ class Upgrader:
             return Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
         if _matches(before, release):
             return Outcome(name, Issue.ALREADY_CURRENT, before=before)
-        spec = _requirement(installation, release)
         if dry_run:
+            spec = _requirement(installation, release)
             steps = self._releaser.planned_steps(
                 installation.venv, spec, _KEEP_VERSIONS
             )
@@ -203,15 +203,18 @@ class Upgrader:
             reference = self._simulate(installation, installation.venv)
         except (_CheckError, *_UNREADABLE) as exc:
             return Outcome(name, Issue.NOT_PROCESSED, before, messages=(str(exc),))
-        outcome = self._switch(installation, release, spec, before, reference)
+        outcome = self._switch(
+            installation, release, before, initial=initial, reference=reference
+        )
         return replace(outcome, simulated=bool(installation.simulations))
 
     def _switch(
         self,
         installation: Installation,
         release: Release,
-        spec: str,
         before: Installed,
+        *,
+        initial: dict[str, UnitState],
         reference: Sequence[SimulationResult],
     ) -> Outcome:
         """Construit la version neuve, la contrôle à côté puis bascule."""
@@ -241,13 +244,14 @@ class Upgrader:
                 else:
                     self._check_starts(version_dir, installation.bin)
                 # en dernier : états et créneau au plus près de la bascule
-                states.update(self._wait_slot(installation.units))
+                states.update(self._wait_slot(installation.units, initial))
             except (_CheckError, NodeError) as exc:
                 failures.append(str(exc))
                 return (CheckResult("mise à niveau", ok=False),)
             built.append(version_dir)
             return (CheckResult("mise à niveau", ok=True),)
 
+        spec = _requirement(installation, release)
         done = self._releaser.release(venv, spec, verify, _KEEP_VERSIONS)
         if done.success:
             fallback = done.fallback_version
@@ -433,14 +437,17 @@ class Upgrader:
         if not self._node.starts(venv, binary):
             raise _CheckError(f"{venv}/bin/{binary} ne démarre pas (--help en échec)")
 
-    def _wait_slot(self, units: Sequence[str]) -> dict[str, UnitState]:
+    def _wait_slot(
+        self, units: Sequence[str], initial: dict[str, UnitState]
+    ) -> dict[str, UnitState]:
         """Attend qu'aucun service ne tourne ni ne soit près de partir.
 
         Returns:
             États lus au moment où le créneau est libre.
 
         Raises:
-            _CheckError: Toujours occupée au bout du délai.
+            _CheckError: Toujours occupée au bout du délai, ou unité dégradée
+                depuis les états ``initial``.
             NodeError: État des unités illisible.
         """
         deadline = self._clock() + _WAIT
@@ -453,10 +460,15 @@ class Upgrader:
                 if state.running or (state.next_run and state.next_run <= soon)
             )
             if not busy:
-                return states
+                break
             if self._clock() >= deadline:
                 raise _CheckError(f"installation occupée : {', '.join(busy)}")
             self._sleep(_RETRY.total_seconds())
+        if fallen := _unit_problems(initial, states):
+            raise _CheckError(
+                f"unités dégradées pendant le déroulé : {' ; '.join(fallen)}"
+            )
+        return states
 
     def _simulate(
         self, installation: Installation, venv: Path

@@ -713,6 +713,54 @@ def test_upgrade_echec_anterieur_est_signale_sans_bloquer() -> None:
     assert "veille : déjà en échec avant la mise à niveau" in outcome.messages
 
 
+def _pendant_la_construction(pve: _Pve, effet: Callable[[], None]) -> None:
+    """Applique ``effet`` pendant « pip install », après la première lecture."""
+
+    def pip(call: Call) -> CommandResult:
+        effet()
+        return pve._run(call)
+
+    pve.executor.on(str(_NEW / "bin" / "pip"), handler=pip)
+
+
+@pytest.mark.parametrize(
+    ("panne", "motif"),
+    [
+        (_fait_tomber, "veille : tombée en échec"),
+        (_desactive, "veille : enabled est devenu disabled"),
+        (_arrete_le_timer, "veille : timer inactif"),
+    ],
+    ids=["echec", "enabled", "timer"],
+)
+def test_upgrade_unite_degradee_pendant_le_deroule_ne_bascule_pas(
+    panne: Callable[[_Pve], None], motif: str
+) -> None:
+    pve = _Pve()
+    _pendant_la_construction(pve, lambda: panne(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert pve.link == _OLD
+    assert motif in outcome.messages[0]
+    assert "jamais basculée" in outcome.messages
+    assert not any("déjà en échec" in m for m in outcome.messages)
+
+
+def test_upgrade_unite_en_cours_au_debut_n_est_pas_ecartee() -> None:
+    pve = _Pve(unit=_Unit(service="activating"))
+
+    def termine() -> None:
+        pve.unit.service = "inactive"
+
+    _pendant_la_construction(pve, termine)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert pve.link == _NEW
+
+
 def test_upgrade_retour_en_echec_annonce_restauration_echouee() -> None:
     pve = _Pve()
 
