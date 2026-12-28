@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -60,11 +62,12 @@ def _executeur(env_file: Path) -> ScriptedExecutor:
 
     def lancer(call: Call) -> CommandResult:
         argv = list(call.argv)
-        if argv[0] == "systemd-run":
+        if "systemd-run" in argv:
             options = ["--user"]
             for name in _variables_courtes():
                 options += ["-p", f"UnsetEnvironment={name}"]
-            argv[1:1] = options
+            debut = argv.index("systemd-run") + 1
+            argv[debut:debut] = options
         return LinuxCommandExecutor().run(argv, timeout=60)
 
     executor = ScriptedExecutor()
@@ -74,8 +77,55 @@ def _executeur(env_file: Path) -> ScriptedExecutor:
         stdout=f"EnvironmentFiles={env_file} (ignore_errors=no)\n",
     )
     executor.on("test", handler=lancer)
-    executor.on("systemd-run", handler=lancer)
+    executor.on("/usr/bin/python3", handler=lancer)
     return executor
+
+
+@pytest.fixture
+def unite() -> Iterator[str]:
+    """Unité réelle de la session portant des directives ``Environment=``."""
+    nom = f"linuxtools-test-{uuid.uuid4().hex[:8]}"
+    directives = [
+        f"DIRECT={_SENTINELLE} directe",
+        'CITE=sentinelle "entre" $guillemets %h\\n',
+        "PRIORITE=sentinelle-de-l-unite",
+    ]
+    options = [arg for d in directives for arg in ("-E", d)]
+    subprocess.run(  # noqa: S603 - arguments du test
+        ["systemd-run", "--user", "--quiet", f"--unit={nom}", *options, "sleep", "60"],  # noqa: S607
+        timeout=60,
+        check=True,
+    )
+    yield nom
+    subprocess.run(  # noqa: S603 - arrête la seule unité lancée ci-dessus
+        ["systemctl", "--user", "stop", f"{nom}.service"],  # noqa: S607
+        timeout=60,
+        check=True,
+    )
+
+
+def test_simulate_reprend_environment_sans_le_laisser_sortir(
+    tmp_path: Path, unite: str
+) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_text("PRIORITE=sentinelle-du-fichier\n", encoding="utf-8")
+    # chaque égalité est jugée sur pve : la valeur elle-même sort masquée
+    venv = _outil(
+        tmp_path,
+        f'[ "$DIRECT" = "{_SENTINELLE} directe" ] && echo direct-ok\n'
+        '[ "$CITE" = \'sentinelle "entre" $guillemets %h\\n\' ] && echo cite-ok\n'
+        '[ "$PRIORITE" = sentinelle-du-fichier ] && echo fichier-prioritaire\n'
+        'echo "$DIRECT"\necho "$CITE" >&2\necho "$PRIORITE"\n',
+    )
+    executor = _executeur(env_file)
+
+    result = node.PveNode(executor).simulate(
+        Simulation(unit=unite, args=()), venv, "outil"
+    )
+
+    assert result.output == ("direct-ok\ncite-ok\nfichier-prioritaire\n***\n***\n***\n")
+    # rien de l'environnement de l'unité n'est passé par le poste
+    assert "sentinelle" not in repr(executor.calls) + repr(result)
 
 
 def _outil(racine: Path, script: str) -> Path:

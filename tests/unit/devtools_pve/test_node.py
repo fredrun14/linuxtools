@@ -16,6 +16,7 @@ from linuxtools.commands.base import CommandResult
 from linuxtools.commands.runner import LinuxCommandExecutor
 from linuxtools.devtools.pve.inventory import Simulation
 from linuxtools.devtools.pve.node import (
+    _LAUNCHER,
     _MASKER,
     Installed,
     NodeError,
@@ -490,13 +491,24 @@ _SHOW_SIMULATION = (
 )
 
 
+# Le lanceur, qui tourne sur pve, puis la commande systemd-run qu'il complète
+_LANCEMENT = ("/usr/bin/python3", "-I", "-c", _LAUNCHER)
+
+
+def _systemd_run(executor: ScriptedExecutor) -> tuple[str, ...]:
+    """Commande systemd-run remise au lanceur."""
+    argv = executor.argvs()[-1]
+    assert argv[:5] == (*_LANCEMENT, "veille.service")
+    return argv[5:]
+
+
 def _pve_simulation(
     show: str = _SHOW_SIMULATION, sortie: str = "masqueur:ok\nvu\n", rc: int = 0
 ) -> ScriptedExecutor:
     executor = ScriptedExecutor()
     executor.on("systemctl", "show", stdout=show)
     executor.on("test", "-f")
-    executor.on("systemd-run", stdout=sortie, rc=rc)
+    executor.on(*_LANCEMENT, stdout=sortie, rc=rc)
     return executor
 
 
@@ -517,7 +529,7 @@ def test_simulate_lance_la_commande_dans_le_contexte_de_l_unite() -> None:
         "-p",
         "EnvironmentFiles",
     )
-    lance = executor.argvs()[-1]
+    lance = _systemd_run(executor)
     assert lance[:19] == (
         "systemd-run",
         "--wait",
@@ -551,7 +563,7 @@ def test_simulate_nomme_le_fichier_env_absent(absent: str) -> None:
     result = PveNode(executor).simulate(_SIMULATION, _VENV, "outil")
 
     assert result == SimulationResult(code=-1, output="", missing_env_file=absent)
-    assert not [a for a in executor.argvs() if a[0] == "systemd-run"]
+    assert not [a for a in executor.argvs() if "systemd-run" in a]
 
 
 def test_simulate_n_exige_pas_un_fichier_facultatif() -> None:
@@ -562,7 +574,7 @@ def test_simulate_n_exige_pas_un_fichier_facultatif() -> None:
 
     PveNode(executor).simulate(simulation, _VENV, "outil")
 
-    lance = executor.argvs()[-1]
+    lance = _systemd_run(executor)
     assert lance[6:13] == (
         "-p",
         "RuntimeMaxSec=180",
@@ -597,7 +609,7 @@ def test_simulate_ne_rend_rien_sans_la_marque_du_masqueur(
     sortie: str, code: int
 ) -> None:
     executor = _pve_simulation(sortie=sortie)
-    executor.on("systemd-run", stdout=sortie, stderr="secret", rc=code)
+    executor.on(*_LANCEMENT, stdout=sortie, stderr="secret", rc=code)
 
     with pytest.raises(
         NodeError, match=rf"de veille non aboutie \(code {code}\)"
@@ -760,3 +772,49 @@ def test_masker_rend_un_code_positif_apres_un_signal() -> None:
     fait = _masque({}, "/bin/sh", "-c", "kill -TERM $$")
 
     assert fait.returncode == 128 + 15
+
+
+def _lance(
+    tmp_path: Path, busctl: str, *commande: str
+) -> subprocess.CompletedProcess[str]:
+    """Exécute le lanceur en local avec un faux ``busctl``."""
+    faux = tmp_path / "busctl"
+    faux.write_text(f"#!{sys.executable} -I\n{busctl}", encoding="utf-8")
+    faux.chmod(0o700)
+    return subprocess.run(  # noqa: S603 - interpréteur de test
+        [sys.executable, "-I", "-c", _LAUNCHER, "veille.service", *commande],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_launcher_confie_les_directives_sans_les_mettre_en_argument(
+    tmp_path: Path,
+) -> None:
+    valeur = 'mot "de" passe $x'
+    busctl = (
+        "import json, sys\n"
+        "data = ['/u/veille'] if 'LoadUnit' in sys.argv else "
+        f"[{f'JETON={valeur}'!r}, 'VIDE=']\n"
+        "print(json.dumps({'data': data}))\n"
+    )
+    suite = "import json, os, sys; print(json.dumps([sys.argv[1:], "
+    suite += "os.environ['JETON'], os.environ['VIDE']]))"
+
+    fait = _lance(tmp_path, busctl, sys.executable, "-c", suite, "a", "--", "b")
+
+    assert json.loads(fait.stdout) == [
+        ["a", "-E", "JETON", "-E", "VIDE", "--", "b"],
+        valeur,
+        "",
+    ]
+
+
+def test_launcher_en_echec_ne_cite_rien(tmp_path: Path) -> None:
+    busctl = "import sys\nprint('secret')\nprint('secret', file=sys.stderr)\n"
+
+    fait = _lance(tmp_path, busctl, "/usr/bin/true", "--")
+
+    assert (fait.returncode, fait.stdout, fait.stderr) == (70, "", "")

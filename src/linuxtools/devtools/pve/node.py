@@ -90,6 +90,49 @@ except BaseException:
     code = 70
 sys.exit(code)
 """
+# Tourne sur pve avant systemd-run : les directives « Environment= » de
+# l'unité sont lues là (JSON de D-Bus, sans les guillemets de systemctl show)
+# et confiées à systemd-run par son environnement (« -E NOM ») : leurs valeurs
+# ne passent ni par le poste ni par une ligne de commande, et EnvironmentFile=
+# l'emporte sur elles comme dans l'unité.
+_LAUNCHER = r"""
+import json, os, shutil, subprocess, sys
+
+SYSTEMD = "org.freedesktop.systemd1"
+
+
+def environment(unit, scope):
+    def busctl(*args):
+        done = subprocess.run(["busctl", *scope, "--json=short", *args],
+                              capture_output=True, check=True, timeout=30)
+        return json.loads(done.stdout)["data"]
+
+    path = busctl("call", SYSTEMD, "/org/freedesktop/systemd1",
+                  SYSTEMD + ".Manager", "LoadUnit", "s", unit)[0]
+    return busctl("get-property", SYSTEMD, path,
+                  SYSTEMD + ".Service", "Environment")
+
+
+def main():
+    unit, command = sys.argv[1], sys.argv[2:]
+    scope = ["--user"] if command[1:2] == ["--user"] else []
+    env = dict(os.environ)
+    program = shutil.which(command[0])
+    options = []
+    for entry in environment(unit, scope):
+        name, _, env[name] = entry.partition("=")
+        options += ["-E", name]
+    split = command.index("--")
+    command[split:split] = options
+    os.execve(program, command, env)
+
+
+# aucune trace Python : un message d'exception pourrait citer une valeur
+try:
+    main()
+except BaseException:
+    sys.exit(70)
+"""
 _PROPERTIES = ("Id", "LoadState", "UnitFileState", "ActiveState")
 # Tout autre état est un service en cours : « activating » (oneshot),
 # « deactivating », « reloading »...
@@ -475,8 +518,10 @@ class PveNode:
     ) -> SimulationResult:
         """Lance une commande sans effet dans le contexte de son unité.
 
-        systemd charge les fichiers d'environnement ; leur contenu n'est
-        jamais lu d'ici, et la sortie est masquée avant de quitter pve.
+        systemd charge les fichiers d'environnement, et les directives
+        ``Environment=`` de l'unité sont reprises sur pve ; ni leur contenu
+        ni leurs valeurs ne sont lus d'ici, et la sortie est masquée avant de
+        quitter pve.
 
         Args:
             simulation: Unité, arguments et fichiers déclarés.
@@ -502,6 +547,11 @@ class PveNode:
         properties += [f"EnvironmentFile={path}" for path in env_files]
         result = self._executor.run(
             [
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                _LAUNCHER,
+                f"{simulation.unit}.service",
                 "systemd-run",
                 "--wait",
                 "--pipe",
