@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from linuxtools.commands.base import CommandResult
+from linuxtools.deploy.exceptions import DeployError
 from linuxtools.deploy.models import CheckResult, DeployPhase
 from linuxtools.deploy.venv_installer import VenvInstaller
 from linuxtools.deploy.venv_release import ReleaseOutcome, VenvReleaser
@@ -230,3 +231,54 @@ def test_release_migration_refusee_supprime_la_version() -> None:
     hote.release()
 
     assert _supprimee_apres_construction(hote)
+
+
+def _activate(hote: _Hote) -> None:
+    VenvReleaser(hote.executor, VenvInstaller(hote.executor)).activate(_VENV, _NEW)
+
+
+def _lien_temporaire_retire(hote: _Hote) -> bool:
+    argvs = hote.executor.argvs()
+    tmp = next(a[-1] for a in argvs if a[0] == "ln")
+    return ("rm", "-f", "--", tmp) in argvs
+
+
+@pytest.mark.parametrize(
+    ("link", "commande"),
+    [(_OLD, "ln"), (_OLD, "mv"), (None, str(_NEW / "bin" / "python"))],
+    ids=["ln", "mv", "migration"],
+)
+@pytest.mark.parametrize("interruption", [ConnectionError, KeyboardInterrupt])
+def test_activate_qui_leve_retire_le_lien_temporaire(
+    link: Path | None, commande: str, interruption: type[BaseException]
+) -> None:
+    hote = _Hote(link=link)
+
+    def leve(call: Call) -> CommandResult:
+        raise interruption
+
+    hote.executor.on(commande, handler=leve)
+
+    with pytest.raises(interruption):
+        _activate(hote)
+
+    assert _lien_temporaire_retire(hote)
+
+
+def test_activate_ln_en_echec_retire_le_lien_temporaire() -> None:
+    hote = _Hote()
+    hote.executor.on("ln", rc=255)
+
+    with pytest.raises(DeployError, match="lien temporaire"):
+        _activate(hote)
+
+    assert _lien_temporaire_retire(hote)
+
+
+def test_activate_retrait_qui_leve_garde_l_erreur_d_origine() -> None:
+    hote = _Hote()
+    hote.executor.on("mv", rc=1, stderr="refus")
+    hote.executor.on("rm", "-f", "--", handler=_leve)
+
+    with pytest.raises(DeployError, match="refus"):
+        _activate(hote)

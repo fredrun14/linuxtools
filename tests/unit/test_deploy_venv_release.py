@@ -517,13 +517,15 @@ class TestVenvReleaserActivate:
             _result(success=False),
             _result(success=False),  # absent
             _result(success=False, stderr="ln error"),  # ln échoue
+            _result(success=True),  # rm -f tmp
         ]
         releaser = VenvReleaser(executor, installer=MagicMock())
 
         with pytest.raises(DeployError, match="lien temporaire"):
             releaser.activate(Path("/opt/app/venv"), new_version)
 
-        assert executor.run.call_count == 5
+        verbes = [appel.args[0][0] for appel in executor.run.call_args_list]
+        assert verbes[4:] == ["ln", "rm"]
 
     def test_echec_mv_nettoie_le_tmp_et_leve_deploy_error(self) -> None:
         """Échec de mv -T : le lien temporaire est nettoyé (rm -f)
@@ -1120,6 +1122,7 @@ class TestVenvReleaserRelease:
             _result(success=False),
             _result(success=False),
             _result(success=False, stderr="ln error"),  # ln -sfn échoue
+            _result(success=True),  # rm -f tmp
             # _discard : readlink puis rm -rf
             _result(success=True, stdout=""),
             _result(success=True),  # rm -rf version (discard)

@@ -505,6 +505,39 @@ class VenvReleaser:
         )
 
         tmp = venv_path.parent / f".{venv_path.name}.swap-{uuid4().hex[:8]}"
+        try:
+            return self._swap(venv_path, version_path, tmp, state, target)
+        except BaseException:
+            # y compris Ctrl-C ; sans le lien temporaire, une bascule
+            # distante encore en attente échoue au lieu d'aboutir
+            self._drop_tmp(tmp)
+            raise
+
+    def _drop_tmp(self, tmp: Path) -> None:
+        """Retire le lien temporaire d'une bascule ratée (best-effort)."""
+        try:
+            removed = self._executor.run(["rm", "-f", "--", str(tmp)]).success
+        except Exception:  # noqa: BLE001 - ne masque pas l'erreur d'origine
+            removed = False
+        if not removed:
+            self._log_error(f"Lien temporaire non supprimé : {tmp}")
+
+    def _swap(
+        self,
+        venv_path: Path,
+        version_path: Path,
+        tmp: Path,
+        state: VenvState,
+        target: Path | None,
+    ) -> Path | None:
+        """Pose le lien temporaire puis le met à la place de venv_path.
+
+        Returns:
+            Ancienne cible, comme `activate`.
+
+        Raises:
+            DeployError: Une étape a échoué sur l'hôte.
+        """
         ln_result = self._executor.run(
             ["ln", "-sfn", "--", str(version_path), str(tmp)]
         )
@@ -528,7 +561,6 @@ class VenvReleaser:
                 ]
             )
             if not migrate_result.success:
-                self._executor.run(["rm", "-f", "--", str(tmp)])
                 raise _switch_error(migrate_result.return_code)(
                     "Échec de la migration de venv_path (répertoire "
                     f"d'origine remis en place) : {migrate_result.stderr}"
@@ -541,7 +573,6 @@ class VenvReleaser:
 
         mv_result = self._executor.run(["mv", "-T", "--", str(tmp), str(venv_path)])
         if not mv_result.success:
-            self._executor.run(["rm", "-f", "--", str(tmp)])
             raise _switch_error(mv_result.return_code)(
                 f"Échec de la bascule de {venv_path} : {mv_result.stderr}"
             )
