@@ -1,6 +1,6 @@
 # Makefile pour linuxtools
 
-.PHONY: format help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity
+.PHONY: format help install install-dev uninstall test test-unit test-integration test-verbose test-cov lint clean build all hooks bump-consumers check-conformity upgrade-pve
 
 # Périmètre de ruff, défini une fois ; `.` formaterait aussi les blocs de code de README et CHANGELOG.
 PATHS ?= src/ tests/
@@ -24,6 +24,7 @@ help:
 	@echo "  make all            Lint + tests + build"
 	@echo "  make bump-consumers TAG=vX.Y.Z [ARGS=...]  Monter le pin des consommateurs"
 	@echo "  make check-conformity [ARGS=...]  Contrôler la conformité des projets à la base commune"
+	@echo "  make upgrade-pve [ARGS=...]  Mettre à niveau les outils Python installés sur pve"
 
 # Installation
 # `--all-extras` est obligatoire : uv sync est « exact » et désinstallerait
@@ -118,6 +119,12 @@ check-conformity:
 		echo "check-conformity : écarts ou règles non évaluées (code 1)" >&2; \
 	fi; \
 	exit $$code
+
+# Met à niveau les outils Python installés sur pve (outil de mainteneur) : la
+# commande lit la forge et agit sur pve par SSH. Exemple :
+#   make upgrade-pve ARGS="--dry-run --only keepass-tools"
+upgrade-pve:
+	@set -f; uv run python -m linuxtools.devtools upgrade-pve $$ARGS_BRUT
 
 # Tout lancer
 all: lint test build

@@ -128,7 +128,7 @@ def test_check_conformity_args_passes_par_l_environnement(
     ]
 
 
-@pytest.mark.parametrize("cible", ["bump-consumers", "check-conformity"])
+@pytest.mark.parametrize("cible", ["bump-consumers", "check-conformity", "upgrade-pve"])
 def test_args_n_est_jamais_developpe_par_make(tmp_path: Path, cible: str) -> None:
     piege = tmp_path / "pwned"
 
