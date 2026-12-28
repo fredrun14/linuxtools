@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -522,12 +523,287 @@ def test_upgrade_relecture_impossible_apres_un_echec_est_un_etat_inconnu() -> No
     assert any("état inconnu" in m for m in outcome.messages)
 
 
-def test_upgrade_installation_changee_malgre_l_echec_n_est_pas_dite_intacte() -> None:
+def _a_la_bascule(pve: _Pve, effet: Callable[[], None], *, rc: int = 0) -> None:
+    """Bascule, puis applique ``effet`` ; ne touche pas au retour."""
+    fait: list[bool] = []
+
+    def mv(call: Call) -> CommandResult:
+        pve.link = pve.pending
+        code = 0
+        if not fait:
+            fait.append(True)
+            effet()
+            code = rc
+        return CommandResult(call.argv, code, "", "", code == 0, 0.0)
+
+    pve.executor.on("mv", handler=mv)
+
+
+def test_upgrade_coupure_apres_la_bascule_poursuit_les_controles() -> None:
     pve = _Pve()
-    _coupure_a_la_bascule(pve, bascule=True)
+    _a_la_bascule(pve, lambda: None, rc=255)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert pve.link == _NEW
+
+
+def _perd_linuxtools(pve: _Pve) -> None:
+    pve.contents[_NEW] = _Content("2.0", _COMMIT, "6.5.0")
+
+
+def _desactive(pve: _Pve) -> None:
+    pve.unit.enabled = "disabled"
+
+
+def _arrete_le_timer(pve: _Pve) -> None:
+    pve.unit.timer = "inactive"
+
+
+def _fait_tomber(pve: _Pve) -> None:
+    pve.unit.service = "failed"
+
+
+def _casse_le_demarrage(pve: _Pve) -> None:
+    pve.executor.on(str(_VENV / "bin" / "outil"), "--help", rc=1)
+
+
+def _rend_les_unites_illisibles(pve: _Pve) -> None:
+    pve.executor.on("systemctl", "list-timers", rc=255)
+
+
+@pytest.mark.parametrize(
+    ("panne", "motif"),
+    [
+        (_perd_linuxtools, "linuxtools 6.5.0"),
+        (_casse_le_demarrage, "ne démarre pas"),
+        (_desactive, "veille : enabled est devenu disabled"),
+        (_arrete_le_timer, "veille : timer inactif"),
+        (_fait_tomber, "veille : tombée en échec"),
+        (_rend_les_unites_illisibles, "list-timers en échec"),
+    ],
+    ids=["version", "demarrage", "enabled", "timer", "echec", "illisible"],
+)
+def test_upgrade_controle_en_echec_apres_bascule_rebascule(
+    panne: Callable[[_Pve], None], motif: str
+) -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        panne(pve)
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert pve.link == _OLD
+    assert outcome.after == outcome.before
+    assert any(motif in m for m in outcome.messages)
+    assert "rebasculée" in outcome.messages
+
+
+def test_upgrade_echec_anterieur_est_signale_sans_bloquer() -> None:
+    pve = _Pve(unit=_Unit(service="failed"))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert "veille : déjà en échec avant la mise à niveau" in outcome.messages
+
+
+def test_upgrade_retour_en_echec_annonce_restauration_echouee() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        _fait_tomber(pve)
+        # la version de repli a disparu : activate() la refuse
+        del pve.contents[_OLD]
+
+    _a_la_bascule(pve, effet)
 
     outcome = pve.upgrade()
 
     assert outcome.issue is Issue.ROLLBACK_FAILED
     assert outcome.after is not None
     assert outcome.after.version == "2.0"
+    assert "rebasculée" not in outcome.messages
+    assert any("n'existe pas" in m for m in outcome.messages)
+    assert outcome.messages[-1] == (
+        f"{_VENV} -> {_NEW} : lu 2.0, linuxtools 6.6.0, commit {_COMMIT[:7]}"
+    )
+
+
+def test_upgrade_retour_sans_relecture_est_un_etat_inconnu() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        pve.executor.on(str(_VENV / "bin" / "python"), rc=255)
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert outcome.after is None
+    assert outcome.messages[-1] == f"{_VENV} : état inconnu"
+    # le retour a été tenté : il n'est pas pour autant annoncé
+    assert pve.link == _OLD
+
+
+def test_upgrade_executeur_qui_leve_apres_la_bascule_relit_l_etat() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        raise ConnectionError("liaison perdue")
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+
+
+def test_upgrade_executeur_qui_leve_avant_la_bascule_n_a_rien_change() -> None:
+    pve = _Pve()
+
+    def pip(call: Call) -> CommandResult:
+        raise ConnectionError("liaison perdue")
+
+    pve.executor.on(str(_NEW / "bin" / "pip"), handler=pip)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.messages == ("liaison perdue", "jamais basculée")
+
+
+def test_upgrade_etat_tiers_apres_un_echec_n_est_pas_dit_intact() -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        pve.contents[_NEW] = _Content("9.9", None, "6.6.0")
+
+    _a_la_bascule(pve, effet, rc=255)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert outcome.after is not None
+    assert outcome.after.version == "9.9"
+    assert "jamais basculée" not in outcome.messages
+
+
+def test_upgrade_dossier_reel_revient_sur_le_legacy_apres_coupure() -> None:
+    pve = _Pve(link=None, contents={_VENV: _ancien()})
+
+    def python(call: Call) -> CommandResult:
+        if "os.rename" not in call.argv[3]:
+            return pve._run(call)
+        pve._python(call.argv)
+        _fait_tomber(pve)
+        return CommandResult(call.argv, 255, "", "coupure", False, 0.0)
+
+    pve.executor.on(str(_NEW / "bin" / "python"), handler=python)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert pve.link == _LEGACY
+
+
+def test_upgrade_lien_illisible_avant_de_construire_abandonne() -> None:
+    pve = _Pve()
+    pve.executor.on("readlink", rc=255)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert not [a for a in pve.writes() if _verb(a) != "systemd-run"]
+
+
+def test_upgrade_version_publiee_apparue_sans_construction_n_est_pas_controlee() -> (
+    None
+):
+    pve = _Pve()
+
+    def pip(call: Call) -> CommandResult:
+        # un autre déploiement bascule pendant l'installation
+        pve.contents[_OLD] = _Content("2.0", _COMMIT, "6.6.0")
+        raise ConnectionError("liaison perdue")
+
+    pve.executor.on(str(_NEW / "bin" / "pip"), handler=pip)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert "a changé malgré l'échec" in outcome.messages[-1]
+
+
+def test_upgrade_signale_une_purge_ignoree() -> None:
+    pve = _Pve()
+    lectures: list[Path | None] = []
+
+    def readlink(call: Call) -> CommandResult:
+        # la dernière lecture est celle de la purge : le lien a changé
+        lectures.append(pve.link)
+        cible = _LEGACY if pve.link == _NEW else pve.link
+        return CommandResult(call.argv, 0, f"{cible}\n", "", True, 0.0)
+
+    pve.executor.on("readlink", handler=readlink)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.UPGRADED
+    assert any("Purge ignorée" in m for m in outcome.messages)
+
+
+def test_upgrade_echecs_anterieurs_rappeles_meme_sans_demarrage() -> None:
+    pve = _Pve(unit=_Unit(service="failed"))
+    _a_la_bascule(pve, lambda: _casse_le_demarrage(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLED_BACK
+    assert "veille : déjà en échec avant la mise à niveau" in outcome.messages
+
+
+@pytest.mark.parametrize(
+    ("lecture", "fin"),
+    [
+        (CommandResult((), 255, "", "", False, 0.0), "cible inconnue"),
+        (CommandResult((), 1, "", "", False, 0.0), "(dossier réel)"),
+    ],
+)
+def test_upgrade_retour_en_echec_decrit_le_lien(
+    lecture: CommandResult, fin: str
+) -> None:
+    pve = _Pve()
+
+    def effet() -> None:
+        _fait_tomber(pve)
+        # repli disparu : activate() refuse avant de toucher au venv
+        del pve.contents[_OLD]
+        pve.executor.on("readlink", handler=lambda call: lecture)
+
+    _a_la_bascule(pve, effet)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert fin in outcome.messages[-1]
+
+
+def test_upgrade_sans_version_de_repli_n_annonce_pas_de_retour() -> None:
+    pve = _Pve(link=None, contents={_VENV: _ancien()})
+    # le venv disparaît entre la lecture et la bascule : rien à remettre
+    pve.executor.on("test", "-d", str(_VENV), rc=1)
+    pve.executor.on("test", "-e", str(_VENV), rc=1)
+    _a_la_bascule(pve, lambda: _fait_tomber(pve))
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ROLLBACK_FAILED
+    assert "aucune version de repli connue" in outcome.messages
+    assert "rebasculée" not in outcome.messages

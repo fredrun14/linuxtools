@@ -3,6 +3,7 @@
 # stdlib
 import difflib
 import re
+import subprocess  # nosec B404 - pour ses exceptions seulement
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -10,8 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # local
+from linuxtools.deploy.exceptions import DeployError
 from linuxtools.deploy.models import CheckResult
-from linuxtools.deploy.venv_release import ReleaseOutcome, VenvReleaser
+from linuxtools.deploy.venv_release import VenvReleaser, legacy_version
 from linuxtools.devtools.pve.forge import FORGE_URL, Release
 from linuxtools.devtools.pve.inventory import Installation, Simulation
 from linuxtools.devtools.pve.node import (
@@ -19,6 +21,7 @@ from linuxtools.devtools.pve.node import (
     NodeError,
     PveNode,
     SimulationResult,
+    UnitState,
 )
 from linuxtools.devtools.pve.report import Issue, Outcome
 
@@ -37,6 +40,8 @@ _MOMENTS = re.compile(
     r"|\d{2}/\d{2}/\d{4}"
     r"|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?"
 )
+# Ce que peut lever l'exécuteur ou la lecture de pve.
+_UNREADABLE = (NodeError, OSError, subprocess.SubprocessError)
 
 
 class _CheckError(Exception):
@@ -95,6 +100,40 @@ def _differences(
         if diff := "\n".join(lines):
             diffs.append(diff)
     return diffs, notes
+
+
+def _same_versions(first: Installed, second: Installed) -> bool:
+    """Vrai si commit et versions sont les mêmes."""
+    return (first.commit, first.version, first.linuxtools_version) == (
+        second.commit,
+        second.version,
+        second.linuxtools_version,
+    )
+
+
+def _read(installed: Installed) -> str:
+    """Versions relues, pour le compte rendu."""
+    commit = installed.commit[:7] if installed.commit else "inconnu"
+    return (
+        f"lu {installed.version}, linuxtools {installed.linuxtools_version}, "
+        f"commit {commit}"
+    )
+
+
+def _unit_problems(
+    before: dict[str, UnitState], after: dict[str, UnitState]
+) -> list[str]:
+    """Dégradations des unités depuis la lecture d'avant bascule."""
+    problems = []
+    for unit, state in after.items():
+        previous = before[unit]
+        if state.enabled != previous.enabled:
+            problems.append(f"{unit} : enabled est devenu {state.enabled}")
+        if previous.timer_active and not state.timer_active:
+            problems.append(f"{unit} : timer inactif")
+        if state.failed and not previous.failed:
+            problems.append(f"{unit} : tombée en échec")
+    return problems
 
 
 def _requirement(installation: Installation, release: Release) -> str:
@@ -171,9 +210,19 @@ class Upgrader:
         reference: Sequence[SimulationResult],
     ) -> Outcome:
         """Construit la version neuve, la contrôle à côté puis bascule."""
+        venv = installation.venv
+        try:
+            # lu avant : le releaser ne le rend pas si la liaison est coupée
+            target = self._node.link_target(venv)
+        except _UNREADABLE as exc:
+            return Outcome(
+                installation.name, Issue.NOT_PROCESSED, before, messages=(str(exc),)
+            )
         failures: list[str] = []
         diffs: list[str] = []
         notes: list[str] = []
+        built: list[Path] = []
+        states: dict[str, UnitState] = {}
 
         def verify(version_dir: Path) -> tuple[CheckResult, ...]:
             # ne lève pas : release() ne supprimerait pas la version ratée
@@ -186,60 +235,137 @@ class Upgrader:
                     notes.extend(found[1])
                 else:
                     self._check_starts(version_dir, installation.bin)
-                # en dernier : au plus près de la bascule
-                self._wait_slot(installation.units)
+                # en dernier : états et créneau au plus près de la bascule
+                states.update(self._wait_slot(installation.units))
             except (_CheckError, NodeError) as exc:
                 failures.append(str(exc))
                 return (CheckResult("mise à niveau", ok=False),)
+            built.append(version_dir)
             return (CheckResult("mise à niveau", ok=True),)
 
-        done = self._releaser.release(installation.venv, spec, verify, _KEEP_VERSIONS)
-        if not done.success:
-            outcome = self._after_failure(installation, before, done, failures)
-            return replace(outcome, diffs=tuple(diffs))
-        after = self._node.installed(installation.venv, installation.package)
-        return Outcome(
-            installation.name,
-            Issue.UPGRADED,
-            before,
-            after,
-            messages=tuple(notes),
-            diffs=tuple(diffs),
+        try:
+            done = self._releaser.release(venv, spec, verify, _KEEP_VERSIONS)
+        except (DeployError, OSError, subprocess.SubprocessError) as exc:
+            done = None
+            failures.append(str(exc))
+        if done is not None and done.success:
+            fallback = done.fallback_version
+            notes.extend(done.messages)
+        else:
+            if done is not None and not failures:
+                failures = [_tail(m) for m in done.messages]
+            moved = self._moved(installation, release, before, failures, built)
+            if moved is not None:
+                return replace(moved, diffs=tuple(diffs))
+            # bascule faite malgré l'échec annoncé : on la contrôle
+            fallback = target or legacy_version(venv, built[0])
+            notes.extend(failures)
+        outcome = self._confirm(installation, release, before, states, fallback)
+        return replace(
+            outcome, messages=(*notes, *outcome.messages), diffs=tuple(diffs)
         )
 
-    def _after_failure(
+    def _moved(
         self,
         installation: Installation,
+        release: Release,
         before: Installed,
-        done: ReleaseOutcome,
         failures: list[str],
-    ) -> Outcome:
-        """Relit l'installation en service après un échec du releaser."""
-        messages = tuple(failures) or tuple(_tail(m) for m in done.messages)
+        built: list[Path],
+    ) -> Outcome | None:
+        """Relit l'installation après un échec du releaser.
+
+        Returns:
+            Issue à rendre, ou None si la version construite est en service.
+        """
+        name, venv = installation.name, installation.venv
         try:
-            after = self._node.installed(installation.venv, installation.package)
-        except NodeError as exc:
+            after = self._node.installed(venv, installation.package)
+        except _UNREADABLE as exc:
+            messages = (*failures, f"{venv} : état inconnu : {exc}")
+            return Outcome(name, Issue.ROLLBACK_FAILED, before, messages=messages)
+        if after == before:
+            messages = (*failures, "jamais basculée")
+            return Outcome(name, Issue.NOT_PROCESSED, before, after, messages=messages)
+        if built and _matches(after, release):
+            return None
+        messages = (*failures, f"{venv} a changé malgré l'échec : {_read(after)}")
+        return Outcome(name, Issue.ROLLBACK_FAILED, before, after, messages=messages)
+
+    def _confirm(
+        self,
+        installation: Installation,
+        release: Release,
+        before: Installed,
+        states: dict[str, UnitState],
+        fallback: Path | None,
+    ) -> Outcome:
+        """Contrôle la version basculée et revient en arrière si besoin."""
+        venv = installation.venv
+        problems: list[str] = []
+        older = [
+            f"{unit} : déjà en échec avant la mise à niveau"
+            for unit, state in states.items()
+            if state.failed
+        ]
+        after = None
+        try:
+            after = self._node.installed(venv, installation.package)
+            if not _matches(after, release):
+                problems.append(f"{venv} : {_read(after)}")
+            self._check_starts(venv, installation.bin)
+            units = self._node.unit_states(installation.units)
+            problems += _unit_problems(states, units)
+        except (_CheckError, *_UNREADABLE) as exc:
+            problems.append(str(exc))
+        if not problems:
             return Outcome(
                 installation.name,
-                Issue.ROLLBACK_FAILED,
-                before,
-                messages=(*messages, f"{installation.venv} : état inconnu : {exc}"),
-            )
-        if after != before:
-            return Outcome(
-                installation.name,
-                Issue.ROLLBACK_FAILED,
+                Issue.UPGRADED,
                 before,
                 after,
-                messages=(*messages, f"{installation.venv} a changé malgré l'échec"),
+                messages=tuple(older),
             )
+        outcome = self._roll_back(installation, before, fallback)
+        return replace(outcome, messages=(*problems, *older, *outcome.messages))
+
+    def _roll_back(
+        self, installation: Installation, before: Installed, fallback: Path | None
+    ) -> Outcome:
+        """Remet la version de repli ; « restaurée » seulement après relecture."""
+        name, venv = installation.name, installation.venv
+        messages: list[str] = []
+        try:
+            if fallback is None:
+                messages.append("aucune version de repli connue")
+            else:
+                self._releaser.activate(venv, fallback)
+        except (DeployError, OSError, subprocess.SubprocessError) as exc:
+            messages.append(str(exc))
+        try:
+            restored = self._node.installed(venv, installation.package)
+        except _UNREADABLE:
+            messages.append(f"{venv} : état inconnu")
+            return Outcome(
+                name, Issue.ROLLBACK_FAILED, before, messages=tuple(messages)
+            )
+        if _same_versions(restored, before):
+            messages.append("rebasculée")
+            return Outcome(
+                name, Issue.ROLLED_BACK, before, restored, messages=tuple(messages)
+            )
+        messages.append(f"{self._link(venv)} : {_read(restored)}")
         return Outcome(
-            installation.name,
-            Issue.NOT_PROCESSED,
-            before,
-            after,
-            messages=(*messages, "jamais basculée"),
+            name, Issue.ROLLBACK_FAILED, before, restored, messages=tuple(messages)
         )
+
+    def _link(self, venv: Path) -> str:
+        """Lien du venv et sa cible, pour le compte rendu."""
+        try:
+            target = self._node.link_target(venv)
+        except _UNREADABLE:
+            return f"{venv} -> cible inconnue"
+        return f"{venv} -> {target}" if target else f"{venv} (dossier réel)"
 
     def _check_versions(self, venv: Path, package: str, release: Release) -> None:
         """Exige le commit et les versions publiés dans un venv.
@@ -265,8 +391,11 @@ class Upgrader:
         if not self._node.starts(venv, binary):
             raise _CheckError(f"{venv}/bin/{binary} ne démarre pas (--help en échec)")
 
-    def _wait_slot(self, units: Sequence[str]) -> None:
+    def _wait_slot(self, units: Sequence[str]) -> dict[str, UnitState]:
         """Attend qu'aucun service ne tourne ni ne soit près de partir.
+
+        Returns:
+            États lus au moment où le créneau est libre.
 
         Raises:
             _CheckError: Toujours occupée au bout du délai.
@@ -282,7 +411,7 @@ class Upgrader:
                 if state.running or (state.next_run and state.next_run <= soon)
             )
             if not busy:
-                return
+                return states
             if self._clock() >= deadline:
                 raise _CheckError(f"installation occupée : {', '.join(busy)}")
             self._sleep(_RETRY.total_seconds())

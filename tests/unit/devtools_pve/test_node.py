@@ -827,3 +827,28 @@ def test_starts_interroge_l_aide_en_lecture(rc: int, attendu: bool) -> None:
 
     assert PveNode(executor).starts(_VENV, "outil") is attendu
     assert executor.calls[0].probe
+
+
+@pytest.mark.parametrize(
+    ("rc", "sortie", "cible"),
+    [(0, "/opt/outil/venvs/v1\n", Path("/opt/outil/venvs/v1")), (1, "", None)],
+    ids=["lien", "dossier"],
+)
+def test_link_target_lit_la_cible_du_lien(
+    rc: int, sortie: str, cible: Path | None
+) -> None:
+    executor = ScriptedExecutor()
+    executor.on("readlink", "--", "/opt/outil/venv", rc=rc, stdout=sortie)
+
+    assert PveNode(executor).link_target(_VENV) == cible
+    assert executor.calls[0].probe
+
+
+def test_link_target_ne_devine_pas_apres_un_echec() -> None:
+    executor = ScriptedExecutor()
+    executor.on("readlink", rc=255, stderr="secret")
+
+    with pytest.raises(NodeError, match="code 255") as capture:
+        PveNode(executor).link_target(_VENV)
+
+    assert "secret" not in str(capture.value)

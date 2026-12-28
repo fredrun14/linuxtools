@@ -177,6 +177,23 @@ def _legacy_ts_before(venv_name: str, version_id: str) -> str:
     return (version_ts - timedelta(microseconds=1)).strftime(_TS_FORMAT)
 
 
+def legacy_version(venv_path: Path, version_path: Path) -> Path:
+    """Chemin donné au venv réel migré lors de l'activation d'une version.
+
+    Sert à retrouver la version de repli quand le compte rendu de la
+    bascule est perdu (coupure SSH).
+
+    Args:
+        venv_path: Chemin du venv cible, répertoire réel avant la bascule.
+        version_path: Version activée.
+
+    Returns:
+        `<venvs>/<name>-<horodatage antérieur>-legacy`.
+    """
+    legacy_ts = _legacy_ts_before(venv_path.name, version_path.name)
+    return _versions_dir(venv_path) / f"{venv_path.name}-{legacy_ts}{_LEGACY_SUFFIX}"
+
+
 def _managed_version_path(venv_path: Path, raw_id: str) -> Path:
     """Reconstruit le chemin d'une version gérée depuis son id.
 
@@ -478,8 +495,7 @@ class VenvReleaser:
             )
 
         if state == "dir":
-            legacy_ts = _legacy_ts_before(venv_path.name, version_path.name)
-            legacy = expected_dir / f"{venv_path.name}-{legacy_ts}{_LEGACY_SUFFIX}"
+            legacy = legacy_version(venv_path, version_path)
             python_bin = str(version_path / "bin" / "python")
             migrate_result = self._executor.run(
                 [

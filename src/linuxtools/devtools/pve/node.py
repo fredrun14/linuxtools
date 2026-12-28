@@ -426,6 +426,27 @@ class PveNode:
             [str(venv / "bin" / binary), "--help"], timeout=_TIMEOUT, probe=True
         ).success
 
+    def link_target(self, venv: Path) -> Path | None:
+        """Lit la cible du lien d'un venv.
+
+        Args:
+            venv: Chemin du venv sur pve.
+
+        Returns:
+            Cible du lien, ou None si le chemin n'est pas un lien.
+
+        Raises:
+            NodeError: Lecture impossible (ni lien ni réponse négative).
+        """
+        result = self._executor.run(
+            ["readlink", "--", str(venv)], timeout=_TIMEOUT, probe=True
+        )
+        if result.success:
+            return Path(result.stdout.strip())
+        if result.return_code != 1:
+            raise NodeError(f"{venv} : readlink en échec (code {result.return_code})")
+        return None
+
     def survey(self) -> tuple[Path, ...]:
         """Cherche les venvs de ``/opt`` qui contiennent linuxtools.
 
