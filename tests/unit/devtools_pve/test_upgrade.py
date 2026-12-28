@@ -1213,3 +1213,42 @@ def test_upgrade_retour_manque_aux_memes_versions_n_est_pas_dit_restaure() -> No
     assert outcome.issue is Issue.ROLLBACK_FAILED
     assert pve.link == _NEW
     assert "rebasculée" not in outcome.messages
+
+
+def test_upgrade_reference_en_echec_sans_l_extra_dit_de_l_installer() -> None:
+    pve = _Pve(contents={_OLD: _sans_extra()}, simulations={_OLD: (1, "boum\n")})
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.messages == (
+        _ABSENT,
+        "veille run --dry-run : simulation en échec (code 1)\nboum",
+        (
+            "l'extra pki manque à la version en service : "
+            "l'installer à la main dans le venv, puis relancer"
+        ),
+    )
+    assert pve.link == _OLD
+
+
+def test_upgrade_reference_en_echec_extra_present_ne_parle_pas_d_extra() -> None:
+    pve = _Pve(simulations={_OLD: (1, "boum\n")})
+
+    outcome = pve.upgrade()
+
+    assert outcome.messages == (
+        "veille run --dry-run : simulation en échec (code 1)\nboum",
+    )
+
+
+def test_upgrade_reference_en_echec_nomme_tous_les_extras_absents() -> None:
+    absents = _Content("2.0", _COMMIT, "6.6.0", missing=("acl", "pki"))
+    pve = _Pve(contents={_OLD: absents}, simulations={_OLD: (1, "boum\n")})
+
+    outcome = pve.upgrade(replace(_OUTIL, extras=("acl", "pki")))
+
+    assert outcome.messages[-1] == (
+        "les extras acl, pki manquent à la version en service : "
+        "les installer à la main dans le venv, puis relancer"
+    )

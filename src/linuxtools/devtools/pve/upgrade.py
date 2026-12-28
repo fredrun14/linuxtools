@@ -68,6 +68,19 @@ def _matches(installed: Installed, release: Release) -> bool:
     return _identity(installed) == _identity(release)
 
 
+def _manual_extras(missing: Sequence[str]) -> str:
+    """Dit quoi faire quand la référence échoue faute d'un extra."""
+    names = ", ".join(missing)
+    if len(missing) > 1:
+        subject, order = f"les extras {names} manquent", "les installer"
+    else:
+        subject, order = f"l'extra {names} manque", "l'installer"
+    return (
+        f"{subject} à la version en service : "
+        f"{order} à la main dans le venv, puis relancer"
+    )
+
+
 def _extra_notes(
     installation: Installation, release: Release, outcome: Outcome
 ) -> Outcome:
@@ -238,7 +251,10 @@ class Upgrader:
         try:
             reference = self._simulate(installation, installation.venv)
         except (_CheckError, *_UNREADABLE) as exc:
-            return Outcome(name, Issue.NOT_PROCESSED, before, messages=(str(exc),))
+            messages = [str(exc)]
+            if before.missing_extras:
+                messages.append(_manual_extras(before.missing_extras))
+            return Outcome(name, Issue.NOT_PROCESSED, before, messages=tuple(messages))
         outcome = self._switch(
             installation, release, before, initial=initial, reference=reference
         )
