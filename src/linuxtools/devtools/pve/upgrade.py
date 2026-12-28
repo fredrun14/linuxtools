@@ -168,13 +168,18 @@ def _timer_notes(initial: dict[str, UnitState], outcome: Outcome) -> Outcome:
 
     Args:
         initial: États des unités lus au début du déroulé.
-        outcome: Issue à compléter ; seules « à niveau » et « déjà conforme »
-            le sont, les autres appelant déjà une intervention.
+        outcome: Issue à compléter ; seules « à niveau », « déjà conforme » et
+            « à mettre à niveau » le sont, les autres appelant déjà une
+            intervention.
 
     Returns:
         L'issue, suivie d'une ligne par timer inactif.
     """
-    if outcome.issue not in (Issue.UPGRADED, Issue.ALREADY_CURRENT):
+    if outcome.issue not in (
+        Issue.UPGRADED,
+        Issue.ALREADY_CURRENT,
+        Issue.PLANNED,
+    ):
         return outcome
     notes = [
         f"{unit} : timer inactif avant la mise à niveau"
@@ -271,7 +276,10 @@ class Upgrader:
             )
             if spared := self._spare(installation):
                 steps = (*(s for s in steps if not s.startswith("purge ")), spared)
-            return Outcome(name, Issue.PLANNED, before=before, messages=steps)
+            failed = tuple(f"{u} : en échec" for u, s in initial.items() if s.failed)
+            return Outcome(
+                name, Issue.PLANNED, before=before, messages=(*failed, *steps)
+            )
         try:
             reference = self._simulate(installation, installation.venv)
         except (_CheckError, *_UNREADABLE) as exc:

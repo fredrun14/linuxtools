@@ -1372,3 +1372,15 @@ def test_upgrade_service_sans_timer_n_est_pas_rappele() -> None:
 
     assert outcome.issue is Issue.ALREADY_CURRENT
     assert outcome.messages == ()
+
+
+def test_upgrade_apercu_rappelle_timers_inactifs_et_unites_en_echec() -> None:
+    pve = _Pve(unit=_Unit(service="failed"))
+    pve.unit.timer = "inactive"
+
+    outcome = pve.upgrade(dry_run=True)
+
+    assert outcome.issue is Issue.PLANNED
+    assert "veille : en échec" in outcome.messages
+    assert _RAPPEL in outcome.messages
+    assert pve.writes() == []
