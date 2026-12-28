@@ -220,7 +220,57 @@ def test_upgrade_deja_conforme_ne_modifie_rien() -> None:
     assert outcome.issue is Issue.ALREADY_CURRENT
     assert outcome.before is not None
     assert outcome.before.version == "2.0"
+    assert outcome.messages == ()
+    assert (str(_VENV / "bin" / "outil"), "--help") in pve.executor.argvs()
     assert pve.writes() == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["reel", "apercu"])
+def test_upgrade_version_publiee_qui_ne_demarre_pas_n_est_pas_conforme(
+    dry_run: bool,
+) -> None:
+    pve = _a_jour()
+    pve.starts = False
+    pve.unit.service = "failed"
+
+    outcome = pve.upgrade(dry_run=dry_run)
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert outcome.messages == (
+        (
+            f"version publiée installée, mais {_VENV}/bin/outil ne démarre pas "
+            "(--help en échec)"
+        ),
+        "rien modifié : à réparer avant de relancer",
+        "veille : en échec",
+    )
+    assert pve.writes() == []
+    assert pve.link == _OLD
+
+
+def test_upgrade_version_publiee_a_l_aide_illisible_n_est_pas_conforme() -> None:
+    pve = _a_jour()
+
+    def illisible(call: Call) -> CommandResult:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "octet refusé")
+
+    pve.executor.on(str(_VENV / "bin" / "outil"), "--help", handler=illisible)
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.NOT_PROCESSED
+    assert "sortie illisible" in outcome.messages[0]
+    assert pve.writes() == []
+
+
+def test_upgrade_deja_conforme_liste_les_unites_en_echec() -> None:
+    pve = _a_jour()
+    pve.unit.service = "failed"
+
+    outcome = pve.upgrade()
+
+    assert outcome.issue is Issue.ALREADY_CURRENT
+    assert outcome.messages == ("veille : en échec",)
 
 
 def test_upgrade_dry_run_ne_lance_aucune_ecriture() -> None:

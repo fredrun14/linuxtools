@@ -83,6 +83,8 @@ class _Monde:
             name = Path(argv[0]).parents[1].name
             url = json.dumps({"vcs_info": {"commit_id": self.commits[name]}})
             out = json.dumps([["outil", "2.0", url], ["linuxtools", "6.6.0", None]])
+        elif argv[1:] == ("--help",):
+            pass
         elif argv[:2] == ("systemctl", "list-timers"):
             out = "[]"
         elif argv[:2] == ("systemctl", "show"):

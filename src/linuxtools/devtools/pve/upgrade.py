@@ -175,7 +175,7 @@ class Upgrader:
             )
             return Outcome(name, Issue.NOT_PROCESSED, messages=(message,))
         if _matches(before, release):
-            return Outcome(name, Issue.ALREADY_CURRENT, before=before)
+            return self._current(installation, before, initial)
         if dry_run:
             spec = _requirement(installation, release)
             steps = self._releaser.planned_steps(
@@ -190,6 +190,39 @@ class Upgrader:
             installation, release, before, initial=initial, reference=reference
         )
         return replace(outcome, simulated=bool(installation.simulations))
+
+    def _current(
+        self,
+        installation: Installation,
+        before: Installed,
+        states: dict[str, UnitState],
+    ) -> Outcome:
+        """Juge une installation déjà à la version publiée.
+
+        « Déjà conforme » seulement si l'outil démarre ; sinon rien n'est
+        reconstruit : la purge des versions pourrait emporter la dernière qui
+        marchait.
+
+        Args:
+            installation: Installation au commit et aux versions publiés.
+            before: Ce qui y est installé.
+            states: États de ses unités, dont les échecs sont listés.
+
+        Returns:
+            « déjà conforme », ou « non traitée » si l'outil ne démarre pas.
+        """
+        name = installation.name
+        failed = [f"{unit} : en échec" for unit, s in states.items() if s.failed]
+        try:
+            self._check_starts(installation.venv, installation.bin)
+        except (_CheckError, *_UNREADABLE) as exc:
+            messages = (
+                f"version publiée installée, mais {exc}",
+                "rien modifié : à réparer avant de relancer",
+                *failed,
+            )
+            return Outcome(name, Issue.NOT_PROCESSED, before, messages=messages)
+        return Outcome(name, Issue.ALREADY_CURRENT, before, messages=tuple(failed))
 
     def _switch(
         self,
