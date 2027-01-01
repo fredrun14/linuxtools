@@ -25,7 +25,7 @@ def _valider_nom(nom: str) -> str:
         ValueError: Si le nom ne respecte pas la convention Unix
             (minuscules, chiffres, tiret, underscore ; pas de tiret initial).
     """
-    if not _NOM_UNIX.match(nom):
+    if not _NOM_UNIX.fullmatch(nom):
         raise ValueError(f"Nom Unix invalide : {nom!r}")
     return nom
 
