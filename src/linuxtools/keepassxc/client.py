@@ -623,7 +623,8 @@ class KeePassXC:
     ) -> None:
         """Écrit des attributs sur l'unique entrée désignée (les autres restent).
 
-        Titre, utilisateur, mot de passe et dossier restent inchangés.
+        Titre, utilisateur, mot de passe et dossier restent inchangés. Un attribut
+        protégé ne peut pas être écrit ; les autres gardent leur protection.
 
         Args:
             query: mot entier du titre et/ou attributs.
@@ -634,7 +635,8 @@ class KeePassXC:
                 toute ouverture).
             EntryNotFoundError: aucune correspondance.
             AmbiguousEntryError: plusieurs correspondances.
-            KeePassXCError: base non conforme.
+            KeePassXCError: base non conforme, ou attribut protégé visé (rien
+                n'est écrit).
             DatabaseChangedError: le fichier a changé pendant l'opération.
         """
         if not attributes:
@@ -646,6 +648,9 @@ class KeePassXC:
             raise ValueError(msg)
         database, original, path = self._open()
         entry = self._find(database, query)
+        if not entry.protected_properties.isdisjoint(attributes):
+            msg = f"attribut protégé : écriture refusée sur {'/'.join(entry.path)}"
+            raise KeePassXCError(msg)
         entry.update(custom=attributes)
         self._commit(database, original, path)
         self._logger.log_info(f"Attributs écrits : {'/'.join(entry.path)}")

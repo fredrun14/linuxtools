@@ -188,3 +188,31 @@ def test_list_attributes_ignore_la_casse_du_drapeau_protege(
     vues = KeePassXC(config).list_attributes({"service": "otp"})
 
     assert vues == (EntryView("otp", {"service": "otp"}),)
+
+
+def test_update_attributes_refuse_un_attribut_protege(
+    config: KeePassXCConfig,
+) -> None:
+    modifier_base(config, _ajouter_graine)
+    avant = config.database.read_bytes()
+
+    with pytest.raises(KeePassXCError, match="protégé") as refus:
+        KeePassXC(config).update_attributes(
+            EntryQuery(word="otp"), {"graine": "nouvelle-sentinelle"}
+        )
+
+    assert "sentinelle" not in str(refus.value)
+    assert config.database.read_bytes() == avant
+
+
+def test_update_attributes_conserve_la_protection_des_autres(
+    config: KeePassXCConfig,
+) -> None:
+    modifier_base(config, _ajouter_graine)
+
+    KeePassXC(config).update_attributes(EntryQuery(word="otp"), {"uid": "1"})
+
+    base, _, _ = KeePassXC(config)._open()
+    (entree,) = base.root.find_entries(title="otp")
+    assert entree.protected_properties == {"graine"}
+    assert entree.custom_properties["graine"] == "graine-sentinelle"
