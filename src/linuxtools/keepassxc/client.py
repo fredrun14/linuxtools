@@ -621,7 +621,11 @@ class KeePassXC:
         self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
 
     def update_attributes(
-        self, query: EntryQuery, attributes: Mapping[str, str]
+        self,
+        query: EntryQuery,
+        attributes: Mapping[str, str],
+        *,
+        expected: Mapping[str, str] | None = None,
     ) -> None:
         """Écrit des attributs sur l'unique entrée désignée (les autres restent).
 
@@ -631,6 +635,9 @@ class KeePassXC:
         Args:
             query: mot entier du titre et/ou attributs.
             attributes: attributs à écrire.
+            expected: `EntryView.attributes` lu auparavant ; l'écriture est refusée
+                si les attributs non protégés de l'entrée relue en diffèrent.
+                `None` : pas de contrôle.
 
         Raises:
             ValueError: dictionnaire vide, nom invalide ou préfixe réservé (avant
@@ -640,7 +647,8 @@ class KeePassXC:
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, ou attribut protégé visé (rien
                 n'est écrit).
-            DatabaseChangedError: le fichier a changé pendant l'opération.
+            DatabaseChangedError: le fichier a changé pendant l'opération, ou
+                l'entrée diffère de `expected` (rien n'est écrit).
         """
         if not attributes:
             msg = "aucun attribut à écrire"
@@ -654,6 +662,9 @@ class KeePassXC:
         if not entry.protected_properties.isdisjoint(attributes):
             msg = f"attribut protégé : écriture refusée sur {'/'.join(entry.path)}"
             raise KeePassXCError(msg)
+        if expected is not None and self._clear_attributes(entry) != dict(expected):
+            msg = f"entrée modifiée depuis sa lecture : {'/'.join(entry.path)}"
+            raise DatabaseChangedError(msg)
         entry.update(custom=attributes)
         self._commit(database, original, path)
         self._logger.log_info(f"Attributs écrits : {'/'.join(entry.path)}")

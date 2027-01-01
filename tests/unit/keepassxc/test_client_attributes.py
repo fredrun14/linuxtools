@@ -235,3 +235,48 @@ def test_list_attributes_leve_si_nom_invalide(config: KeePassXCConfig) -> None:
 
     with pytest.raises(ValueError, match="invalide"):
         KeePassXC(config).list_attributes({"a/b": "x"})
+
+
+def test_update_attributes_refuse_une_valeur_changee_depuis_la_lecture(
+    config: KeePassXCConfig,
+) -> None:
+    client = KeePassXC(config)
+    (lue,) = client.list_attributes({"service": "ci"})
+    client.update_attributes(_FORGEJO, {"tag": "tag-sentinelle"})
+    avant = config.database.read_bytes()
+
+    with pytest.raises(DatabaseChangedError) as refus:
+        client.update_attributes(_FORGEJO, {"uid": "1"}, expected=lue.attributes)
+
+    assert "sentinelle" not in str(refus.value)
+    assert config.database.read_bytes() == avant
+
+
+def test_update_attributes_refuse_un_attribut_ajoute_depuis_la_lecture(
+    config: KeePassXCConfig,
+) -> None:
+    client = KeePassXC(config)
+    (lue,) = client.list_attributes({"service": "ci"})
+    client.update_attributes(_FORGEJO, {"ajout": "1"})
+    avant = config.database.read_bytes()
+
+    with pytest.raises(DatabaseChangedError):
+        client.update_attributes(_FORGEJO, {"uid": "1"}, expected=lue.attributes)
+
+    assert config.database.read_bytes() == avant
+
+
+def test_update_attributes_accepte_une_lecture_a_jour(
+    config: KeePassXCConfig,
+) -> None:
+    modifier_base(config, _ajouter_graine)
+    client = KeePassXC(config)
+    (lue,) = client.list_attributes({"service": "otp"})
+
+    client.update_attributes(
+        EntryQuery(word="otp"), {"uid": "1"}, expected=lue.attributes
+    )
+
+    assert client.list_attributes({"service": "otp"}) == (
+        EntryView("otp", {"service": "otp", "uid": "1"}),
+    )
