@@ -280,3 +280,22 @@ def test_update_attributes_accepte_une_lecture_a_jour(
     assert client.list_attributes({"service": "otp"}) == (
         EntryView("otp", {"service": "otp", "uid": "1"}),
     )
+
+
+def test_update_attributes_refuse_un_attribut_retire_depuis_la_lecture(
+    config: KeePassXCConfig,
+) -> None:
+    client = KeePassXC(config)
+    (lue,) = client.list_attributes({"service": "ci"})
+
+    def retirer(base: Database) -> None:
+        (entree,) = base.root.find_entries(title="forgejo token")
+        entree.delete_custom_property("tag")
+
+    modifier_base(config, retirer)
+    avant = config.database.read_bytes()
+
+    with pytest.raises(DatabaseChangedError):
+        client.update_attributes(_FORGEJO, {"uid": "1"}, expected=lue.attributes)
+
+    assert config.database.read_bytes() == avant
