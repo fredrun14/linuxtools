@@ -422,6 +422,17 @@ class TestPythonCliConfig:
                     source_dir=tmp_path,
                 )
 
+    def test_config_name_retour_a_la_ligne_leve_valueerror(
+        self, tmp_path: Path
+    ) -> None:
+        """Un name suivi d'un retour à la ligne lève ValueError."""
+        with pytest.raises(ValueError, match="name invalide"):
+            PythonCliConfig(
+                name="app\n",
+                deploy_type="user",
+                source_dir=tmp_path,
+            )
+
     def test_config_is_frozen(self, tmp_path: Path) -> None:
         """Vérifie que la dataclass est immutable."""
         config = PythonCliConfig(

@@ -9,7 +9,7 @@ from linuxtools.errors import CommandExecutionError
 # Convention useradd/groupadd : minuscules, chiffres, tiret, underscore.
 # Premier caractère : lettre minuscule ou underscore (pas de tiret).
 # Le tiret initial passerait comme option à useradd/groupadd.
-_NOM_UNIX = re.compile(r"^[a-z_][a-z0-9_-]*\$?$")
+_NOM_UNIX = re.compile(r"[a-z_][a-z0-9_-]*\$?")
 
 
 def _valider_nom(nom: str) -> str:
@@ -25,7 +25,7 @@ def _valider_nom(nom: str) -> str:
         ValueError: Si le nom ne respecte pas la convention Unix
             (minuscules, chiffres, tiret, underscore ; pas de tiret initial).
     """
-    if not _NOM_UNIX.match(nom):
+    if not _NOM_UNIX.fullmatch(nom):
         raise ValueError(f"Nom Unix invalide : {nom!r}")
     return nom
 

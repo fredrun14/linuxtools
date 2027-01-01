@@ -328,3 +328,13 @@ class TestLinuxUserManagerEchecCommande:
             pytest.raises(CommandExecutionError, match="usermod"),
         ):
             manager.ensure_user_groups("frederic", ["audio"])
+
+
+def test_valider_nom_leve_si_retour_a_la_ligne(
+    manager: LinuxUserManager, executor: MagicMock
+) -> None:
+    """Un nom suivi d'un retour à la ligne est refusé avant toute commande."""
+    with pytest.raises(ValueError, match="Nom Unix invalide"):
+        manager.ensure_user("alice\n", 1000, "/bin/zsh", "X", create_home=False)
+
+    executor.run.assert_not_called()

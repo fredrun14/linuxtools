@@ -12,7 +12,7 @@ import sysconfig
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,12 @@ from linuxtools.keepassxc.exceptions import (
     EntryNotFoundError,
     KeePassXCError,
 )
-from linuxtools.keepassxc.models import EntryQuery, NewEntry, _check_names
+from linuxtools.keepassxc.models import (
+    EntryQuery,
+    EntryView,
+    NewEntry,
+    _check_names,
+)
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -35,6 +40,9 @@ from linuxtools.logging.console_logger import ConsoleLogger
 SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 # Attribut `custom` qui destine une entrée à `ssh-add` (F-31) : sans lui, refus.
 SSH_KEY_ATTRIBUTE, SSH_KEY_KIND = "linuxtools:kind", "ssh-key"
+
+# Préfixe des attributs réservés à la bibliothèque : jamais écrits par l'appelant
+_RESERVED_PREFIX = "linuxtools:"
 
 # Seam de processus : même signature que `subprocess.run` (faux dans les tests)
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]
@@ -426,6 +434,44 @@ class KeePassXC:
             raise KeePassXCError(msg)
         return entry.password
 
+    @staticmethod
+    def _clear_attributes(entry: Entry) -> dict[str, str]:
+        """Champs personnalisés de l'entrée, sans les champs protégés."""
+        protected = entry.protected_properties
+        return {
+            name: value
+            for name, value in entry.custom_properties.items()
+            if name not in protected
+        }
+
+    def list_attributes(self, attributes: Mapping[str, str]) -> tuple[EntryView, ...]:
+        """Rend les entrées dont les attributs sont égaux à ceux demandés.
+
+        La corbeille est exclue. Un attribut protégé (graine OTP par exemple)
+        n'est jamais rendu.
+
+        Args:
+            attributes: attributs à égalité exacte (au moins un).
+
+        Returns:
+            Les entrées trouvées, triées par libellé ; tuple vide si aucune.
+
+        Raises:
+            ValueError: aucun attribut demandé ou nom invalide (avant toute
+                ouverture).
+            KeePassXCError: base non conforme.
+        """
+        if not attributes:
+            msg = "aucun attribut demandé"
+            raise ValueError(msg)
+        _check_names("attribut", attributes)
+        database, _, _ = self._open()
+        found = database.root.find_entries(custom=attributes)
+        views = (
+            EntryView(entry.title, self._clear_attributes(entry)) for entry in found
+        )
+        return tuple(sorted(views, key=lambda view: view.label))
+
     def _commit(self, database: Database, original: bytes, path: Path) -> None:
         """Écrit la base si le fichier n'a pas changé depuis sa lecture (F-16).
 
@@ -573,6 +619,55 @@ class KeePassXC:
         entry.update(password=secret)
         self._commit(database, original, path)
         self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
+
+    def update_attributes(
+        self,
+        query: EntryQuery,
+        attributes: Mapping[str, str],
+        *,
+        expected: Mapping[str, str] | None = None,
+    ) -> None:
+        """Écrit des attributs sur l'unique entrée désignée (les autres restent).
+
+        Titre, utilisateur, mot de passe et dossier restent inchangés. Un attribut
+        protégé ne peut pas être écrit ; les autres gardent leur protection.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            attributes: attributs à écrire.
+            expected: `EntryView.attributes` lu auparavant ; l'écriture est refusée
+                si les attributs non protégés de l'entrée relue en diffèrent.
+                `None` : pas de contrôle.
+
+        Raises:
+            ValueError: dictionnaire vide, nom invalide ou préfixe réservé (avant
+                toute ouverture) ; nom réservé par KeePass (`Password`, `Title`…),
+                refusé après l'ouverture mais avant toute écriture.
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme, ou attribut protégé visé (rien
+                n'est écrit).
+            DatabaseChangedError: le fichier a changé pendant l'opération, ou
+                l'entrée diffère de `expected` (rien n'est écrit).
+        """
+        if not attributes:
+            msg = "aucun attribut à écrire"
+            raise ValueError(msg)
+        _check_names("attribut", attributes)
+        if any(name.startswith(_RESERVED_PREFIX) for name in attributes):
+            msg = f"préfixe « {_RESERVED_PREFIX} » réservé : écriture refusée"
+            raise ValueError(msg)
+        database, original, path = self._open()
+        entry = self._find(database, query)
+        if not entry.protected_properties.isdisjoint(attributes):
+            msg = f"attribut protégé : écriture refusée sur {'/'.join(entry.path)}"
+            raise KeePassXCError(msg)
+        if expected is not None and self._clear_attributes(entry) != dict(expected):
+            msg = f"entrée modifiée depuis sa lecture : {'/'.join(entry.path)}"
+            raise DatabaseChangedError(msg)
+        entry.update(custom=attributes)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Attributs écrits : {'/'.join(entry.path)}")
 
     def copy_to_clipboard(
         self,
