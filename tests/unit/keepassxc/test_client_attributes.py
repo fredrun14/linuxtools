@@ -216,3 +216,22 @@ def test_update_attributes_conserve_la_protection_des_autres(
     (entree,) = base.root.find_entries(title="otp")
     assert entree.protected_properties == {"graine"}
     assert entree.custom_properties["graine"] == "graine-sentinelle"
+
+
+@pytest.mark.parametrize("nom", ["Password", "Title"])
+def test_update_attributes_refuse_un_nom_reserve_keepass(
+    config: KeePassXCConfig, nom: str
+) -> None:
+    avant = config.database.read_bytes()
+
+    with pytest.raises(ValueError, match="réservée"):
+        KeePassXC(config).update_attributes(_FORGEJO, {nom: "valeur-sentinelle"})
+
+    assert config.database.read_bytes() == avant
+
+
+def test_list_attributes_leve_si_nom_invalide(config: KeePassXCConfig) -> None:
+    config.database.unlink()  # toute ouverture échouerait autrement
+
+    with pytest.raises(ValueError, match="invalide"):
+        KeePassXC(config).list_attributes({"a/b": "x"})

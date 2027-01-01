@@ -457,12 +457,14 @@ class KeePassXC:
             Les entrées trouvées, triées par libellé ; tuple vide si aucune.
 
         Raises:
-            ValueError: aucun attribut demandé (avant toute ouverture).
+            ValueError: aucun attribut demandé ou nom invalide (avant toute
+                ouverture).
             KeePassXCError: base non conforme.
         """
         if not attributes:
             msg = "aucun attribut demandé"
             raise ValueError(msg)
+        _check_names("attribut", attributes)
         database, _, _ = self._open()
         found = database.root.find_entries(custom=attributes)
         views = (
@@ -632,7 +634,8 @@ class KeePassXC:
 
         Raises:
             ValueError: dictionnaire vide, nom invalide ou préfixe réservé (avant
-                toute ouverture).
+                toute ouverture) ; nom réservé par KeePass (`Password`, `Title`…),
+                refusé après l'ouverture mais avant toute écriture.
             EntryNotFoundError: aucune correspondance.
             AmbiguousEntryError: plusieurs correspondances.
             KeePassXCError: base non conforme, ou attribut protégé visé (rien
