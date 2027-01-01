@@ -899,6 +899,21 @@ class Entry(_Node):
         return {k: v for k, v in self._strings() if k not in _RESERVED_KEYS}
 
     @property
+    def protected_properties(self) -> frozenset[str]:
+        """Noms des champs personnalisés protégés dans le fichier (casse ignorée)."""
+        return (
+            frozenset(
+                string.findtext("Key", "")
+                for string in self._element.findall("String")
+                if any(
+                    value.get("Protected", "").lower() == "true"
+                    for value in string.findall("Value")
+                )
+            )
+            - _RESERVED_KEYS
+        )
+
+    @property
     def attachments(self) -> dict[str, bytes]:
         """Pièces jointes (nom -> octets, sans l'octet d'indicateurs KDBX 4).
 

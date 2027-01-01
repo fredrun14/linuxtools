@@ -434,10 +434,21 @@ class KeePassXC:
             raise KeePassXCError(msg)
         return entry.password
 
+    @staticmethod
+    def _clear_attributes(entry: Entry) -> dict[str, str]:
+        """Champs personnalisés de l'entrée, sans les champs protégés."""
+        protected = entry.protected_properties
+        return {
+            name: value
+            for name, value in entry.custom_properties.items()
+            if name not in protected
+        }
+
     def list_attributes(self, attributes: Mapping[str, str]) -> tuple[EntryView, ...]:
         """Rend les entrées dont les attributs sont égaux à ceux demandés.
 
-        La corbeille est exclue.
+        La corbeille est exclue. Un attribut protégé (graine OTP par exemple)
+        n'est jamais rendu.
 
         Args:
             attributes: attributs à égalité exacte (au moins un).
@@ -454,7 +465,9 @@ class KeePassXC:
             raise ValueError(msg)
         database, _, _ = self._open()
         found = database.root.find_entries(custom=attributes)
-        views = (EntryView(entry.title, entry.custom_properties) for entry in found)
+        views = (
+            EntryView(entry.title, self._clear_attributes(entry)) for entry in found
+        )
         return tuple(sorted(views, key=lambda view: view.label))
 
     def _commit(self, database: Database, original: bytes, path: Path) -> None:

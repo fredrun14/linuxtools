@@ -69,11 +69,12 @@ class NewEntry:
 class EntryView:
     """Libellé et attributs personnalisés d'une entrée.
 
-    Ni le mot de passe ni les pièces jointes n'y figurent.
+    Ni le mot de passe, ni les pièces jointes, ni les attributs protégés n'y
+    figurent.
 
     Attributes:
         label: Libellé (titre) de l'entrée.
-        attributes: Attributs personnalisés.
+        attributes: Attributs personnalisés non protégés.
     """
 
     label: str

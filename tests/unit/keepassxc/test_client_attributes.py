@@ -154,3 +154,37 @@ def test_update_attributes_ne_journalise_aucune_valeur(
 
     assert any("Scripts/forgejo token" in m for m in journal.messages)
     assert not any("valeur-sentinelle" in m for m in journal.messages)
+
+
+def _ajouter_graine(base: Database) -> None:
+    """Ajoute une entrée portant une graine OTP protégée et un attribut en clair."""
+    entree = base.root.add_entry("otp", custom={"service": "otp"})
+    entree.set_custom_property("graine", "graine-sentinelle", protect=True)
+
+
+def test_list_attributes_ne_rend_pas_un_attribut_protege(
+    config: KeePassXCConfig,
+) -> None:
+    journal = JournalEspion()
+    modifier_base(config, _ajouter_graine)
+
+    vues = KeePassXC(config, journal).list_attributes({"service": "otp"})
+
+    assert vues == (EntryView("otp", {"service": "otp"}),)
+    assert not any("graine-sentinelle" in t for t in [repr(vues), *journal.messages])
+
+
+def test_list_attributes_ignore_la_casse_du_drapeau_protege(
+    config: KeePassXCConfig,
+) -> None:
+    def ajouter(base: Database) -> None:
+        _ajouter_graine(base)
+        (entree,) = base.root.find_entries(title="otp")
+        (graine,) = entree._element.findall("String/Value[@Protected='True']")
+        graine.set("Protected", "true")
+
+    modifier_base(config, ajouter)
+
+    vues = KeePassXC(config).list_attributes({"service": "otp"})
+
+    assert vues == (EntryView("otp", {"service": "otp"}),)
