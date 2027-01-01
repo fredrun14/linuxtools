@@ -9,7 +9,7 @@ from linuxtools.errors import CommandExecutionError
 # Convention useradd/groupadd : minuscules, chiffres, tiret, underscore.
 # Premier caractère : lettre minuscule ou underscore (pas de tiret).
 # Le tiret initial passerait comme option à useradd/groupadd.
-_NOM_UNIX = re.compile(r"^[a-z_][a-z0-9_-]*\$?$")
+_NOM_UNIX = re.compile(r"[a-z_][a-z0-9_-]*\$?")
 
 
 def _valider_nom(nom: str) -> str:
