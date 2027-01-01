@@ -12,7 +12,7 @@ import sysconfig
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,12 @@ from linuxtools.keepassxc.exceptions import (
     EntryNotFoundError,
     KeePassXCError,
 )
-from linuxtools.keepassxc.models import EntryQuery, NewEntry, _check_names
+from linuxtools.keepassxc.models import (
+    EntryQuery,
+    EntryView,
+    NewEntry,
+    _check_names,
+)
 from linuxtools.logging.base import Logger
 from linuxtools.logging.console_logger import ConsoleLogger
 
@@ -425,6 +430,29 @@ class KeePassXC:
             msg = f"secret vide : {'/'.join(entry.path)}"
             raise KeePassXCError(msg)
         return entry.password
+
+    def list_attributes(self, attributes: Mapping[str, str]) -> tuple[EntryView, ...]:
+        """Rend les entrées dont les attributs sont égaux à ceux demandés.
+
+        La corbeille est exclue.
+
+        Args:
+            attributes: attributs à égalité exacte (au moins un).
+
+        Returns:
+            Les entrées trouvées, triées par libellé ; tuple vide si aucune.
+
+        Raises:
+            ValueError: aucun attribut demandé (avant toute ouverture).
+            KeePassXCError: base non conforme.
+        """
+        if not attributes:
+            msg = "aucun attribut demandé"
+            raise ValueError(msg)
+        database, _, _ = self._open()
+        found = database.root.find_entries(custom=attributes)
+        views = (EntryView(entry.title, entry.custom_properties) for entry in found)
+        return tuple(sorted(views, key=lambda view: view.label))
 
     def _commit(self, database: Database, original: bytes, path: Path) -> None:
         """Écrit la base si le fichier n'a pas changé depuis sa lecture (F-16).

@@ -66,6 +66,21 @@ class NewEntry:
 
 
 @dataclass(frozen=True)
+class EntryView:
+    """Libellé et attributs personnalisés d'une entrée.
+
+    Ni le mot de passe ni les pièces jointes n'y figurent.
+
+    Attributes:
+        label: Libellé (titre) de l'entrée.
+        attributes: Attributs personnalisés.
+    """
+
+    label: str
+    attributes: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class EntryQuery:
     """Requête désignant une entrée.
 
