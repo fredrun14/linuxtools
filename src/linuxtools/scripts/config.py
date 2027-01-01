@@ -32,7 +32,7 @@ from typing import Literal
 
 from linuxtools.notification import NotificationConfig
 
-_NOM_VALIDE = re.compile(r"^[a-zA-Z0-9._-]+$")
+_NOM_VALIDE = re.compile(r"[a-zA-Z0-9._-]+")
 
 
 @dataclass(frozen=True)
@@ -170,7 +170,7 @@ class PythonCliConfig:
         """
         if not self.name or not self.name.strip():
             raise ValueError("name est requis et ne peut pas être vide")
-        if not _NOM_VALIDE.match(self.name) or self.name in {".", ".."}:
+        if not _NOM_VALIDE.fullmatch(self.name) or self.name in {".", ".."}:
             raise ValueError(f"name invalide (caractères interdits) : {self.name!r}")
         if self.deploy_type not in ("system", "user"):
             raise ValueError(
