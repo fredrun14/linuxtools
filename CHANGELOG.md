@@ -2,8 +2,16 @@
 
 ## [Non publié]
 
+## [6.7.0] - 2027-01-01
+
 ### Ajouté
 
+- feat(keepassxc): `list_attributes(attributes)` rend le libellé et les attributs non
+  protégés (`EntryView`) des entrées qui portent ces attributs, corbeille exclue (T2).
+- feat(keepassxc): `update_attributes(query, attributes, expected=None)` écrit des
+  attributs sur une seule entrée. Préfixe `linuxtools:` et attributs protégés refusés ;
+  avec `expected`, refus si l'entrée a changé depuis sa lecture (T3, T5, T7).
+- feat(keepass): `Entry.protected_properties` nomme les champs personnalisés protégés.
 - feat(devtools): sous-commande `upgrade-pve` (`make upgrade-pve`, outil de mainteneur) :
   met à niveau les outils Python installés sur pve d'après un inventaire TOML. Version
   neuve construite à côté, versions et démarrage contrôlés, simulations avant et après,
@@ -20,6 +28,9 @@
 
 ### Corrigé
 
+- fix(identity): un nom Unix suivi d'un retour à la ligne est désormais refusé. Un
+  appelant qui le passait reçoit `ValueError` (T1).
+- fix(scripts): même refus pour `PythonCliConfig.name` (T8).
 - fix(deploy): `VenvReleaser.release` tient son contrat « ne lève jamais » : une
   exception de l'exécuteur ou de `verify` est rendue dans `ReleaseOutcome` au lieu de
   remonter, et la version construite est supprimée (F08).

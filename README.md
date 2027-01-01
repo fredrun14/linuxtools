@@ -458,7 +458,7 @@ linuxtools/
 │       ├── client.py            # KeePassXC (base dédiée aux scripts)
 │       ├── cli.py               # linuxtools-keepassxc (python -m linuxtools.keepassxc), linuxtools-keepassxc-askpass
 │       ├── config.py            # KeePassXCConfig, load_config
-│       ├── models.py            # NewEntry, EntryQuery
+│       ├── models.py            # NewEntry, EntryQuery, EntryView
 │       ├── exceptions.py        # KeePassXCError et dérivées
 │       └── keepassxc.example.toml  # exemple de configuration empaqueté
 ├── tests/
@@ -3882,6 +3882,8 @@ secret = client.get_secret(requete)          # str en mémoire : voir plus bas
 | `mkdir(folder)` | Crée un dossier (`tuple` de noms, jamais `str`) et ses niveaux absents en une écriture ; idempotent (`True` si créé, `False` si présent) ; refuse chemin vide, nom invalide, niveau ambigu, corbeille |
 | `update_secret(query, secret)` | Remplace le mot de passe seul (titre, utilisateur, attributs inchangés) ; secret vide : `ValueError` |
 | `get_secret(query)` | Rend le mot de passe ; secret vide : `KeePassXCError` |
+| `list_attributes(attributes)` | Rend les `EntryView` (libellé, attributs non protégés) des entrées qui portent tous ces attributs, triées, corbeille exclue ; critère vide ou nom invalide : `ValueError` |
+| `update_attributes(query, attributes, *, expected=None)` | Écrit des attributs, les autres restent ; refuse le préfixe `linuxtools:`, un attribut protégé (`KeePassXCError`) et, avec `expected` (les `EntryView.attributes` lus), une entrée changée depuis (`DatabaseChangedError`) |
 | `copy_to_clipboard(query, delay=None, *, waiting=None)` | Copie, attend `delay` s (défaut `clipboard_delay`), efface |
 | `pipe_secret(query, command)` | Écrit le secret sur le stdin de `command` (liste, jamais `str`) ; rend son code, 127 si introuvable |
 | `ssh_add(query, *, lifetime=None)` | Restitue la clé SSH de l'entrée à l'agent par `ssh-add -`, en mode champ ou pièce jointe (voir *Clé SSH*) ; rend son code, 127 si introuvable |
