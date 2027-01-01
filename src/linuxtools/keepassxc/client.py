@@ -41,6 +41,9 @@ SCRIPTS_DB_MARKER = "linuxtools-keepassxc:scripts"
 # Attribut `custom` qui destine une entrée à `ssh-add` (F-31) : sans lui, refus.
 SSH_KEY_ATTRIBUTE, SSH_KEY_KIND = "linuxtools:kind", "ssh-key"
 
+# Préfixe des attributs réservés à la bibliothèque : jamais écrits par l'appelant
+_RESERVED_PREFIX = "linuxtools:"
+
 # Seam de processus : même signature que `subprocess.run` (faux dans les tests)
 Spawn = Callable[..., subprocess.CompletedProcess[Any]]
 
@@ -601,6 +604,38 @@ class KeePassXC:
         entry.update(password=secret)
         self._commit(database, original, path)
         self._logger.log_info(f"Secret remplacé : {'/'.join(entry.path)}")
+
+    def update_attributes(
+        self, query: EntryQuery, attributes: Mapping[str, str]
+    ) -> None:
+        """Écrit des attributs sur l'unique entrée désignée (les autres restent).
+
+        Titre, utilisateur, mot de passe et dossier restent inchangés.
+
+        Args:
+            query: mot entier du titre et/ou attributs.
+            attributes: attributs à écrire.
+
+        Raises:
+            ValueError: dictionnaire vide, nom invalide ou préfixe réservé (avant
+                toute ouverture).
+            EntryNotFoundError: aucune correspondance.
+            AmbiguousEntryError: plusieurs correspondances.
+            KeePassXCError: base non conforme.
+            DatabaseChangedError: le fichier a changé pendant l'opération.
+        """
+        if not attributes:
+            msg = "aucun attribut à écrire"
+            raise ValueError(msg)
+        _check_names("attribut", attributes)
+        if any(name.startswith(_RESERVED_PREFIX) for name in attributes):
+            msg = f"préfixe « {_RESERVED_PREFIX} » réservé : écriture refusée"
+            raise ValueError(msg)
+        database, original, path = self._open()
+        entry = self._find(database, query)
+        entry.update(custom=attributes)
+        self._commit(database, original, path)
+        self._logger.log_info(f"Attributs écrits : {'/'.join(entry.path)}")
 
     def copy_to_clipboard(
         self,

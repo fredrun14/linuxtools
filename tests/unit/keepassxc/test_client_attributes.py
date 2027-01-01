@@ -7,10 +7,16 @@ import pytest
 from linuxtools.keepass import Database
 from linuxtools.keepassxc.client import KeePassXC
 from linuxtools.keepassxc.config import KeePassXCConfig
-from linuxtools.keepassxc.exceptions import KeePassXCError
-from linuxtools.keepassxc.models import EntryView
+from linuxtools.keepassxc.exceptions import (
+    AmbiguousEntryError,
+    DatabaseChangedError,
+    KeePassXCError,
+)
+from linuxtools.keepassxc.models import EntryQuery, EntryView
 
 from .conftest import SECRET_FORGEJO, JournalEspion, creer_base, modifier_base
+
+_FORGEJO = EntryQuery(word="forgejo")
 
 
 @pytest.fixture
@@ -75,3 +81,76 @@ def test_list_attributes_ne_rend_aucun_secret(config: KeePassXCConfig) -> None:
     textes = [repr(vues), *journal.messages]
     sentinelles = ("mdp-entree-sentinelle", "piece-sentinelle", SECRET_FORGEJO)
     assert not any(s in t for t in textes for s in sentinelles)
+
+
+def test_update_attributes_ecrit_et_conserve_les_autres(
+    config: KeePassXCConfig,
+) -> None:
+    client = KeePassXC(config)
+
+    client.update_attributes(_FORGEJO, {"service": "forge", "uid": "1050"})
+
+    assert EntryView(
+        "forgejo token", {"tag": "forge", "service": "forge", "uid": "1050"}
+    ) in client.list_attributes({"tag": "forge"})
+    assert client.get_secret(_FORGEJO) == SECRET_FORGEJO
+
+
+@pytest.mark.parametrize("nom", ["linuxtools:kind", "linuxtools:autre"])
+def test_update_attributes_refuse_prefixe_reserve(
+    config: KeePassXCConfig, nom: str
+) -> None:
+    config.database.unlink()  # toute ouverture échouerait autrement
+
+    with pytest.raises(ValueError, match="réservé"):
+        KeePassXC(config).update_attributes(_FORGEJO, {nom: "ssh-key"})
+
+
+@pytest.mark.parametrize(
+    ("attributs", "motif"), [({}, "aucun attribut"), ({"a/b": "x"}, "invalide")]
+)
+def test_update_attributes_leve_si_vide(
+    config: KeePassXCConfig, attributs: dict[str, str], motif: str
+) -> None:
+    config.database.unlink()
+
+    with pytest.raises(ValueError, match=motif):
+        KeePassXC(config).update_attributes(_FORGEJO, attributs)
+
+
+def test_update_attributes_ambigu_n_ecrit_rien(config: KeePassXCConfig) -> None:
+    avant = config.database.read_bytes()
+
+    with pytest.raises(AmbiguousEntryError):
+        KeePassXC(config).update_attributes(EntryQuery(word="token"), {"uid": "1"})
+
+    assert config.database.read_bytes() == avant
+
+
+def test_update_attributes_fichier_modifie_n_ecrit_rien(
+    config: KeePassXCConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serialiser = Database.to_bytes
+
+    def serialiser_puis_modifier(self: Database) -> bytes:
+        data = serialiser(self)
+        config.database.write_bytes(b"modifie par ailleurs")
+        return data
+
+    monkeypatch.setattr(Database, "to_bytes", serialiser_puis_modifier)
+
+    with pytest.raises(DatabaseChangedError):
+        KeePassXC(config).update_attributes(_FORGEJO, {"uid": "1"})
+
+    assert config.database.read_bytes() == b"modifie par ailleurs"
+
+
+def test_update_attributes_ne_journalise_aucune_valeur(
+    config: KeePassXCConfig,
+) -> None:
+    journal = JournalEspion()
+
+    KeePassXC(config, journal).update_attributes(_FORGEJO, {"uid": "valeur-sentinelle"})
+
+    assert any("Scripts/forgejo token" in m for m in journal.messages)
+    assert not any("valeur-sentinelle" in m for m in journal.messages)
