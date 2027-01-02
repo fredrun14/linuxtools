@@ -2234,6 +2234,8 @@ print(reporter.report(devices))
 ```
 
 Scanners disponibles : `LinuxArpScanner` (arp-scan), `LinuxNmapScanner` (nmap), `AsusRouterScanner` (API HTTP du routeur, sans root).
+`AsusRouterScanner` rend aussi les clients hors ligne que le routeur garde en mémoire ;
+`online_only=True` les écarte, et `offline_skipped` en donne le nombre.
 
 Reporters disponibles : `ConsoleTableReporter`, `CsvReporter`, `JsonReporter`, `DiffReporter`.
 
@@ -2280,7 +2282,7 @@ admis ; la réactivation, édition explicite, est refusée si l'IP est prise.
 |-----------------|----------------|-------------|
 | `NetworkScanner` | `LinuxArpScanner` | Scan réseau via arp-scan |
 | `NetworkScanner` | `LinuxNmapScanner` | Scan réseau via nmap |
-| `NetworkScanner` | `AsusRouterScanner` | Scan via API HTTP du routeur ASUS (sans root) |
+| `NetworkScanner` | `AsusRouterScanner` | Scan via API HTTP du routeur ASUS (sans root ; `online_only` écarte les hors ligne) |
 | `DeviceRepository` | `JsonDeviceRepository` | Persistance JSON de l'inventaire |
 | `DhcpReservationManager` | `LinuxDhcpReservationManager` | Réservations DHCP (export config dnsmasq) |
 | `RouterDhcpManager` (← `DhcpReservationManager`) | `AsusRouterDhcpManager` | **Déprécié depuis 2.8.0** (`DeprecationWarning` à l'instanciation, suppression en 3.0.0 : utiliser `webapitools router-dhcp` / `linuxtools.webapi.apps.router_actuator.AsusRouterActuator`). Réservations DHCP appliquées directement au routeur ASUS |
@@ -2298,6 +2300,7 @@ admis ; la réactivation, édition explicite, est refusée si l'IP est prise.
   ┌──────────────────────────────────────┐
   │        NetworkScanner (ABC)          │
   │  + scan(config) → list[NetworkDevice]│
+  │  + offline_skipped: int              │
   └──────────────┬───────────────────────┘
                  │ hérite
       ┌──────────┼───────────────────┐
