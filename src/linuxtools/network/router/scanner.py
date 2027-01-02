@@ -142,6 +142,8 @@ class AsusRouterScanner(NetworkScanner):
             RuntimeError: Si la requete echoue.
         """
         del config  # contrat de l'ABC, non utilisé ici
+        # Remis à zéro d'emblée : un scan en échec ne garde pas l'ancien compte.
+        self.offline_skipped = 0
         try:
             self._client.login()
         except AuthError as exc:
@@ -168,7 +170,9 @@ class AsusRouterScanner(NetworkScanner):
                 reservations,
             )
             if self._online_only:
-                # Seul un « hors ligne » explicite écarte un client.
+                # Seul "0" écarte : dit par le routeur, ou posé par
+                # _merge_offline_clients sur une entrée de custom_clientlist
+                # absente de get_clientlist, même avec un bail.
                 online = [c for c in raw_clients if c.get("isOnline") != "0"]
                 self.offline_skipped = len(raw_clients) - len(online)
                 raw_clients = online
