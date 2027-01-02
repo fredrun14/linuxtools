@@ -17,6 +17,10 @@ from linuxtools.network.models import (
 class NetworkScanner(ABC):
     """Interface pour les scanners reseau."""
 
+    # Nombre d'appareils écartés car hors ligne au dernier scan ; reste à 0
+    # pour les scanners actifs (ARP, nmap), qui ne voient que les présents.
+    offline_skipped: int = 0
+
     @abstractmethod
     def scan(self, config: NetworkConfig) -> list[NetworkDevice]:
         """Scanne le reseau et retourne les peripheriques.

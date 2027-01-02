@@ -90,6 +90,8 @@ class AsusRouterScanner(NetworkScanner):
         _router_config: Configuration routeur.
         _logger: Logger optionnel.
         _client: Client HTTP.
+        _online_only: Ecarte les clients dits hors ligne.
+        offline_skipped: Nombre de clients ecartes au dernier scan.
     """
 
     def __init__(
@@ -97,6 +99,8 @@ class AsusRouterScanner(NetworkScanner):
         router_config: RouterConfig,
         logger: Logger | None = None,
         client: AsusRouterClient | None = None,
+        *,
+        online_only: bool = False,
     ) -> None:
         """Initialise le scanner routeur.
 
@@ -104,7 +108,9 @@ class AsusRouterScanner(NetworkScanner):
             router_config: Configuration de connexion.
             logger: Logger optionnel.
             client: Client HTTP optionnel (injection).
+            online_only: Ecarte les clients que le routeur dit hors ligne.
         """
+        self._online_only = online_only
         self._router_config = router_config
         self._logger = logger
         # logger non transmis au client `linuxtools.webapi` : son parametre
@@ -128,13 +134,16 @@ class AsusRouterScanner(NetworkScanner):
                 non utilise pour la requete HTTP).
 
         Returns:
-            Liste des peripheriques connectes.
+            Liste des peripheriques connus du routeur, hors ligne compris ;
+            avec online_only, sans ceux qu'il dit hors ligne.
 
         Raises:
             RouterAuthError: Si l'authentification echoue.
             RuntimeError: Si la requete echoue.
         """
         del config  # contrat de l'ABC, non utilisé ici
+        # Remis à zéro d'emblée : un scan en échec ne garde pas l'ancien compte.
+        self.offline_skipped = 0
         try:
             self._client.login()
         except AuthError as exc:
@@ -160,6 +169,13 @@ class AsusRouterScanner(NetworkScanner):
                 leases,
                 reservations,
             )
+            if self._online_only:
+                # Seul "0" écarte : dit par le routeur, ou posé par
+                # _merge_offline_clients sur une entrée de custom_clientlist
+                # absente de get_clientlist, même avec un bail.
+                online = [c for c in raw_clients if c.get("isOnline") != "0"]
+                self.offline_skipped = len(raw_clients) - len(online)
+                raw_clients = online
             devices = self._parse_clients(raw_clients, leases, reservations)
         finally:
             self._client.logout()

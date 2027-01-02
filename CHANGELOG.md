@@ -2,6 +2,16 @@
 
 ## [Non publié]
 
+## [6.8.0] - 2027-01-02
+
+### Ajouté
+
+- feat(network): `AsusRouterScanner(..., online_only=True)` écarte les clients que le
+  routeur dit hors ligne ou qui ne sont que mémorisés dans `custom_clientlist` ; un
+  client sans `isOnline` est gardé. Défaut inactif (T1).
+- feat(network): `NetworkScanner.offline_skipped` compte les appareils écartés au
+  dernier scan (0 pour les scanners ARP et nmap) (T1).
+
 ## [6.7.0] - 2027-01-01
 
 ### Ajouté
