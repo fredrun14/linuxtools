@@ -90,6 +90,8 @@ class AsusRouterScanner(NetworkScanner):
         _router_config: Configuration routeur.
         _logger: Logger optionnel.
         _client: Client HTTP.
+        _online_only: Ecarte les clients dits hors ligne.
+        offline_skipped: Nombre de clients ecartes au dernier scan.
     """
 
     def __init__(
@@ -97,6 +99,8 @@ class AsusRouterScanner(NetworkScanner):
         router_config: RouterConfig,
         logger: Logger | None = None,
         client: AsusRouterClient | None = None,
+        *,
+        online_only: bool = False,
     ) -> None:
         """Initialise le scanner routeur.
 
@@ -104,7 +108,9 @@ class AsusRouterScanner(NetworkScanner):
             router_config: Configuration de connexion.
             logger: Logger optionnel.
             client: Client HTTP optionnel (injection).
+            online_only: Ecarte les clients que le routeur dit hors ligne.
         """
+        self._online_only = online_only
         self._router_config = router_config
         self._logger = logger
         # logger non transmis au client `linuxtools.webapi` : son parametre
@@ -128,7 +134,8 @@ class AsusRouterScanner(NetworkScanner):
                 non utilise pour la requete HTTP).
 
         Returns:
-            Liste des peripheriques connectes.
+            Liste des peripheriques connus du routeur, hors ligne compris ;
+            avec online_only, sans ceux qu'il dit hors ligne.
 
         Raises:
             RouterAuthError: Si l'authentification echoue.
@@ -160,6 +167,11 @@ class AsusRouterScanner(NetworkScanner):
                 leases,
                 reservations,
             )
+            if self._online_only:
+                # Seul un « hors ligne » explicite écarte un client.
+                online = [c for c in raw_clients if c.get("isOnline") != "0"]
+                self.offline_skipped = len(raw_clients) - len(online)
+                raw_clients = online
             devices = self._parse_clients(raw_clients, leases, reservations)
         finally:
             self._client.logout()

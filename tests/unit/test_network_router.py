@@ -677,6 +677,80 @@ class TestAsusRouterScannerAvecLogger:
 
 
 # ---------------------------------------------------------------------------
+# Tests de AsusRouterScanner avec online_only
+# ---------------------------------------------------------------------------
+
+
+class TestAsusRouterScannerOnlineOnly:
+    """Tests pour l'option online_only de AsusRouterScanner."""
+
+    def test_scan_online_only_ecarte_les_clients_hors_ligne(
+        self,
+        router_config: RouterConfig,
+        network_config: NetworkConfig,
+        mock_client: MagicMock,
+    ) -> None:
+        """Les hors ligne du routeur et de custom_clientlist sont écartés."""
+        mock_client.get_clients.return_value = [
+            {"mac": "48:b0:2d:03:1e:ea", "ip": "192.168.50.3", "isOnline": "1"},
+            {"mac": "58:16:d7:f1:77:6e", "ip": "192.168.50.7", "isOnline": "0"},
+        ]
+        mock_client.get_dhcp_leases.return_value = {}
+        mock_client.get_nvram.return_value = {
+            "custom_clientlist": "<print>7C:4D:8F:4C:A4:66>0>",
+        }
+        scanner = AsusRouterScanner(router_config, client=mock_client, online_only=True)
+
+        result = scanner.scan(network_config)
+
+        assert [d.mac for d in result] == ["48:b0:2d:03:1e:ea"]
+        assert scanner.offline_skipped == 2
+
+    def test_scan_online_only_garde_un_client_sans_isonline(
+        self,
+        router_config: RouterConfig,
+        network_config: NetworkConfig,
+        mock_client: MagicMock,
+    ) -> None:
+        """[SEC] Sans isOnline, le client n'est pas masqué."""
+        mock_client.get_clients.return_value = [
+            {"mac": "48:b0:2d:03:1e:ea", "ip": "192.168.50.3"},
+        ]
+        mock_client.get_dhcp_leases.return_value = {}
+        mock_client.get_nvram.return_value = {}
+        scanner = AsusRouterScanner(router_config, client=mock_client, online_only=True)
+
+        result = scanner.scan(network_config)
+
+        assert [d.mac for d in result] == ["48:b0:2d:03:1e:ea"]
+        assert scanner.offline_skipped == 0
+
+    def test_scan_par_defaut_garde_les_clients_hors_ligne(
+        self,
+        router_config: RouterConfig,
+        network_config: NetworkConfig,
+        mock_client: MagicMock,
+    ) -> None:
+        """Sans l'option, rien n'est écarté et le compteur reste à 0."""
+        mock_client.get_clients.return_value = [
+            {"mac": "58:16:d7:f1:77:6e", "ip": "192.168.50.7", "isOnline": "0"},
+        ]
+        mock_client.get_dhcp_leases.return_value = {}
+        mock_client.get_nvram.return_value = {
+            "custom_clientlist": "<print>7C:4D:8F:4C:A4:66>0>",
+        }
+        scanner = AsusRouterScanner(router_config, client=mock_client)
+
+        result = scanner.scan(network_config)
+
+        assert [d.mac for d in result] == [
+            "58:16:d7:f1:77:6e",
+            "7c:4d:8f:4c:a4:66",
+        ]
+        assert scanner.offline_skipped == 0
+
+
+# ---------------------------------------------------------------------------
 # Tests de AsusRouterDhcpManager
 # ---------------------------------------------------------------------------
 
